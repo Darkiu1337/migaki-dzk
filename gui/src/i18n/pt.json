@@ -430,6 +430,8 @@
   "Warp": "Ir até",
   "Weapons": "Armas",
   "Win Battle": "Vencer batalha",
+  "Native Wayland Driver (PROTON_ENABLE_WAYLAND)": "Driver Wayland nativo (PROTON_ENABLE_WAYLAND)",
+  "Runs Proton directly on Wayland instead of XWayland (skipped under 2x Upscale).": "Executa o Proton diretamente no Wayland em vez do XWayland (ignorado no Upscale 2x).",
   "Wine New WoW64 (32-bit Shader Support)": "Wine New WoW64 (suporte a shaders 32-bit)",
   "Wine Prefix": "Prefixo Wine",
   "e.g. $gameParty.gainGold(5000) or $gameVariables.value(1)": "ex.: $gameParty.gainGold(5000) ou $gameVariables.value(1)",

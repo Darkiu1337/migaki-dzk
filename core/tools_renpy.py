@@ -919,14 +919,52 @@ def _safe_unpickle_rpa_index(raw: bytes) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+_COMMENT_LINE_RE = re.compile(r"(?m)^[ \t]*#[^\n]*")
+_UI_ANCHORS: dict[str, tuple[str, ...]] = {
+    "box_opacity": ("opacity", "alpha", "transparency"),
+    "font": ("font",),
+    "font_size": ("font size", "text size", "dialogue size", "dialog size",
+                  "font scale", "text scale", "dialogue scale", "dialog scale"),
+    "text_outline": ("outline", "shadow"),
+    "text_color": ("text color", "dialogue color", "textbox color", "text box color",
+                   "text colour", "dialogue colour", "textbox colour", "text box colour",
+                   "text tint", "dialogue tint", "textbox tint", "text box tint",
+                   "text theme", "dialogue theme", "textbox theme", "text box theme"),
+}
+
+
 def _strip_rpy_comments(text: str) -> str:
-    lines: list[str] = []
-    for line in text.splitlines():
-        stripped = line.lstrip()
-        if stripped.startswith("#"):
-            continue
-        lines.append(line)
-    return "\n".join(lines)
+    return _COMMENT_LINE_RE.sub("", text)
+
+
+def _is_comment_line(text: str, pos: int) -> bool:
+    line_start = text.rfind("\n", 0, pos) + 1
+    i = line_start
+    while i < pos and text[i] in (" ", "\t"):
+        i += 1
+    return i < pos and text[i] == "#"
+
+
+def _search_uncommented(pattern: re.Pattern[str], text: str, low: str, anchors: tuple[str, ...],
+                        before: int = 36, after: int = 96) -> re.Match[str] | None:
+    """Search ``pattern`` only in small windows around literal ``anchors``, skipping `#` comment lines."""
+    n = len(text)
+    for kw in anchors:
+        pos = 0
+        klen = len(kw)
+        while True:
+            idx = low.find(kw, pos)
+            if idx == -1:
+                break
+            start = idx - before if idx > before else 0
+            end = idx + klen + after
+            if end > n:
+                end = n
+            m = pattern.search(text, start, end)
+            if m and not _is_comment_line(text, m.start()):
+                return m
+            pos = idx + klen
+    return None
 
 
 def _decompress_rpyc_blob(raw: bytes) -> str:
@@ -970,15 +1008,46 @@ def _scan_rpy_text(
     categories: set[str],
     evidence: list[str],
 ) -> None:
-    cleaned = _strip_rpy_comments(text)
-    for cat, pattern in (*_PERSISTENT_VAR_PATTERNS, *_PREFERENCE_CALL_PATTERNS, *_UI_LABEL_PATTERNS):
-        match = pattern.search(cleaned)
-        if match:
-            categories.add(cat)
-            snippet = match.group(1) if match.lastindex else match.group(0)
-            entry = f"{source_label}: {snippet.strip()}"
-            if entry not in evidence and len(evidence) < 8:
-                evidence.append(entry)
+    if not text or len(categories) >= len(_CATEGORY_ORDER):
+        return
+    low = text.lower()
+
+    if "persistent" in low:
+        for cat, pattern in _PERSISTENT_VAR_PATTERNS:
+            if cat in categories:
+                continue
+            match = _search_uncommented(pattern, text, low, ("persistent",), before=36, after=128)
+            if match:
+                categories.add(cat)
+                snippet = match.group(1) if match.lastindex else match.group(0)
+                entry = f"{source_label}: {snippet.strip()}"
+                if entry not in evidence and len(evidence) < 8:
+                    evidence.append(entry)
+
+    if "preference" in low and len(categories) < len(_CATEGORY_ORDER):
+        for cat, pattern in _PREFERENCE_CALL_PATTERNS:
+            if cat in categories:
+                continue
+            match = _search_uncommented(pattern, text, low, ("preference",), before=8, after=96)
+            if match:
+                categories.add(cat)
+                snippet = match.group(1) if match.lastindex else match.group(0)
+                entry = f"{source_label}: {snippet.strip()}"
+                if entry not in evidence and len(evidence) < 8:
+                    evidence.append(entry)
+
+    if ("'" in text or '"' in text) and len(categories) < len(_CATEGORY_ORDER):
+        for cat, pattern in _UI_LABEL_PATTERNS:
+            if cat in categories:
+                continue
+            anchors = _UI_ANCHORS.get(cat, ())
+            match = _search_uncommented(pattern, text, low, anchors, before=28, after=36)
+            if match:
+                categories.add(cat)
+                snippet = match.group(1) if match.lastindex else match.group(0)
+                entry = f"{source_label}: {snippet.strip()}"
+                if entry not in evidence and len(evidence) < 8:
+                    evidence.append(entry)
 
 
 def _scan_rpyc_text(
@@ -999,6 +1068,8 @@ def _scan_rpyc_text(
     if not has_settings_context:
         return
     for cat, pattern in _RPYC_TOKEN_PATTERNS:
+        if cat in categories:
+            continue
         match = pattern.search(text)
         if match:
             token = match.group(1)
@@ -1137,7 +1208,7 @@ def detect_existing_textbox_settings(game_path: str | Path) -> ExistingTextboxSe
     scanned_count = 0
 
     for rpy_file in rpy_candidates:
-        if scanned_count >= _MAX_SCAN_FILES:
+        if scanned_count >= _MAX_SCAN_FILES or len(categories) >= len(_CATEGORY_ORDER):
             break
         rel = rpy_file.relative_to(renpy_game).as_posix()
         if not _PRIORITY_NAME_RE.search(rel) and "/" in rel:
@@ -1153,7 +1224,7 @@ def detect_existing_textbox_settings(game_path: str | Path) -> ExistingTextboxSe
         _scan_rpy_text(text, rel, categories, evidence)
 
     for rpyc_file in rpyc_candidates:
-        if scanned_count >= _MAX_SCAN_FILES:
+        if scanned_count >= _MAX_SCAN_FILES or len(categories) >= len(_CATEGORY_ORDER):
             break
         rel = rpyc_file.relative_to(renpy_game).as_posix()
         if rel[:-5].lower() in scanned_stems:

@@ -669,6 +669,32 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Label {
+                        text: qsTr("Native Wayland Driver (PROTON_ENABLE_WAYLAND)")
+                        font.bold: true
+                        font.pixelSize: theme.textSize - 1
+                        color: theme.foreground
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Runs Proton directly on Wayland instead of XWayland (skipped under 2x Upscale).")
+                        wrapMode: Text.Wrap
+                        font.pixelSize: theme.textSize - 2
+                        color: theme.muted
+                    }
+                }
+                AppSwitch {
+                    checked: Boolean(root.game && root.game.wayland === "1")
+                    onToggled: function(val) { backend.updateField("wayland", val ? "1" : "0") }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
                 Label {
                     text: qsTr("Wine Prefix")
                     font.pixelSize: theme.textSize - 1

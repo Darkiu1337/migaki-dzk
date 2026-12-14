@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "filepicker.h"
+#include "gamelistmodel.h"
 #include "rpgeditorserver.h"
 #include "theme.h"
 #include "translator.h"
@@ -58,6 +59,7 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
       m_configDir(configDir.isEmpty() ? QDir::homePath() + "/.config/migaki" : configDir),
       m_iconCacheDir(QDir::homePath() + "/.cache/migaki/icons"),
       m_picker(picker),
+      m_gamesModel(new GameListModel(this)),
       m_statusText(tr("Idle")) {
     m_gpus = QStringList{"auto (discrete GPU preferred)"};
     m_protons = QVariantList{
@@ -71,13 +73,14 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     connect(&m_toastTimer, &QTimer::timeout, this, &Backend::dismissToast);
 
     m_selectRefreshTimer.setSingleShot(true);
-    m_selectRefreshTimer.setInterval(65);
+    m_selectRefreshTimer.setInterval(45);
     connect(&m_selectRefreshTimer, &QTimer::timeout, this, [this] {
         if (m_selectedGid.isEmpty() || m_demoMode)
             return;
-        refreshSelectedTools();
-        refreshUpscaleProfile(m_selectedGid);
-        refreshPreview();
+        refreshSelectedToolsInternal(false);
+        refreshUpscaleProfile(m_selectedGid, false);
+        if (m_previewActive && m_previewDirty)
+            refreshPreview();
     });
 
     m_previewTimer.setSingleShot(true);
@@ -87,9 +90,15 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     m_iconNotifyTimer.setSingleShot(true);
     m_iconNotifyTimer.setInterval(80);
     connect(&m_iconNotifyTimer, &QTimer::timeout, this, [this] {
-        emit gamesChanged();
+        syncGamesModel();
         if (!m_selectedGid.isEmpty())
-            emit selectionChanged();
+            rebuildSelectedGameCache(true);
+    });
+
+    m_logFlushTimer.setSingleShot(true);
+    m_logFlushTimer.setInterval(50);
+    connect(&m_logFlushTimer, &QTimer::timeout, this, [this] {
+        emit logChanged();
     });
 
     // Build core QProcessEnvironment once instead of copying OS env on every call.
@@ -116,9 +125,8 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     m_rpgEditor->setLanguage(m_language);
 
     // Pick first game automatically so the detail pane opens populated.
-    const auto list = games();
-    if (!list.isEmpty())
-        selectGame(list.first().toMap().value("gid").toString());
+    if (m_gamesModel->count() > 0)
+        selectGame(m_gamesModel->gidAt(0));
 
     // Background probes: never block window startup.
     if (!m_repoRoot.isEmpty() && QFileInfo::exists(m_repoRoot + "/core/__main__.py"))
@@ -126,6 +134,7 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
 }
 
 Backend::~Backend() {
+    stopCoreWorker();
     for (QProcess *proc : findChildren<QProcess *>()) {
         proc->disconnect();
         if (proc->state() != QProcess::NotRunning) {
@@ -175,8 +184,8 @@ void Backend::setTranslator(Translator *translator) {
     if (!running())
         setStatus(tr("Idle"));
     emit languageChanged();
-    emit gamesChanged();
-    emit selectionChanged();
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
     emit catalogChanged();
     emit systemChanged();
 }
@@ -194,8 +203,8 @@ void Backend::setLanguage(const QString &lang) {
         setStatus(tr("Idle"));
     emit settingsChanged();
     emit languageChanged();
-    emit gamesChanged();
-    emit selectionChanged();
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
     emit catalogChanged();
     emit systemChanged();
     showToast(tr("Language updated."));
@@ -284,21 +293,27 @@ void Backend::loadStores() {
     m_upscale = readJsonFile(upscaleJsonPath()).value("games").toObject();
     m_settings = readJsonFile(configJsonPath()).toVariantMap();
     rebuildIconCache();
-    emit gamesChanged();
+    syncGamesModel();
+    rebuildSelectedGameCache(false);
     emit settingsChanged();
 }
 
 void Backend::reloadFromDisk() {
     if (m_demoMode)
         return;
+    m_toolsCache.clear();
+    m_upscaleProfiles.clear();
     loadStores();
     if (!m_selectedGid.isEmpty() && !m_games.contains(m_selectedGid)) {
-        const auto list = games();
-        m_selectedGid = list.isEmpty() ? QString() : list.first().toMap().value("gid").toString();
+        m_selectedGid = m_gamesModel->count() > 0 ? m_gamesModel->gidAt(0) : QString();
     }
-    emit selectionChanged();
-    refreshSelectedTools();
-    refreshPreview();
+    rebuildSelectedGameCache(true);
+    refreshSelectedToolsInternal(true);
+    if (!m_selectedGid.isEmpty())
+        refreshUpscaleProfile(m_selectedGid, true);
+    m_previewDirty = true;
+    if (m_previewActive)
+        refreshPreview();
 }
 
 bool Backend::saveJsonAtomic(const QString &path, const QJsonObject &obj, bool backup) {
@@ -317,10 +332,14 @@ bool Backend::saveJsonAtomic(const QString &path, const QJsonObject &obj, bool b
     return out.commit();
 }
 
-bool Backend::saveGamesStore() {
+bool Backend::saveGamesStore(bool forceBackup) {
     QJsonObject root;
     root.insert("games", m_games);
-    return saveJsonAtomic(gamesJsonPath(), root, true);
+    const bool doBackup = forceBackup || !m_gamesBackedUp;
+    const bool ok = saveJsonAtomic(gamesJsonPath(), root, doBackup);
+    if (ok && doBackup)
+        m_gamesBackedUp = true;
+    return ok;
 }
 
 bool Backend::saveConfigStore() {
@@ -362,37 +381,46 @@ QString Backend::cachedIconFor(const QString &gid) const {
     return m_iconUrlCache.value(gid);
 }
 
+QAbstractListModel *Backend::gamesModel() const {
+    return m_gamesModel;
+}
+
 QVariantList Backend::games() const {
-    struct Row {
-        QString nameLower;
-        QVariantMap map;
-    };
-    QList<Row> rows;
+    return m_gamesModel->toVariantList();
+}
+
+void Backend::syncGamesModel() {
+    QList<GameRow> rows;
+    rows.reserve(m_games.size());
     const QString needle = m_searchQuery.trimmed().toLower();
+
+    auto upscaleTag = [](const QString &flt) -> QString {
+        if (flt.startsWith("cunny")) return QStringLiteral("CuNNy");
+        if (flt == "anime4k") return QStringLiteral("Anime4K");
+        if (flt == "pixel") return QStringLiteral("Pixel");
+        if (flt == "linear") return QStringLiteral("Bilinear");
+        if (flt == "nearest") return QStringLiteral("Nearest");
+        return flt.toUpper();
+    };
+
     for (auto it = m_games.begin(); it != m_games.end(); ++it) {
         const QString gid = it.key();
         const QJsonObject g = it.value().toObject();
         const QString name = g.value("name").toString(gid);
         const QString runner = g.value("runner").toString("proton");
         const QString path = g.value("path").toString();
+        const QString nameLow = name.toLower();
         if (!needle.isEmpty()) {
-            const QString hay = (name + " " + runner + " " + path).toLower();
-            if (!hay.contains(needle))
+            if (!nameLow.contains(needle)
+                && !runner.toLower().contains(needle)
+                && !path.toLower().contains(needle)) {
                 continue;
+            }
         }
         const bool upscaleOn = g.value("upscale").toString("0") == "1";
         const bool shadersOn = g.value("shaders").toString("1") != "0";
         const QString variant = g.value("variant").toString("L");
         const bool translateOn = g.value("translate").toObject().value("enabled").toString("0") == "1";
-
-        auto upscaleTag = [](const QString &flt) -> QString {
-            if (flt.startsWith("cunny")) return "CuNNy";
-            if (flt == "anime4k") return "Anime4K";
-            if (flt == "pixel") return "Pixel";
-            if (flt == "linear") return "Bilinear";
-            if (flt == "nearest") return "Nearest";
-            return flt.toUpper();
-        };
 
         QString modeTag;
         if (upscaleOn && shadersOn) {
@@ -407,32 +435,32 @@ QVariantList Backend::games() const {
             modeTag = variant;
         }
 
-        QVariantMap m;
-        m.insert("gid", gid);
-        m.insert("name", name);
-        m.insert("runner", runner);
-        m.insert("runnerLabel", runnerBadge(runner));
-        m.insert("variant", variant);
-        m.insert("modeTag", modeTag);
-        m.insert("path", path);
-        m.insert("icon", cachedIconFor(gid));
-        m.insert("shadersOn", shadersOn);
-        m.insert("upscaleOn", upscaleOn);
-        m.insert("translateOn", translateOn);
-        m.insert("running", m_gameProc != nullptr && m_runningGid == gid);
-        rows.append({name.toLower(), m});
+        GameRow row;
+        row.gid = gid;
+        row.name = name;
+        row.nameLower = nameLow;
+        row.runner = runner;
+        row.runnerLabel = runnerBadge(runner);
+        row.variant = variant;
+        row.modeTag = modeTag;
+        row.path = path;
+        row.icon = cachedIconFor(gid);
+        row.shadersOn = shadersOn;
+        row.upscaleOn = upscaleOn;
+        row.translateOn = translateOn;
+        row.running = (m_gameProc != nullptr && m_runningGid == gid);
+        rows.append(std::move(row));
     }
-    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+
+    std::sort(rows.begin(), rows.end(), [](const GameRow &a, const GameRow &b) {
         return a.nameLower < b.nameLower;
     });
-    QVariantList out;
-    out.reserve(rows.size());
-    for (const Row &r : rows)
-        out.append(r.map);
-    return out;
+
+    if (m_gamesModel->sync(std::move(rows)))
+        emit gamesChanged();
 }
 
-QVariantMap Backend::selectedGame() const {
+QVariantMap Backend::buildSelectedGameMap() const {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return {};
     const QJsonObject g = m_games.value(m_selectedGid).toObject();
@@ -447,6 +475,7 @@ QVariantMap Backend::selectedGame() const {
     if (!m.contains("prefix_mode")) m.insert("prefix_mode", "shared");
     if (!m.contains("lang")) m.insert("lang", "");
     if (!m.contains("wow64")) m.insert("wow64", "1");
+    if (!m.contains("wayland")) m.insert("wayland", "0");
     if (!m.contains("shaders")) m.insert("shaders", "1");
     if (!m.contains("upscale")) m.insert("upscale", "0");
     if (!m.contains("renpy_renderer")) m.insert("renpy_renderer", "auto");
@@ -482,20 +511,41 @@ QVariantMap Backend::selectedGame() const {
     return m;
 }
 
+void Backend::rebuildSelectedGameCache(bool emitSignal) {
+    QVariantMap next = buildSelectedGameMap();
+    const bool changed = (next != m_selectedGameCache);
+    m_selectedGameCache = std::move(next);
+    if (emitSignal && changed)
+        emit selectionChanged();
+}
+
 void Backend::setSearchQuery(const QString &query) {
     if (m_searchQuery == query)
         return;
     m_searchQuery = query;
     emit searchChanged();
-    emit gamesChanged();
+    syncGamesModel();
+}
+
+void Backend::setPreviewActive(bool active) {
+    if (m_previewActive == active)
+        return;
+    m_previewActive = active;
+    emit previewActiveChanged();
+    if (m_previewActive && m_previewDirty)
+        refreshPreview();
 }
 
 void Backend::selectGame(const QString &gid) {
     if (m_selectedGid == gid)
         return;
     m_selectedGid = gid;
+    const QVariantMap prevTools = m_selectedTools;
     m_selectedTools = m_toolsCache.value(gid);
+    const bool hadLog = !m_logText.isEmpty();
     m_logText.clear();
+    m_logFlushTimer.stop();
+    m_previewDirty = true;
     if (m_demoMode) {
         if (gid == "sakura-sky") {
             m_selectedTools = QVariantMap{
@@ -586,13 +636,19 @@ void Backend::selectGame(const QString &gid) {
             };
         }
     }
+    m_selectedGameCache = buildSelectedGameMap();
     emit selectionChanged();
-    emit toolsChanged();
-    emit logChanged();
-    if (m_demoMode)
+    if (m_selectedTools != prevTools)
+        emit toolsChanged();
+    if (hadLog)
+        emit logChanged();
+    if (m_demoMode) {
         refreshPreview();
-    else
+    } else if (!m_toolsCache.contains(gid) || !m_upscaleProfiles.contains(gid) || m_previewActive) {
         scheduleSelectionRefresh();
+    } else {
+        m_selectRefreshTimer.stop();
+    }
 }
 
 void Backend::scheduleSelectionRefresh() {
@@ -600,31 +656,25 @@ void Backend::scheduleSelectionRefresh() {
 }
 
 void Backend::schedulePreviewRefresh() {
+    m_previewDirty = true;
     if (m_demoMode)
         refreshPreview();
-    else
+    else if (m_previewActive)
         m_previewTimer.start();
 }
 
 void Backend::selectIndex(int row) {
-    const auto list = games();
-    if (row < 0 || row >= list.size())
-        return;
-    selectGame(list.at(row).toMap().value("gid").toString());
+    const QString gid = m_gamesModel->gidAt(row);
+    if (!gid.isEmpty())
+        selectGame(gid);
 }
 
 void Backend::selectRelative(int delta) {
-    const auto list = games();
-    if (list.isEmpty())
+    const int n = m_gamesModel->count();
+    if (n <= 0)
         return;
-    int cur = -1;
-    for (int i = 0; i < list.size(); ++i) {
-        if (list.at(i).toMap().value("gid").toString() == m_selectedGid) {
-            cur = i;
-            break;
-        }
-    }
-    const int next = std::clamp(cur + delta, 0, static_cast<int>(list.size()) - 1);
+    const int cur = m_gamesModel->indexOfGid(m_selectedGid);
+    const int next = std::clamp(cur + delta, 0, n - 1);
     selectIndex(next);
 }
 
@@ -676,13 +726,13 @@ void Backend::updateField(const QString &field, const QVariant &value) {
     const bool sidebarChanged = (field == "name" || field == "runner" || field == "path"
                                  || field == "variant" || field == "shaders" || field == "upscale");
     if (sidebarChanged)
-        emit gamesChanged();
-    emit selectionChanged();
+        syncGamesModel();
+    rebuildSelectedGameCache(true);
     schedulePreviewRefresh();
     if (field == "path" || field == "runner")
-        refreshSelectedTools();
+        refreshSelectedToolsInternal(true);
     if (field == "upscale" || field == "path" || field == "runner")
-        refreshUpscaleProfile(m_selectedGid);
+        refreshUpscaleProfile(m_selectedGid, true);
 }
 
 void Backend::selectLaunchTarget(const QString &path, const QString &runner) {
@@ -697,11 +747,11 @@ void Backend::selectLaunchTarget(const QString &path, const QString &runner) {
         g.insert("runner", runner);
     m_games.insert(m_selectedGid, g);
     saveGamesStore();
-    emit gamesChanged();
-    emit selectionChanged();
-    refreshPreview();
-    refreshSelectedTools();
-    refreshUpscaleProfile(m_selectedGid);
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
+    schedulePreviewRefresh();
+    refreshSelectedToolsInternal(true);
+    refreshUpscaleProfile(m_selectedGid, true);
 }
 
 void Backend::updateTranslateField(const QString &field, const QVariant &value) {
@@ -714,8 +764,8 @@ void Backend::updateTranslateField(const QString &field, const QVariant &value) 
     m_games.insert(m_selectedGid, g);
     saveGamesStore();
     if (field == "enabled")
-        emit gamesChanged();
-    emit selectionChanged();
+        syncGamesModel();
+    rebuildSelectedGameCache(true);
     schedulePreviewRefresh();
 }
 
@@ -736,8 +786,8 @@ void Backend::updateUpscaleFilter(const QString &filter) {
     QVariantMap prof = m_upscaleProfiles.value(m_selectedGid).toMap();
     prof.insert("filter", norm.isEmpty() ? "cunny" : norm);
     m_upscaleProfiles.insert(m_selectedGid, prof);
-    emit gamesChanged();
-    emit selectionChanged();
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
     schedulePreviewRefresh();
 }
 
@@ -762,9 +812,9 @@ void Backend::updateUpscaleRender(const QString &render) {
     else
         m_upscale.insert(m_selectedGid, entry);
     saveUpscaleStore();
-    refreshUpscaleProfile(m_selectedGid);
-    emit selectionChanged();
-    refreshPreview();
+    refreshUpscaleProfile(m_selectedGid, true);
+    rebuildSelectedGameCache(true);
+    schedulePreviewRefresh();
 }
 
 void Backend::setForceGrabCursor(bool enabled) {
@@ -783,12 +833,105 @@ void Backend::setForceGrabCursor(bool enabled) {
         game.insert("gamescope_args", args.join(QLatin1Char(' ')));
     m_games.insert(m_selectedGid, game);
     saveGamesStore();
-    emit selectionChanged();
+    rebuildSelectedGameCache(true);
     schedulePreviewRefresh();
 }
 
 QProcessEnvironment Backend::coreEnv() const {
     return m_cachedCoreEnv;
+}
+
+bool Backend::ensureCoreWorker() {
+    if (m_repoRoot.isEmpty())
+        return false;
+    if (m_coreWorker && m_coreWorker->state() != QProcess::NotRunning)
+        return true;
+
+    stopCoreWorker();
+    auto *proc = new QProcess(this);
+    proc->setProcessEnvironment(coreEnv());
+    m_coreWorker = proc;
+    m_workerStdoutBuf.clear();
+
+    connect(proc, &QProcess::readyReadStandardOutput, this, &Backend::onCoreWorkerReadyRead);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc != m_coreWorker)
+            return;
+        const QString err = proc->errorString();
+        m_coreWorker = nullptr;
+        proc->deleteLater();
+        failPendingCoreReqs(err);
+    });
+    connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
+        if (proc == m_coreWorker) {
+            onCoreWorkerReadyRead();
+            const QString err = QString::fromUtf8(proc->readAllStandardError().trimmed());
+            m_coreWorker = nullptr;
+            failPendingCoreReqs(err.isEmpty() ? tr("Core worker exited unexpectedly.") : err);
+        }
+        proc->deleteLater();
+    });
+    proc->start("python3", {"-m", "core", "worker"});
+    return true;
+}
+
+void Backend::stopCoreWorker() {
+    if (!m_coreWorker)
+        return;
+    QProcess *proc = m_coreWorker;
+    m_coreWorker = nullptr;
+    proc->disconnect();
+    if (proc->state() != QProcess::NotRunning) {
+        proc->closeWriteChannel();
+        if (!proc->waitForFinished(250)) {
+            proc->kill();
+            proc->waitForFinished(250);
+        }
+    }
+    proc->deleteLater();
+    m_workerStdoutBuf.clear();
+    m_pendingCoreReqs.clear();
+}
+
+void Backend::failPendingCoreReqs(const QString &reason) {
+    const auto pending = std::move(m_pendingCoreReqs);
+    m_pendingCoreReqs.clear();
+    for (auto it = pending.begin(); it != pending.end(); ++it) {
+        if (it.value())
+            it.value()({}, false, reason);
+    }
+}
+
+void Backend::onCoreWorkerReadyRead() {
+    if (!m_coreWorker)
+        return;
+    m_workerStdoutBuf.append(m_coreWorker->readAllStandardOutput());
+    while (true) {
+        const qsizetype nl = m_workerStdoutBuf.indexOf('\n');
+        if (nl < 0)
+            break;
+        const QByteArray line = m_workerStdoutBuf.left(nl).trimmed();
+        m_workerStdoutBuf.remove(0, nl + 1);
+        if (line.isEmpty())
+            continue;
+        QJsonParseError perr{};
+        const auto doc = QJsonDocument::fromJson(line, &perr);
+        if (!doc.isObject())
+            continue;
+        const QJsonObject resp = doc.object();
+        const int id = resp.value("id").toInt(-1);
+        const auto it = m_pendingCoreReqs.find(id);
+        if (it == m_pendingCoreReqs.end())
+            continue;
+        JsonCallback cb = std::move(it.value());
+        m_pendingCoreReqs.erase(it);
+        if (cb) {
+            const bool ok = resp.value("ok").toBool();
+            const QJsonObject data = resp.value("data").toObject();
+            const QString err = resp.value("error").toString();
+            cb(data, ok, err);
+        }
+    }
 }
 
 void Backend::runCoreJson(const QStringList &args, JsonCallback cb) {
@@ -797,28 +940,24 @@ void Backend::runCoreJson(const QStringList &args, JsonCallback cb) {
             cb({}, false, tr("Migaki repository root not found."));
         return;
     }
-    auto *proc = new QProcess(this);
-    proc->setProcessEnvironment(coreEnv());
-    QStringList fullArgs{"-m", "core"};
-    fullArgs.append(args);
-    connect(proc, &QProcess::errorOccurred, this, [proc, cb](QProcess::ProcessError) {
+    if (!ensureCoreWorker()) {
         if (cb)
-            cb({}, false, proc->errorString());
-        proc->deleteLater();
-    });
-    connect(proc, &QProcess::finished, this, [proc, cb](int code, QProcess::ExitStatus status) {
-        const QByteArray out = proc->readAllStandardOutput().trimmed();
-        const QByteArray err = proc->readAllStandardError().trimmed();
-        QJsonParseError perr{};
-        const auto doc = QJsonDocument::fromJson(out, &perr);
-        const bool ok = (code == 0 && status == QProcess::NormalExit && doc.isObject());
-        if (cb) {
-            cb(doc.isObject() ? doc.object() : QJsonObject{}, ok,
-               err.isEmpty() ? QString::fromUtf8(out) : QString::fromUtf8(err));
-        }
-        proc->deleteLater();
-    });
-    proc->start("python3", fullArgs);
+            cb({}, false, tr("Failed to start core worker."));
+        return;
+    }
+    const int id = m_nextCoreReqId++;
+    if (cb)
+        m_pendingCoreReqs.insert(id, std::move(cb));
+
+    QJsonArray jargs;
+    for (const QString &a : args)
+        jargs.append(a);
+    QJsonObject req;
+    req.insert("id", id);
+    req.insert("args", jargs);
+    QByteArray wire = QJsonDocument(req).toJson(QJsonDocument::Compact);
+    wire.append('\n');
+    m_coreWorker->write(wire);
 }
 
 void Backend::probeSystemAsync() {
@@ -829,11 +968,17 @@ void Backend::probeSystemAsync() {
             return;
         const auto vars = obj.value("variants").toArray().toVariantList();
         const auto flts = obj.value("upscale_filters").toArray().toVariantList();
-        if (!vars.isEmpty())
+        bool changed = false;
+        if (!vars.isEmpty() && vars != m_variants) {
             m_variants = vars;
-        if (!flts.isEmpty())
+            changed = true;
+        }
+        if (!flts.isEmpty() && flts != m_upscaleFilters) {
             m_upscaleFilters = flts;
-        emit catalogChanged();
+            changed = true;
+        }
+        if (changed)
+            emit catalogChanged();
     });
     runCoreJson({"gpus", "--json"}, [this](const QJsonObject &obj, bool ok, const QString &) {
         if (!ok)
@@ -841,7 +986,7 @@ void Backend::probeSystemAsync() {
         QStringList list;
         for (const auto &v : obj.value("gpus").toArray())
             list.append(v.toString());
-        if (!list.isEmpty()) {
+        if (!list.isEmpty() && list != m_gpus) {
             m_gpus = list;
             emit systemChanged();
         }
@@ -850,7 +995,7 @@ void Backend::probeSystemAsync() {
         if (!ok)
             return;
         const auto list = obj.value("protons").toArray().toVariantList();
-        if (!list.isEmpty()) {
+        if (!list.isEmpty() && list != m_protons) {
             m_protons = list;
             emit systemChanged();
         }
@@ -866,9 +1011,10 @@ void Backend::probeSystemAsync() {
     });
     fetchMissingIcons();
     if (!m_selectedGid.isEmpty()) {
-        refreshSelectedTools();
-        refreshUpscaleProfile(m_selectedGid);
-        refreshPreview();
+        refreshSelectedToolsInternal(false);
+        refreshUpscaleProfile(m_selectedGid, false);
+        if (m_previewActive)
+            refreshPreview();
     }
 }
 
@@ -889,9 +1035,21 @@ void Backend::fetchMissingIcons() {
 }
 
 void Backend::refreshSelectedTools() {
+    refreshSelectedToolsInternal(true);
+}
+
+void Backend::refreshSelectedToolsInternal(bool force) {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid) || m_demoMode)
         return;
     const QString gid = m_selectedGid;
+    if (!force && m_toolsCache.contains(gid)) {
+        const QVariantMap cached = m_toolsCache.value(gid);
+        if (cached != m_selectedTools) {
+            m_selectedTools = cached;
+            emit toolsChanged();
+        }
+        return;
+    }
     const QString path = m_games.value(gid).toObject().value("path").toString();
     if (path.isEmpty())
         return;
@@ -903,13 +1061,17 @@ void Backend::refreshSelectedTools() {
                     m_toolsCache.insert(gid, map);
                     if (gid != m_selectedGid)
                         return;
-                    m_selectedTools = map;
-                    emit toolsChanged();
+                    if (map != m_selectedTools) {
+                        m_selectedTools = map;
+                        emit toolsChanged();
+                    }
                 });
 }
 
-void Backend::refreshUpscaleProfile(const QString &gid) {
+void Backend::refreshUpscaleProfile(const QString &gid, bool force) {
     if (gid.isEmpty() || !m_games.contains(gid) || m_demoMode)
+        return;
+    if (!force && m_upscaleProfiles.contains(gid))
         return;
     runCoreJson({"upscale-show", "--gid", gid},
                 [this, gid](const QJsonObject &obj, bool ok, const QString &) {
@@ -919,26 +1081,36 @@ void Backend::refreshUpscaleProfile(const QString &gid) {
                     const QVariantMap rec = obj.value("recommend").toObject().toVariantMap();
                     prof.insert("verdict", rec.value("verdict", prof.value("verdict")));
                     prof.insert("note", rec.value("note"));
-                    m_upscaleProfiles.insert(gid, prof);
+                    const bool prevGs = m_gamescopeInstalled;
                     m_gamescopeInstalled = prof.value("gamescope_installed", m_gamescopeInstalled).toBool();
-                    emit systemChanged();
-                    if (gid == m_selectedGid)
-                        emit selectionChanged();
+                    const bool profChanged = (m_upscaleProfiles.value(gid).toMap() != prof);
+                    m_upscaleProfiles.insert(gid, prof);
+                    if (m_gamescopeInstalled != prevGs)
+                        emit systemChanged();
+                    if (profChanged && gid == m_selectedGid)
+                        rebuildSelectedGameCache(true);
                 });
 }
 
 void Backend::refreshPreview() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid)) {
-        m_commandPreview.clear();
-        emit previewChanged();
+        m_previewDirty = false;
+        if (!m_commandPreview.isEmpty()) {
+            m_commandPreview.clear();
+            emit previewChanged();
+        }
         return;
     }
     if (m_demoMode) {
         const auto g = m_games.value(m_selectedGid).toObject();
-        m_commandPreview = QString("%1/scripts/%2-migaki.sh --variant %3 %4")
-                               .arg(m_repoRoot, g.value("runner").toString("proton"),
-                                    g.value("variant").toString("L"), g.value("path").toString());
-        emit previewChanged();
+        const QString next = QString("%1/scripts/%2-migaki.sh --variant %3 %4")
+                                 .arg(m_repoRoot, g.value("runner").toString("proton"),
+                                      g.value("variant").toString("L"), g.value("path").toString());
+        m_previewDirty = false;
+        if (next != m_commandPreview) {
+            m_commandPreview = next;
+            emit previewChanged();
+        }
         return;
     }
     const QString gid = m_selectedGid;
@@ -946,8 +1118,12 @@ void Backend::refreshPreview() {
                 [this, gid](const QJsonObject &obj, bool ok, const QString &) {
                     if (!ok || gid != m_selectedGid)
                         return;
-                    m_commandPreview = obj.value("command").toString();
-                    emit previewChanged();
+                    m_previewDirty = false;
+                    const QString next = obj.value("command").toString();
+                    if (next != m_commandPreview) {
+                        m_commandPreview = next;
+                        emit previewChanged();
+                    }
                 });
 }
 
@@ -1227,10 +1403,10 @@ void Backend::redetectSelected() {
             g.insert("path", target);
         m_games.insert(gid, g);
         saveGamesStore();
-        emit gamesChanged();
-        emit selectionChanged();
-        refreshSelectedTools();
-        refreshPreview();
+        syncGamesModel();
+        rebuildSelectedGameCache(true);
+        refreshSelectedToolsInternal(true);
+        schedulePreviewRefresh();
         showToast(tr("Detected: %1").arg(obj.value("detail").toString(obj.value("engine").toString())));
     });
 }
@@ -1416,6 +1592,7 @@ bool Backend::commitAddGame() {
     entry.insert("prefix_mode", "shared");
     entry.insert("lang", "");
     entry.insert("wow64", "1");
+    entry.insert("wayland", "0");
     entry.insert("shaders", m_addDraft.value("shaders", "1").toString());
     entry.insert("upscale", m_addDraft.value("upscale", "0").toString());
     entry.insert("renpy_renderer", "auto");
@@ -1428,8 +1605,8 @@ bool Backend::commitAddGame() {
     entry.insert("translate", trObj);
 
     m_games.insert(gid, entry);
-    saveGamesStore();
-    emit gamesChanged();
+    saveGamesStore(true);
+    syncGamesModel();
     selectGame(gid);
     fetchMissingIcons();
     emit gameAdded(gid);
@@ -1440,21 +1617,27 @@ bool Backend::commitAddGame() {
 void Backend::removeSelectedGame() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return;
-    const QString name = m_games.value(m_selectedGid).toObject().value("name").toString(m_selectedGid);
-    m_games.remove(m_selectedGid);
-    m_upscale.remove(m_selectedGid);
-    saveGamesStore();
+    const QString gid = m_selectedGid;
+    const QString name = m_games.value(gid).toObject().value("name").toString(gid);
+    m_games.remove(gid);
+    m_upscale.remove(gid);
+    m_toolsCache.remove(gid);
+    m_upscaleProfiles.remove(gid);
+    saveGamesStore(true);
     saveUpscaleStore();
-    m_selectedGid.clear();
-    m_selectedTools.clear();
-    const auto list = games();
-    if (!list.isEmpty())
-        m_selectedGid = list.first().toMap().value("gid").toString();
-    emit gamesChanged();
+    syncGamesModel();
+    m_selectedGid = m_gamesModel->count() > 0 ? m_gamesModel->gidAt(0) : QString();
+    m_selectedTools = m_toolsCache.value(m_selectedGid);
+    m_selectedGameCache = buildSelectedGameMap();
+    m_previewDirty = true;
     emit selectionChanged();
     emit toolsChanged();
-    refreshSelectedTools();
-    refreshPreview();
+    if (!m_selectedGid.isEmpty()) {
+        refreshSelectedToolsInternal(false);
+        refreshUpscaleProfile(m_selectedGid, false);
+    }
+    if (m_previewActive)
+        refreshPreview();
     showToast(tr("Removed %1 from library.").arg(name));
 }
 
@@ -1603,37 +1786,42 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
         m_launchLocker = std::make_unique<QEventLoopLocker>();
         setStatus(tr("Running %1 — %2").arg(gameName, modeLabel));
         emit runningChanged();
-        emit gamesChanged();
+        syncGamesModel();
 
         connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
             const QString chunk = QString::fromUtf8(proc->readAllStandardOutput());
+            QString batch;
+            batch.reserve(chunk.size());
             for (const QString &line : chunk.split('\n')) {
                 if (line.isEmpty() || isBenignLogLine(line))
                     continue;
-                appendLog(line + "\n");
+                batch.append(line);
+                batch.append(QLatin1Char('\n'));
             }
+            if (!batch.isEmpty())
+                appendLog(batch, false);
         });
         connect(proc, &QProcess::finished, this, [this, proc, gid](int code, QProcess::ExitStatus) {
-            appendLog(QString("\n[exited with code %1]\n").arg(code));
+            appendLog(QString("\n[exited with code %1]\n").arg(code), true);
             m_gameProc = nullptr;
             m_runningGid.clear();
             m_runningMode.clear();
             m_launchLocker.reset();
             setStatus(tr("Idle"));
             emit runningChanged();
-            emit gamesChanged();
-            refreshUpscaleProfile(gid);
+            syncGamesModel();
+            refreshUpscaleProfile(gid, true);
             proc->deleteLater();
         });
         connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
             if (proc->state() == QProcess::NotRunning) {
-                appendLog(QString("\n[launch error: %1]\n").arg(proc->errorString()));
+                appendLog(QString("\n[launch error: %1]\n").arg(proc->errorString()), true);
                 m_gameProc = nullptr;
                 m_runningGid.clear();
                 m_launchLocker.reset();
                 setStatus(tr("Idle"));
                 emit runningChanged();
-                emit gamesChanged();
+                syncGamesModel();
                 proc->deleteLater();
             }
         });
@@ -1673,14 +1861,22 @@ void Backend::stopGame() {
     });
 }
 
-void Backend::appendLog(const QString &text) {
+void Backend::appendLog(const QString &text, bool immediate) {
     m_logText.append(text);
     if (m_logText.size() > 120000)
         m_logText = m_logText.right(80000);
-    emit logChanged();
+    if (immediate) {
+        m_logFlushTimer.stop();
+        emit logChanged();
+    } else if (!m_logFlushTimer.isActive()) {
+        m_logFlushTimer.start();
+    }
 }
 
 void Backend::clearLog() {
+    m_logFlushTimer.stop();
+    if (m_logText.isEmpty())
+        return;
     m_logText.clear();
     emit logChanged();
 }
@@ -1693,11 +1889,30 @@ void Backend::setStatus(const QString &text) {
 }
 
 void Backend::copyCommand() {
-    if (m_commandPreview.isEmpty())
+    if (!m_previewDirty && !m_commandPreview.isEmpty()) {
+        if (auto *cb = QGuiApplication::clipboard())
+            cb->setText(m_commandPreview);
+        showToast(tr("Launch command copied to clipboard."));
         return;
-    if (auto *cb = QGuiApplication::clipboard())
-        cb->setText(m_commandPreview);
-    showToast(tr("Launch command copied to clipboard."));
+    }
+    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
+        return;
+    const QString gid = m_selectedGid;
+    runCoreJson({"command", gid, "--mode", "normal"}, [this, gid](const QJsonObject &obj, bool ok, const QString &) {
+        if (!ok || gid != m_selectedGid)
+            return;
+        m_previewDirty = false;
+        const QString cmd = obj.value("command").toString();
+        if (cmd != m_commandPreview) {
+            m_commandPreview = cmd;
+            emit previewChanged();
+        }
+        if (!cmd.isEmpty()) {
+            if (auto *cb = QGuiApplication::clipboard())
+                cb->setText(cmd);
+            showToast(tr("Launch command copied to clipboard."));
+        }
+    });
 }
 
 void Backend::openGameFolder() {
@@ -1938,6 +2153,7 @@ void Backend::loadDemoData() {
     vn.insert("prefix_mode", "shared");
     vn.insert("lang", "ja_JP.UTF-8");
     vn.insert("wow64", "1");
+    vn.insert("wayland", "0");
     vn.insert("shaders", "0");
     vn.insert("upscale", "1");
     QJsonObject trObj;
@@ -2003,7 +2219,8 @@ void Backend::loadDemoData() {
     };
     if (m_rpgEditor)
         m_rpgEditor->loadDemoState();
-    emit gamesChanged();
+    syncGamesModel();
+    m_selectedGameCache = buildSelectedGameMap();
     emit systemChanged();
     emit selectionChanged();
     emit toolsChanged();

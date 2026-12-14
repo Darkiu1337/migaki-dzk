@@ -21,20 +21,18 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs
     property int activeTab: 0
-    // Expanded family dropdown state (maps family key -> bool)
-    property var openShaderFamilies: ({})
-    property var openUpscaleFamilies: ({})
+    property bool preloadTabs: false
 
-    function toggleShaderFamily(fam) {
-        const next = Object.assign({}, openShaderFamilies)
-        next[fam] = !next[fam]
-        openShaderFamilies = next
-    }
+    onActiveTabChanged: backend.previewActive = (activeTab === 3)
+    Component.onCompleted: backend.previewActive = (activeTab === 3)
 
-    function toggleUpscaleFamily(fam) {
-        const next = Object.assign({}, openUpscaleFamilies)
-        next[fam] = !next[fam]
-        openUpscaleFamilies = next
+    // Preload secondary tabs asynchronously after first frame so tab switching
+    // is instant while startup stays light.
+    Timer {
+        interval: 300
+        running: true
+        repeat: false
+        onTriggered: win.preloadTabs = true
     }
 
     readonly property bool textInputFocused: {
@@ -88,20 +86,6 @@ ApplicationWindow {
             spacing: 0
 
             // =================================================================
-            // Top Signature Gradient Strip (Cyan -> Violet from migaki.svg)
-            // =================================================================
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 2
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: theme.accent }
-                    GradientStop { position: 0.55; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: theme.accent }
-                }
-            }
-
-            // =================================================================
             // Top Header Bar
             // =================================================================
             Rectangle {
@@ -146,7 +130,6 @@ ApplicationWindow {
                         border.color: backend.running
                                       ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.5)
                                       : theme.border
-                        clip: true
 
                         RowLayout {
                             id: statusRow
@@ -259,17 +242,24 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 clip: true
                                 spacing: 4
-                                cacheBuffer: 240
-                                model: backend.games
+                                cacheBuffer: 300
+                                model: backend.gamesModel
 
                                 contentWidth: width - gameListSb.gutter
                                 ScrollBar.vertical: AppScrollBar { id: gameListSb }
 
                                 delegate: Item {
                                     id: rowDelegate
-                                    required property var modelData
                                     required property int index
-                                    readonly property bool isSelected: modelData.gid === backend.selectedGid
+                                    required property string gid
+                                    required property string name
+                                    required property string runnerLabel
+                                    required property string modeTag
+                                    required property string icon
+                                    required property bool shadersOn
+                                    required property bool upscaleOn
+                                    required property bool running
+                                    readonly property bool isSelected: gid === backend.selectedGid
 
                                     width: ListView.view.width - gameListSb.gutter
                                     height: 60
@@ -279,7 +269,7 @@ ApplicationWindow {
                                         cursorShape: Qt.PointingHandCursor
                                     }
                                     TapHandler {
-                                        onTapped: backend.selectGame(rowDelegate.modelData.gid)
+                                        onTapped: backend.selectGame(rowDelegate.gid)
                                     }
 
                                     Rectangle {
@@ -308,90 +298,114 @@ ApplicationWindow {
                                             }
                                         }
 
-                                        RowLayout {
-                                            anchors.fill: parent
+                                        Rectangle {
+                                            id: rowIconBox
+                                            width: 34
+                                            height: 34
+                                            anchors.left: parent.left
                                             anchors.leftMargin: 11
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            radius: theme.radiusSm
+                                            color: rowDelegate.isSelected ? theme.surfaceHover : theme.surface
+                                            border.width: 1
+                                            border.color: rowDelegate.isSelected
+                                                          ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                                          : theme.border
+
+                                            Image {
+                                                anchors.fill: parent
+                                                anchors.margins: 3
+                                                source: rowDelegate.icon
+                                                sourceSize.width: 64
+                                                sourceSize.height: 64
+                                                asynchronous: true
+                                                cache: true
+                                                fillMode: Image.PreserveAspectFit
+                                                visible: status === Image.Ready
+                                            }
+                                            Label {
+                                                anchors.centerIn: parent
+                                                visible: rowDelegate.icon.length === 0
+                                                text: (rowDelegate.name || "M").substring(0, 1).toUpperCase()
+                                                font.weight: Font.DemiBold
+                                                font.pixelSize: theme.textSize + 1
+                                                color: rowDelegate.isSelected ? theme.accent : theme.accentSecondary
+                                            }
+                                        }
+
+                                        Item {
+                                            anchors.left: rowIconBox.right
+                                            anchors.leftMargin: 10
+                                            anchors.right: parent.right
                                             anchors.rightMargin: 10
-                                            spacing: 10
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            height: rowTitleLbl.implicitHeight + rowSubItem.implicitHeight + 2
 
-                                            Rectangle {
-                                                Layout.preferredWidth: 34
-                                                Layout.preferredHeight: 34
-                                                radius: theme.radiusSm
-                                                color: rowDelegate.isSelected ? theme.surfaceHover : theme.surface
-                                                border.width: 1
-                                                border.color: rowDelegate.isSelected
-                                                              ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                                                              : theme.border
-
-                                                Image {
-                                                    anchors.fill: parent
-                                                    anchors.margins: 3
-                                                    source: rowDelegate.modelData.icon || ""
-                                                    sourceSize.width: 64
-                                                    sourceSize.height: 64
-                                                    asynchronous: true
-                                                    cache: true
-                                                    fillMode: Image.PreserveAspectFit
-                                                    visible: status === Image.Ready
-                                                }
-                                                Label {
-                                                    anchors.centerIn: parent
-                                                    visible: !rowDelegate.modelData.icon
-                                                    text: (rowDelegate.modelData.name || "M").substring(0, 1).toUpperCase()
-                                                    font.weight: Font.DemiBold
-                                                    font.pixelSize: theme.textSize + 1
-                                                    color: rowDelegate.isSelected ? theme.accent : theme.accentSecondary
-                                                }
+                                            Label {
+                                                id: rowTitleLbl
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: parent.top
+                                                text: rowDelegate.name
+                                                elide: Text.ElideRight
+                                                font.pixelSize: theme.textSize - 1
+                                                font.weight: rowDelegate.isSelected ? Font.DemiBold : Font.Medium
+                                                color: theme.foreground
                                             }
 
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 2
+                                            Item {
+                                                id: rowSubItem
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: rowTitleLbl.bottom
+                                                anchors.topMargin: 2
+                                                implicitHeight: Math.max(rowRunnerLbl.implicitHeight, rowModeLbl.implicitHeight)
+                                                height: implicitHeight
 
                                                 Label {
-                                                    Layout.fillWidth: true
-                                                    text: rowDelegate.modelData.name || ""
-                                                    elide: Text.ElideRight
-                                                    font.pixelSize: theme.textSize - 1
-                                                    font.weight: rowDelegate.isSelected ? Font.DemiBold : Font.Medium
-                                                    color: theme.foreground
+                                                    id: rowRunnerLbl
+                                                    anchors.left: parent.left
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: rowDelegate.runnerLabel
+                                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                    color: theme.muted
                                                 }
 
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 5
+                                                Label {
+                                                    id: rowDotSep
+                                                    anchors.left: rowRunnerLbl.right
+                                                    anchors.leftMargin: 5
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: "·"
+                                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                    color: theme.muted
+                                                }
 
-                                                    Label {
-                                                        text: rowDelegate.modelData.runnerLabel || ""
-                                                        font.pixelSize: Math.max(10, theme.textSize - 3)
-                                                        color: theme.muted
-                                                    }
+                                                Label {
+                                                    id: rowModeLbl
+                                                    anchors.left: rowDotSep.right
+                                                    anchors.leftMargin: 5
+                                                    anchors.right: rowRunDot.visible ? rowRunDot.left : parent.right
+                                                    anchors.rightMargin: rowRunDot.visible ? 5 : 0
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: rowDelegate.modeTag
+                                                    elide: Text.ElideRight
+                                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                    font.weight: Font.Medium
+                                                    color: rowDelegate.upscaleOn
+                                                           ? theme.accentSecondary
+                                                           : (rowDelegate.shadersOn ? theme.accent : theme.muted)
+                                                }
 
-                                                    Label {
-                                                        text: "·"
-                                                        font.pixelSize: Math.max(10, theme.textSize - 3)
-                                                        color: theme.muted
-                                                    }
-
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        text: rowDelegate.modelData.modeTag || ""
-                                                        elide: Text.ElideRight
-                                                        font.pixelSize: Math.max(10, theme.textSize - 3)
-                                                        font.weight: Font.Medium
-                                                        color: rowDelegate.modelData.upscaleOn
-                                                               ? theme.accentSecondary
-                                                               : (rowDelegate.modelData.shadersOn ? theme.accent : theme.muted)
-                                                    }
-
-                                                    Rectangle {
-                                                        visible: Boolean(rowDelegate.modelData.running)
-                                                        Layout.preferredWidth: 7
-                                                        Layout.preferredHeight: 7
-                                                        radius: 4
-                                                        color: theme.success
-                                                    }
+                                                Rectangle {
+                                                    id: rowRunDot
+                                                    visible: rowDelegate.running
+                                                    width: 7
+                                                    height: 7
+                                                    radius: 4
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    color: theme.success
                                                 }
                                             }
                                         }
@@ -442,7 +456,6 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.fillHeight: true
-                    clip: true
 
                     // Minimal empty state (no filler paragraphs)
                     ColumnLayout {
@@ -578,13 +591,12 @@ ApplicationWindow {
                                                     Layout.fillWidth: false
                                                     Layout.minimumWidth: 0
                                                     Layout.maximumWidth: Math.max(72, Math.min(200, heroInfoCol.width * 0.44))
-                                                    implicitWidth: Math.min(engLbl.implicitWidth + 14, Layout.maximumWidth)
+                                                    implicitWidth: engLbl.implicitWidth + 14
                                                     implicitHeight: 20
                                                     radius: 10
                                                     color: Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.16)
                                                     border.width: 1
                                                     border.color: Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.35)
-                                                    clip: true
 
                                                     HoverHandler { id: badgeHover }
                                                     ToolTip.visible: badgeHover.hovered && engLbl.truncated
@@ -863,7 +875,6 @@ ApplicationWindow {
                                             border.color: visTab.shadersOn
                                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
                                                           : theme.border
-                                            clip: true
 
                                             Behavior on border.color { ColorAnimation { duration: 85 } }
 
@@ -941,7 +952,8 @@ ApplicationWindow {
                                                                 required property var modelData
                                                                 readonly property string famKey: modelData.family || ""
                                                                 readonly property var famItems: modelData.items || []
-                                                                readonly property bool isOpen: Boolean(win.openShaderFamilies[famKey])
+                                                                property bool isOpen: false
+                                                                property bool everOpened: false
                                                                 readonly property string activeVariant: win.curGame.variant || "L"
                                                                 readonly property bool containsActive: {
                                                                     for (let i = 0; i < famItems.length; ++i) {
@@ -985,7 +997,11 @@ ApplicationWindow {
                                                                             cursorShape: Qt.PointingHandCursor
                                                                         }
                                                                         TapHandler {
-                                                                            onTapped: win.toggleShaderFamily(shaderFamilyBox.famKey)
+                                                                            onTapped: {
+                                                                                shaderFamilyBox.isOpen = !shaderFamilyBox.isOpen
+                                                                                if (shaderFamilyBox.isOpen)
+                                                                                    shaderFamilyBox.everOpened = true
+                                                                            }
                                                                         }
 
                                                                         RowLayout {
@@ -1069,7 +1085,7 @@ ApplicationWindow {
                                                                         spacing: 6
 
                                                                         Repeater {
-                                                                            model: shaderFamilyBox.isOpen ? shaderFamilyBox.famItems : []
+                                                                            model: shaderFamilyBox.everOpened ? shaderFamilyBox.famItems : []
                                                                             VariantCard {
                                                                                 required property var modelData
                                                                                 Layout.fillWidth: true
@@ -1129,7 +1145,6 @@ ApplicationWindow {
                                             border.color: visTab.upscaleOn
                                                           ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.42)
                                                           : theme.border
-                                            clip: true
 
                                             Behavior on border.color { ColorAnimation { duration: 85 } }
 
@@ -1260,7 +1275,8 @@ ApplicationWindow {
                                                                     required property var modelData
                                                                     readonly property string famKey: modelData.family || ""
                                                                     readonly property var famItems: modelData.items || []
-                                                                    readonly property bool isOpen: Boolean(win.openUpscaleFamilies[famKey])
+                                                                    property bool isOpen: false
+                                                                    property bool everOpened: false
                                                                     readonly property var activeItem: {
                                                                         for (let i = 0; i < famItems.length; ++i) {
                                                                             if (famItems[i].value === upOptCol.activeFilter)
@@ -1304,7 +1320,11 @@ ApplicationWindow {
                                                                                 cursorShape: Qt.PointingHandCursor
                                                                             }
                                                                             TapHandler {
-                                                                                onTapped: win.toggleUpscaleFamily(upFamilyBox.famKey)
+                                                                                onTapped: {
+                                                                                    upFamilyBox.isOpen = !upFamilyBox.isOpen
+                                                                                    if (upFamilyBox.isOpen)
+                                                                                        upFamilyBox.everOpened = true
+                                                                                }
                                                                             }
 
                                                                             RowLayout {
@@ -1390,7 +1410,7 @@ ApplicationWindow {
                                                                             spacing: 5
 
                                                                             Repeater {
-                                                                                model: upFamilyBox.isOpen ? upFamilyBox.famItems : []
+                                                                                model: upFamilyBox.everOpened ? upFamilyBox.famItems : []
 
                                                                                 Rectangle {
                                                                                     required property var modelData
@@ -1584,7 +1604,6 @@ ApplicationWindow {
                                         color: theme.surface
                                         border.width: 1
                                         border.color: theme.border
-                                        clip: true
 
                                         readonly property bool compactPills: detailPane.width < 660
                                         readonly property bool stacked: detailPane.width < (fpsTrack.implicitWidth + (customFpsBox.visible ? 66 : 0) + 220)
@@ -1789,291 +1808,335 @@ ApplicationWindow {
                             }
 
                             // =================================================
-                            // TAB 1: Runner Tools
+                            // TAB 1: Runner Tools (lazy-loaded & gated when hidden)
                             // =================================================
-                            Item {
-                                Flickable {
-                                    anchors.fill: parent
-                                    contentWidth: width - toolsSb.gutter
-                                    contentHeight: toolsPane.implicitHeight + 28
-                                    clip: true
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: AppScrollBar { id: toolsSb }
+                            Loader {
+                                active: win.activeTab === 1 || win.preloadTabs
+                                asynchronous: win.activeTab !== 1
+                                sourceComponent: Component {
+                                    Flickable {
+                                        id: toolsFlick
+                                        property var tabGame: ({})
+                                        property var tabTools: ({})
 
-                                    RunnerToolsPane {
-                                        id: toolsPane
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 14
-                                        game: win.curGame
-                                        tools: backend.selectedTools
-                                        onOpenUnrenRequested: dialogs.openUnren()
-                                        onOpenLiveEditorRequested: dialogs.openLiveEditor()
-                                        onOpenDecrypterRequested: dialogs.openDecrypter()
+                                        Binding {
+                                            target: toolsFlick
+                                            property: "tabGame"
+                                            value: win.curGame
+                                            when: win.activeTab === 1
+                                            restoreMode: Binding.RestoreNone
+                                        }
+                                        Binding {
+                                            target: toolsFlick
+                                            property: "tabTools"
+                                            value: backend.selectedTools
+                                            when: win.activeTab === 1
+                                            restoreMode: Binding.RestoreNone
+                                        }
+
+                                        contentWidth: width - toolsSb.gutter
+                                        contentHeight: toolsPane.implicitHeight + 28
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: AppScrollBar { id: toolsSb }
+
+                                        RunnerToolsPane {
+                                            id: toolsPane
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 14
+                                            game: toolsFlick.tabGame
+                                            tools: toolsFlick.tabTools
+                                            onOpenUnrenRequested: dialogs.openUnren()
+                                            onOpenLiveEditorRequested: dialogs.openLiveEditor()
+                                            onOpenDecrypterRequested: dialogs.openDecrypter()
+                                        }
                                     }
                                 }
                             }
 
                             // =================================================
-                            // TAB 2: System & Translation
+                            // TAB 2: System & Translation (lazy-loaded & gated when hidden)
                             // =================================================
-                            Item {
-                                Flickable {
-                                    anchors.fill: parent
-                                    contentWidth: width - sysSb.gutter
-                                    contentHeight: sysCol.implicitHeight + 28
-                                    clip: true
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    ScrollBar.vertical: AppScrollBar { id: sysSb }
+                            Loader {
+                                active: win.activeTab === 2 || win.preloadTabs
+                                asynchronous: win.activeTab !== 2
+                                sourceComponent: Component {
+                                    Flickable {
+                                        id: sysFlick
+                                        property var tabGame: ({})
+                                        property var tabTools: ({})
 
-                                    ColumnLayout {
-                                        id: sysCol
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 14
-                                        spacing: 10
+                                        Binding {
+                                            target: sysFlick
+                                            property: "tabGame"
+                                            value: win.curGame
+                                            when: win.activeTab === 2
+                                            restoreMode: Binding.RestoreNone
+                                        }
+                                        Binding {
+                                            target: sysFlick
+                                            property: "tabTools"
+                                            value: backend.selectedTools
+                                            when: win.activeTab === 2
+                                            restoreMode: Binding.RestoreNone
+                                        }
 
-                                        // Game Target & GPU
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            implicitHeight: idCol.implicitHeight + 28
-                                            radius: theme.radiusLg
-                                            color: theme.surface
-                                            border.width: 1
-                                            border.color: theme.border
+                                        contentWidth: width - sysSb.gutter
+                                        contentHeight: sysCol.implicitHeight + 28
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: AppScrollBar { id: sysSb }
 
-                                            ColumnLayout {
-                                                id: idCol
-                                                anchors.fill: parent
-                                                anchors.margins: 14
-                                                spacing: 12
+                                        ColumnLayout {
+                                            id: sysCol
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 14
+                                            spacing: 10
 
-                                                Label {
-                                                    text: qsTr("Game Target & Hardware")
-                                                    font.pixelSize: theme.textSize + 1
-                                                    font.weight: Font.DemiBold
-                                                    color: theme.foreground
-                                                }
+                                            // Game Target & GPU
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: idCol.implicitHeight + 28
+                                                radius: theme.radiusLg
+                                                color: theme.surface
+                                                border.width: 1
+                                                border.color: theme.border
 
-                                                GridLayout {
-                                                    Layout.fillWidth: true
-                                                    columns: 2
-                                                    columnSpacing: 14
-                                                    rowSpacing: 10
-
-                                                    Label { text: qsTr("Name"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                    AppTextField {
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: 34
-                                                        text: win.curGame.name || ""
-                                                        onEditingFinished: if (text.trim() !== "") backend.updateField("name", text.trim())
-                                                    }
+                                                ColumnLayout {
+                                                    id: idCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 14
+                                                    spacing: 12
 
                                                     Label {
-                                                        visible: Boolean(backend.selectedTools && backend.selectedTools.detect && backend.selectedTools.detect.candidates && backend.selectedTools.detect.candidates.length > 1)
-                                                        text: qsTr("Launch Target")
-                                                        font.pixelSize: theme.textSize - 1
-                                                        color: theme.muted
-                                                    }
-                                                    AppComboBox {
-                                                        visible: Boolean(backend.selectedTools && backend.selectedTools.detect && backend.selectedTools.detect.candidates && backend.selectedTools.detect.candidates.length > 1)
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: 34
-                                                        model: (backend.selectedTools && backend.selectedTools.detect && backend.selectedTools.detect.candidates)
-                                                               ? backend.selectedTools.detect.candidates
-                                                               : []
-                                                        textRole: "label"
-                                                        currentIndex: {
-                                                            const cands = model || []
-                                                            const curPath = win.curGame.path || ""
-                                                            const curRunner = win.curGame.runner || ""
-                                                            for (let i = 0; i < cands.length; ++i) {
-                                                                if (cands[i].path === curPath && cands[i].runner === curRunner)
-                                                                    return i
-                                                            }
-                                                            for (let i = 0; i < cands.length; ++i) {
-                                                                if (cands[i].path === curPath)
-                                                                    return i
-                                                            }
-                                                            return 0
-                                                        }
-                                                        onActivated: function(idx) {
-                                                            const cands = model || []
-                                                            if (idx >= 0 && idx < cands.length)
-                                                                backend.selectLaunchTarget(cands[idx].path, cands[idx].runner)
-                                                        }
+                                                        text: qsTr("Game Target & Hardware")
+                                                        font.pixelSize: theme.textSize + 1
+                                                        font.weight: Font.DemiBold
+                                                        color: theme.foreground
                                                     }
 
-                                                    Label { text: qsTr("Runner"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                    AppComboBox {
+                                                    GridLayout {
                                                         Layout.fillWidth: true
-                                                        implicitHeight: 34
-                                                        model: [
-                                                            { value: "proton", label: qsTr("Proton (Windows)") },
-                                                            { value: "rpgmaker", label: qsTr("RPG Maker (MV/MZ)") },
-                                                            { value: "native", label: qsTr("Native (Linux)") }
-                                                        ]
-                                                        textRole: "label"
-                                                        currentIndex: {
-                                                            const r = win.curGame.runner || "proton"
-                                                            return r === "rpgmaker" ? 1 : (r === "native" ? 2 : 0)
+                                                        columns: 2
+                                                        columnSpacing: 14
+                                                        rowSpacing: 10
+
+                                                        Label { text: qsTr("Name"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        AppTextField {
+                                                            Layout.fillWidth: true
+                                                            implicitHeight: 34
+                                                            text: sysFlick.tabGame.name || ""
+                                                            onEditingFinished: if (text.trim() !== "") backend.updateField("name", text.trim())
                                                         }
-                                                        onActivated: function(idx) {
-                                                            const vals = ["proton", "rpgmaker", "native"]
-                                                            backend.updateField("runner", vals[idx])
+
+                                                        Label {
+                                                            visible: Boolean(sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates && sysFlick.tabTools.detect.candidates.length > 1)
+                                                            text: qsTr("Launch Target")
+                                                            font.pixelSize: theme.textSize - 1
+                                                            color: theme.muted
+                                                        }
+                                                        AppComboBox {
+                                                            visible: Boolean(sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates && sysFlick.tabTools.detect.candidates.length > 1)
+                                                            Layout.fillWidth: true
+                                                            implicitHeight: 34
+                                                            model: (sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates)
+                                                                   ? sysFlick.tabTools.detect.candidates
+                                                                   : []
+                                                            textRole: "label"
+                                                            currentIndex: {
+                                                                const cands = model || []
+                                                                const curPath = sysFlick.tabGame.path || ""
+                                                                const curRunner = sysFlick.tabGame.runner || ""
+                                                                for (let i = 0; i < cands.length; ++i) {
+                                                                    if (cands[i].path === curPath && cands[i].runner === curRunner)
+                                                                        return i
+                                                                }
+                                                                for (let i = 0; i < cands.length; ++i) {
+                                                                    if (cands[i].path === curPath)
+                                                                        return i
+                                                                }
+                                                                return 0
+                                                            }
+                                                            onActivated: function(idx) {
+                                                                const cands = model || []
+                                                                if (idx >= 0 && idx < cands.length)
+                                                                    backend.selectLaunchTarget(cands[idx].path, cands[idx].runner)
+                                                            }
+                                                        }
+
+                                                        Label { text: qsTr("Runner"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        AppComboBox {
+                                                            Layout.fillWidth: true
+                                                            implicitHeight: 34
+                                                            model: [
+                                                                { value: "proton", label: qsTr("Proton (Windows)") },
+                                                                { value: "rpgmaker", label: qsTr("RPG Maker (MV/MZ)") },
+                                                                { value: "native", label: qsTr("Native (Linux)") }
+                                                            ]
+                                                            textRole: "label"
+                                                            currentIndex: {
+                                                                const r = sysFlick.tabGame.runner || "proton"
+                                                                return r === "rpgmaker" ? 1 : (r === "native" ? 2 : 0)
+                                                            }
+                                                            onActivated: function(idx) {
+                                                                const vals = ["proton", "rpgmaker", "native"]
+                                                                backend.updateField("runner", vals[idx])
+                                                            }
+                                                        }
+
+                                                        Label { text: qsTr("Location"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        RowLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 6
+                                                            AppTextField {
+                                                                Layout.fillWidth: true
+                                                                implicitHeight: 34
+                                                                font.family: theme.monoFont
+                                                                font.pixelSize: theme.textSize - 2
+                                                                text: sysFlick.tabGame.path || ""
+                                                                onEditingFinished: backend.updateField("path", text.trim())
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Browse…")
+                                                                onClicked: backend.browseSelectedPath()
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Re-detect")
+                                                                onClicked: backend.redetectSelected()
+                                                            }
+                                                        }
+
+                                                        Label { text: qsTr("GPU"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        RowLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 6
+                                                            AppComboBox {
+                                                                Layout.fillWidth: true
+                                                                implicitHeight: 34
+                                                                model: backend.gpus
+                                                                labelForItem: function(item) {
+                                                                    void translator.language
+                                                                    return item === "auto (discrete GPU preferred)"
+                                                                           ? qsTr("Auto (discrete GPU preferred)")
+                                                                           : String(item)
+                                                                }
+                                                                currentIndex: {
+                                                                    const idx = backend.gpus.indexOf(sysFlick.tabGame.gpu || "auto (discrete GPU preferred)")
+                                                                    return idx >= 0 ? idx : 0
+                                                                }
+                                                                onActivated: function(idx) {
+                                                                    backend.updateField("gpu", backend.gpus[idx])
+                                                                }
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Refresh")
+                                                                onClicked: backend.refreshGpus()
+                                                            }
                                                         }
                                                     }
+                                                }
+                                            }
 
-                                                    Label { text: qsTr("Location"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                            // Live VN Translation
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                visible: sysFlick.tabGame.runner !== "native"
+                                                implicitHeight: trCol.implicitHeight + 28
+                                                radius: theme.radiusLg
+                                                color: theme.surface
+                                                border.width: 1
+                                                border.color: theme.border
+
+                                                ColumnLayout {
+                                                    id: trCol
+                                                    anchors.fill: parent
+                                                    anchors.margins: 14
+                                                    spacing: 10
+
+                                                    readonly property var trCfg: sysFlick.tabGame.translate || ({})
+                                                    readonly property bool trOn: trCfg.enabled === "1"
+
                                                     RowLayout {
                                                         Layout.fillWidth: true
-                                                        spacing: 6
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: qsTr("Live VN Translation (DeepL + Textbox)")
+                                                            font.pixelSize: theme.textSize + 1
+                                                            font.weight: Font.DemiBold
+                                                            color: theme.foreground
+                                                        }
+                                                        AppSwitch {
+                                                            checked: trCol.trOn
+                                                            onToggled: function(val) { backend.updateTranslateField("enabled", val ? "1" : "0") }
+                                                        }
+                                                    }
+
+                                                    GridLayout {
+                                                        Layout.fillWidth: true
+                                                        visible: trCol.trOn
+                                                        columns: 2
+                                                        columnSpacing: 14
+                                                        rowSpacing: 10
+
+                                                        Label { text: qsTr("Hook Code"); font.pixelSize: theme.textSize - 1; color: theme.muted }
                                                         AppTextField {
                                                             Layout.fillWidth: true
                                                             implicitHeight: 34
                                                             font.family: theme.monoFont
                                                             font.pixelSize: theme.textSize - 2
-                                                            text: win.curGame.path || ""
-                                                            onEditingFinished: backend.updateField("path", text.trim())
+                                                            placeholderText: qsTr("Optional (e.g. /HQN-4@...)")
+                                                            text: trCol.trCfg.hook_code || ""
+                                                            onEditingFinished: backend.updateTranslateField("hook_code", text.trim())
                                                         }
-                                                        AppButton {
-                                                            text: qsTr("Browse…")
-                                                            onClicked: backend.browseSelectedPath()
-                                                        }
-                                                        AppButton {
-                                                            text: qsTr("Re-detect")
-                                                            onClicked: backend.redetectSelected()
+
+                                                        Label { text: qsTr("Saved Thread"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        RowLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 6
+                                                            Label {
+                                                                Layout.fillWidth: true
+                                                                font.pixelSize: theme.textSize - 1
+                                                                text: trCol.trCfg.thread ? trCol.trCfg.thread : qsTr("Auto-detect")
+                                                                color: trCol.trCfg.thread ? theme.foreground : theme.muted
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Pick Thread…")
+                                                                onClicked: dialogs.openThreads()
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Setup Hooker")
+                                                                enabled: !backend.running
+                                                                onClicked: backend.launchSelected("translate-setup")
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Open Textbox")
+                                                                onClicked: backend.openTextbox()
+                                                            }
                                                         }
                                                     }
 
-                                                    Label { text: qsTr("GPU"); font.pixelSize: theme.textSize - 1; color: theme.muted }
                                                     RowLayout {
                                                         Layout.fillWidth: true
-                                                        spacing: 6
-                                                        AppComboBox {
-                                                            Layout.fillWidth: true
-                                                            implicitHeight: 34
-                                                            model: backend.gpus
-                                                            labelForItem: function(item) {
-                                                                void translator.language
-                                                                return item === "auto (discrete GPU preferred)"
-                                                                       ? qsTr("Auto (discrete GPU preferred)")
-                                                                       : String(item)
-                                                            }
-                                                            currentIndex: {
-                                                                const idx = backend.gpus.indexOf(win.curGame.gpu || "auto (discrete GPU preferred)")
-                                                                return idx >= 0 ? idx : 0
-                                                            }
-                                                            onActivated: function(idx) {
-                                                                backend.updateField("gpu", backend.gpus[idx])
-                                                            }
+                                                        visible: trCol.trOn
+                                                        spacing: 14
+                                                        CheckBox {
+                                                            text: qsTr("Show DeepL browser")
+                                                            font.pixelSize: theme.textSize - 2
+                                                            checked: trCol.trCfg.show_browser === "1"
+                                                            onToggled: backend.updateTranslateField("show_browser", checked ? "1" : "0")
                                                         }
-                                                        AppButton {
-                                                            text: qsTr("Refresh")
-                                                            onClicked: backend.refreshGpus()
+                                                        CheckBox {
+                                                            text: qsTr("Show Textractor (debug)")
+                                                            font.pixelSize: theme.textSize - 2
+                                                            checked: trCol.trCfg.show_hooker === "1"
+                                                            onToggled: backend.updateTranslateField("show_hooker", checked ? "1" : "0")
                                                         }
+                                                        Item { Layout.fillWidth: true }
                                                     }
-                                                }
-                                            }
-                                        }
-
-                                        // Live VN Translation
-                                        Rectangle {
-                                            Layout.fillWidth: true
-                                            visible: win.curGame.runner !== "native"
-                                            implicitHeight: trCol.implicitHeight + 28
-                                            radius: theme.radiusLg
-                                            color: theme.surface
-                                            border.width: 1
-                                            border.color: theme.border
-
-                                            ColumnLayout {
-                                                id: trCol
-                                                anchors.fill: parent
-                                                anchors.margins: 14
-                                                spacing: 10
-
-                                                readonly property var trCfg: win.curGame.translate || ({})
-                                                readonly property bool trOn: trCfg.enabled === "1"
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        text: qsTr("Live VN Translation (DeepL + Textbox)")
-                                                        font.pixelSize: theme.textSize + 1
-                                                        font.weight: Font.DemiBold
-                                                        color: theme.foreground
-                                                    }
-                                                    AppSwitch {
-                                                        checked: trCol.trOn
-                                                        onToggled: function(val) { backend.updateTranslateField("enabled", val ? "1" : "0") }
-                                                    }
-                                                }
-
-                                                GridLayout {
-                                                    Layout.fillWidth: true
-                                                    visible: trCol.trOn
-                                                    columns: 2
-                                                    columnSpacing: 14
-                                                    rowSpacing: 10
-
-                                                    Label { text: qsTr("Hook Code"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                    AppTextField {
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: 34
-                                                        font.family: theme.monoFont
-                                                        font.pixelSize: theme.textSize - 2
-                                                        placeholderText: qsTr("Optional (e.g. /HQN-4@...)")
-                                                        text: trCol.trCfg.hook_code || ""
-                                                        onEditingFinished: backend.updateTranslateField("hook_code", text.trim())
-                                                    }
-
-                                                    Label { text: qsTr("Saved Thread"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                    RowLayout {
-                                                        Layout.fillWidth: true
-                                                        spacing: 6
-                                                        Label {
-                                                            Layout.fillWidth: true
-                                                            font.pixelSize: theme.textSize - 1
-                                                            text: trCol.trCfg.thread ? trCol.trCfg.thread : qsTr("Auto-detect")
-                                                            color: trCol.trCfg.thread ? theme.foreground : theme.muted
-                                                        }
-                                                        AppButton {
-                                                            text: qsTr("Pick Thread…")
-                                                            onClicked: dialogs.openThreads()
-                                                        }
-                                                        AppButton {
-                                                            text: qsTr("Setup Hooker")
-                                                            enabled: !backend.running
-                                                            onClicked: backend.launchSelected("translate-setup")
-                                                        }
-                                                        AppButton {
-                                                            text: qsTr("Open Textbox")
-                                                            onClicked: backend.openTextbox()
-                                                        }
-                                                    }
-                                                }
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    visible: trCol.trOn
-                                                    spacing: 14
-                                                    CheckBox {
-                                                        text: qsTr("Show DeepL browser")
-                                                        font.pixelSize: theme.textSize - 2
-                                                        checked: trCol.trCfg.show_browser === "1"
-                                                        onToggled: backend.updateTranslateField("show_browser", checked ? "1" : "0")
-                                                    }
-                                                    CheckBox {
-                                                        text: qsTr("Show Textractor (debug)")
-                                                        font.pixelSize: theme.textSize - 2
-                                                        checked: trCol.trCfg.show_hooker === "1"
-                                                        onToggled: backend.updateTranslateField("show_hooker", checked ? "1" : "0")
-                                                    }
-                                                    Item { Layout.fillWidth: true }
                                                 }
                                             }
                                         }
@@ -2082,80 +2145,88 @@ ApplicationWindow {
                             }
 
                             // =================================================
-                            // TAB 3: Logs & Command Preview
+                            // TAB 3: Logs & Command Preview (lazy-loaded)
                             // =================================================
-                            Item {
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 14
-                                    spacing: 8
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: cmdRow.implicitHeight + 12
-                                        radius: theme.radius
-                                        color: theme.surface
-                                        border.width: 1
-                                        border.color: theme.border
-
-                                        RowLayout {
-                                            id: cmdRow
+                            Loader {
+                                active: win.activeTab === 3 || win.preloadTabs
+                                asynchronous: win.activeTab !== 3
+                                sourceComponent: Component {
+                                    Item {
+                                        ColumnLayout {
                                             anchors.fill: parent
-                                            anchors.margins: 6
+                                            anchors.margins: 14
                                             spacing: 8
-                                            Label {
+
+                                            Rectangle {
                                                 Layout.fillWidth: true
-                                                text: backend.commandPreview || qsTr("No command preview available.")
-                                                font.family: theme.monoFont
-                                                font.pixelSize: theme.textSize - 2
-                                                wrapMode: Text.WrapAnywhere
-                                                color: theme.foreground
+                                                implicitHeight: cmdRow.implicitHeight + 12
+                                                radius: theme.radius
+                                                color: theme.surface
+                                                border.width: 1
+                                                border.color: theme.border
+
+                                                RowLayout {
+                                                    id: cmdRow
+                                                    anchors.fill: parent
+                                                    anchors.margins: 6
+                                                    spacing: 8
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: win.activeTab === 3
+                                                              ? (backend.commandPreview || qsTr("No command preview available."))
+                                                              : ""
+                                                        font.family: theme.monoFont
+                                                        font.pixelSize: theme.textSize - 2
+                                                        wrapMode: Text.WrapAnywhere
+                                                        color: theme.foreground
+                                                    }
+                                                    AppButton {
+                                                        text: qsTr("Copy")
+                                                        onClicked: backend.copyCommand()
+                                                    }
+                                                }
                                             }
-                                            AppButton {
-                                                text: qsTr("Copy")
-                                                onClicked: backend.copyCommand()
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Label {
+                                                    text: qsTr("Run Output")
+                                                    font.bold: true
+                                                    font.pixelSize: theme.textSize - 1
+                                                    color: theme.foreground
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                AppButton {
+                                                    text: qsTr("Clear")
+                                                    onClicked: backend.clearLog()
+                                                }
                                             }
-                                        }
-                                    }
 
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Label {
-                                            text: qsTr("Run Output")
-                                            font.bold: true
-                                            font.pixelSize: theme.textSize - 1
-                                            color: theme.foreground
-                                        }
-                                        Item { Layout.fillWidth: true }
-                                        AppButton {
-                                            text: qsTr("Clear")
-                                            onClicked: backend.clearLog()
-                                        }
-                                    }
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.fillHeight: true
+                                                radius: theme.radius
+                                                color: theme.surface
+                                                border.width: 1
+                                                border.color: theme.border
 
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        radius: theme.radius
-                                        color: theme.surface
-                                        border.width: 1
-                                        border.color: theme.border
+                                                ScrollView {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 8
+                                                    clip: true
 
-                                        ScrollView {
-                                            anchors.fill: parent
-                                            anchors.margins: 8
-                                            clip: true
-
-                                            TextArea {
-                                                readOnly: true
-                                                wrapMode: TextEdit.Wrap
-                                                font.family: theme.monoFont
-                                                font.pixelSize: theme.textSize - 2
-                                                color: theme.foreground
-                                                background: null
-                                                text: win.activeTab === 3
-                                                      ? (backend.logText || qsTr("No logs yet."))
-                                                      : ""
+                                                    TextArea {
+                                                        readOnly: true
+                                                        wrapMode: TextEdit.Wrap
+                                                        font.family: theme.monoFont
+                                                        font.pixelSize: theme.textSize - 2
+                                                        color: theme.foreground
+                                                        background: null
+                                                        text: win.activeTab === 3
+                                                              ? (backend.logText || qsTr("No logs yet."))
+                                                              : ""
+                                                    }
+                                                }
                                             }
                                         }
                                     }

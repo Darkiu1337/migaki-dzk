@@ -131,6 +131,22 @@ class CommandAndUpscaleTests(unittest.TestCase):
         self.assertIn("--prefix-mode", argv)
         self.assertIn("game", argv)
 
+    def test_proton_command_and_translate_pass_wayland_flag(self):
+        game_on = {
+            "runner": "proton",
+            "path": "/games/VN/Game.exe",
+            "variant": "L",
+            "wayland": "1",
+        }
+        game_off = dict(game_on, wayland="0")
+        self.assertIn("--wayland", commands.build_command(game_on, "vn"))
+        self.assertIn("--no-wayland", commands.build_command(game_off, "vn"))
+        with mock.patch("core.system.translate_engine", return_value="textractor"):
+            self.assertIn("--wayland", commands.build_translate_command(game_on, "vn"))
+            self.assertIn("--no-wayland", commands.build_translate_command(game_off, "vn"))
+        normalized = library.normalize_edit({"runner": "proton", "path": "/games/VN/Game.exe"}, game_on)
+        self.assertEqual(normalized.get("wayland"), "1")
+
     def test_run_mode_and_restore_when_upscale_and_shaders_toggle(self):
         both = {"runner": "proton", "path": "/g/a.exe", "upscale": "1", "shaders": "1", "variant": "L", "hud": "0"}
         only_up = {"runner": "proton", "path": "/g/a.exe", "upscale": "1", "shaders": "0", "variant": "L", "hud": "0"}
@@ -198,6 +214,32 @@ class CommandAndUpscaleTests(unittest.TestCase):
         )
         self.assertEqual(rec_down["verdict"], "downscale")
         self.assertGreater(rec_down["scale"], 1.0)
+
+    def test_persistent_core_worker_rpc(self):
+        import subprocess
+        import sys
+        with subprocess.Popen(
+            [sys.executable, "-m", "core", "worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            assert proc.stdin is not None and proc.stdout is not None
+            proc.stdin.write(json.dumps({"id": 1, "args": ["variants"]}) + "\n")
+            proc.stdin.write(json.dumps({"id": 2, "args": ["protons"]}) + "\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            lines = [json.loads(ln) for ln in proc.stdout.read().splitlines() if ln.strip()]
+            proc.wait(timeout=10)
+            self.assertEqual(proc.returncode, 0)
+            by_id = {r["id"]: r for r in lines}
+            self.assertIn(1, by_id)
+            self.assertTrue(by_id[1]["ok"])
+            self.assertTrue(by_id[1]["data"].get("variants"))
+            self.assertIn(2, by_id)
+            self.assertTrue(by_id[2]["ok"])
+            self.assertTrue(by_id[2]["data"].get("protons"))
 
 
 if __name__ == "__main__":

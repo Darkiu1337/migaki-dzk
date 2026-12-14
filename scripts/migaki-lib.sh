@@ -22,7 +22,7 @@ case ":$PATH:" in
 esac
 
 # User config (~/.config/migaki/config.json, optional). Keys: prefix, proton,
-# layer_dir, shader_dir, wow64. Missing file/keys fall back to builtins below.
+# layer_dir, shader_dir, wow64, wayland. Missing file/keys fall back to builtins below.
 MIGAKI_CONFIG="$HOME/.config/migaki/config.json"
 ak_config_get() {
   python3 -c "import json,sys; print(json.load(open('$MIGAKI_CONFIG')).get('$1', '$2'))" 2>/dev/null || printf '%s' "$2"
@@ -140,6 +140,30 @@ ak_wow64_env() {
   export WINEARCH=wow64
   export PROTON_USE_WOW64=1
   ak_log "wow64: on (32-bit titles route through the 64-bit Vulkan loader)"
+}
+
+# Native Wine Wayland driver (opt-in, default off): sets PROTON_ENABLE_WAYLAND=1
+# on Wayland sessions so Proton uses winewayland.drv instead of XWayland.
+# Skipped inside gamescope (which presents via XWayland) so windows do not
+# escape gamescope onto the host compositor.
+ak_wayland_env() {
+  local want="${1:-0}"
+  if [ "$want" != "1" ]; then
+    unset PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND
+    return 0
+  fi
+  if [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ]; then
+    unset PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND
+    ak_log "wayland: ignored inside gamescope (gamescope renders via XWayland)"
+    return 0
+  fi
+  if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    unset PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND
+    ak_log "wayland: requested but WAYLAND_DISPLAY is unset — falling back to X11/XWayland"
+    return 0
+  fi
+  export PROTON_ENABLE_WAYLAND=1
+  ak_log "wayland: on (PROTON_ENABLE_WAYLAND=1 — native Wine Wayland driver)"
 }
 
 # Kill leftover processes of a previous run of the SAME game (best effort).

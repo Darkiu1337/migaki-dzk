@@ -47,31 +47,41 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 6
 
-            Repeater {
-                model: card.badge === "SOFT" ? ["CNN", "SOFT"] : [card.badge]
+            Rectangle {
+                implicitWidth: primaryBadgeLbl.implicitWidth + 10
+                implicitHeight: 18
+                radius: 4
+                readonly property string tag: card.badge === "SOFT" ? "CNN" : card.badge
+                color: tag === "3D"
+                       ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.18)
+                       : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
 
-                Rectangle {
-                    required property string modelData
-                    implicitWidth: badgeLbl.implicitWidth + 10
-                    implicitHeight: 18
-                    radius: 4
-                    color: modelData === "SOFT"
-                           ? Qt.rgba(theme.colors.cyan.r, theme.colors.cyan.g, theme.colors.cyan.b, 0.16)
-                           : modelData === "3D"
-                             ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.18)
-                             : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                Label {
+                    id: primaryBadgeLbl
+                    anchors.centerIn: parent
+                    text: parent.tag
+                    font.pixelSize: Math.max(9, theme.textSize - 3)
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.4
+                    color: parent.tag === "3D" ? theme.accentSecondary : theme.accent
+                }
+            }
 
-                    Label {
-                        id: badgeLbl
-                        anchors.centerIn: parent
-                        text: modelData
-                        font.pixelSize: Math.max(9, theme.textSize - 3)
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: 0.4
-                        color: modelData === "SOFT"
-                               ? theme.colors.cyan
-                               : modelData === "3D" ? theme.accentSecondary : theme.accent
-                    }
+            Rectangle {
+                visible: card.badge === "SOFT"
+                implicitWidth: softBadgeLbl.implicitWidth + 10
+                implicitHeight: 18
+                radius: 4
+                color: Qt.rgba(theme.colors.cyan.r, theme.colors.cyan.g, theme.colors.cyan.b, 0.16)
+
+                Label {
+                    id: softBadgeLbl
+                    anchors.centerIn: parent
+                    text: "SOFT"
+                    font.pixelSize: Math.max(9, theme.textSize - 3)
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 0.4
+                    color: theme.colors.cyan
                 }
             }
 
@@ -81,7 +91,7 @@ Rectangle {
                       : qsTr("Restore %1").arg(card.variantId.replace("_", " "))
                 font.pixelSize: theme.textSize - 1
                 font.weight: Font.DemiBold
-                color: card.selected ? theme.foreground : theme.foreground
+                color: theme.foreground
             }
 
             Label {

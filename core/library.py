@@ -40,6 +40,8 @@ def normalize_edit(data, prev):
     data["runner"] = data.get("runner") or prev.get("runner", "proton")
     if "wow64" not in data and "wow64" in prev:
         data["wow64"] = prev["wow64"]
+    if "wayland" not in data and "wayland" in prev:
+        data["wayland"] = prev["wayland"]
     if "upscale" not in data and "upscale" in prev:
         data["upscale"] = prev["upscale"]
     if "shaders" not in data and "shaders" in prev:

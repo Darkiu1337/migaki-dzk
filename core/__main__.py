@@ -10,13 +10,21 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import sys
+import threading
 import time
+
+_TLS = threading.local()
 
 
 def _jprint(obj):
+    cap = getattr(_TLS, "capture", None)
+    if cap is not None:
+        cap.append(obj)
+        return
     print(json.dumps(obj, ensure_ascii=False))
 
 
@@ -247,7 +255,8 @@ def _locale_check(args):
 def _upscale_show(args):
     from . import upscale
     prof = upscale.profile(args.gid)
-    rec = upscale.recommend(prof)
+    mon = upscale._size(prof.get("output"))
+    rec = upscale.recommend(prof, mon=mon)
     _jprint(dict(prof, verdict=rec["verdict"], scale=rec["scale"], recommend=rec))
     return 0
 
@@ -523,6 +532,57 @@ def _threads_watch(args):
     return 0
 
 
+def _worker(_args):
+    """Persistent NDJSON RPC worker for the Qt GUI (eliminates per-call Python startup)."""
+    parser = build_parser()
+    out_lock = threading.Lock()
+
+    def _emit(payload: dict) -> None:
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        with out_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def _handle(req_id, argv: list[str]) -> None:
+        _TLS.capture = []
+        try:
+            try:
+                parsed = parser.parse_args(argv)
+            except SystemExit as exc:
+                _emit({"id": req_id, "ok": False, "data": {}, "error": f"invalid args (exit {exc.code})"})
+                return
+            rc = parsed.fn(parsed)
+            data = _TLS.capture[-1] if _TLS.capture else {}
+            if not isinstance(data, dict):
+                data = {}
+            _emit({"id": req_id, "ok": (rc == 0), "data": data, "error": ""})
+        except Exception as exc:
+            _emit({"id": req_id, "ok": False, "data": {}, "error": str(exc)})
+        finally:
+            _TLS.capture = None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures: set[concurrent.futures.Future] = set()
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except ValueError:
+                continue
+            req_id = req.get("id")
+            argv = req.get("args")
+            if not isinstance(argv, list):
+                _emit({"id": req_id, "ok": False, "data": {}, "error": "missing args"})
+                continue
+            fut = pool.submit(_handle, req_id, [str(a) for a in argv])
+            futures.add(fut)
+            futures = {f for f in futures if not f.done()}
+        concurrent.futures.wait(futures)
+    return 0
+
+
 def _size(value):
     parts = value.lower().split("x")
     if len(parts) != 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
@@ -681,6 +741,9 @@ def build_parser():
     p = sub.add_parser("threads-watch")
     p.add_argument("gid")
     p.set_defaults(fn=_threads_watch)
+
+    p = sub.add_parser("worker")
+    p.set_defaults(fn=_worker)
 
     return ap
 

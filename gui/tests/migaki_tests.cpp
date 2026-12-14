@@ -156,6 +156,17 @@ private slots:
         backend.updateField("variant", "Soft_L");
         QCOMPARE(backend.selectedGame().value("variant").toString(), QString("Soft_L"));
 
+        // Verify GameListModel updates in place via dataChanged without resetting the model.
+        QAbstractListModel *model = backend.gamesModel();
+        QVERIFY(model != nullptr);
+        QCOMPARE(model->rowCount(), 1);
+        QSignalSpy resetSpy(model, &QAbstractItemModel::modelReset);
+        QSignalSpy dataSpy(model, &QAbstractItemModel::dataChanged);
+        backend.updateField("variant", "M");
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(dataSpy.count(), 1);
+        backend.updateField("variant", "Soft_L");
+
         backend.updateUpscaleFilter("cunny-4x24");
         QCOMPARE(backend.selectedGame().value("upscale_profile").toMap().value("filter").toString(),
                  QString("cunny-4x24"));
@@ -225,6 +236,17 @@ private slots:
         }
         win->resize(1060, 700);
         QTest::qWait(40);
+
+        // Switch through all 4 detail tabs (including lazy-loaded Tabs 1-3) and
+        // verify zero QML warnings and clean previewActive binding.
+        for (int tab = 1; tab <= 3; ++tab) {
+            win->setProperty("activeTab", tab);
+            QTest::qWait(50);
+        }
+        QCOMPARE(backend.previewActive(), true);
+        win->setProperty("activeTab", 0);
+        QTest::qWait(40);
+        QCOMPARE(backend.previewActive(), false);
 
         QObject *dialogs = win->findChild<QObject *>("dialogs");
         QVERIFY(dialogs != nullptr);

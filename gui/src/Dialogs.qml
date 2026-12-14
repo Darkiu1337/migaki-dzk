@@ -9,17 +9,33 @@ Item {
     id: dialogs
 
     required property bool rightToLeft
+    property var addDialog: null
+    property var settingsDialog: null
+    property var doctorDialog: null
+    property var threadDialog: null
+    property var promptDialog: null
+    property var deleteDialog: null
+    property var helpDialog: null
     property var unrenDialog: null
     property var rpgLiveEditorDialog: null
     property var rpgDecrypterDialog: null
 
-    readonly property bool anyOpen: addDialog.visible || settingsDialog.visible
-                                    || doctorDialog.visible || threadDialog.visible
-                                    || helpDialog.visible || promptDialog.visible
-                                    || deleteDialog.visible
+    readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
+                                    || Boolean(settingsDialog && settingsDialog.visible)
+                                    || Boolean(doctorDialog && doctorDialog.visible)
+                                    || Boolean(threadDialog && threadDialog.visible)
+                                    || Boolean(helpDialog && helpDialog.visible)
+                                    || Boolean(promptDialog && promptDialog.visible)
+                                    || Boolean(deleteDialog && deleteDialog.visible)
                                     || Boolean(unrenDialog && unrenDialog.visible)
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
+
+    function ensureInlineDialog(propName, comp) {
+        if (!dialogs[propName])
+            dialogs[propName] = comp.createObject(dialogs)
+        return dialogs[propName]
+    }
 
     function ensureDialog(propName, comp) {
         if (!dialogs[propName]) {
@@ -30,12 +46,34 @@ Item {
         return dialogs[propName]
     }
 
-    function openAdd() { backend.resetAddDraft(); addDialog.open() }
-    function openSettings() { settingsDialog.open() }
-    function openDoctor() { doctorDialog.open(); backend.runDoctor(false) }
-    function openThreads() { threadDialog.open(); backend.startThreadPicker() }
-    function toggleHelp() { helpDialog.visible ? helpDialog.close() : helpDialog.open() }
-    function openDeleteConfirm() { deleteDialog.open() }
+    function openAdd() {
+        backend.resetAddDraft()
+        const d = ensureInlineDialog("addDialog", addComponent)
+        if (d) d.open()
+    }
+    function openSettings() {
+        const d = ensureInlineDialog("settingsDialog", settingsComponent)
+        if (d) d.open()
+    }
+    function openDoctor() {
+        const d = ensureInlineDialog("doctorDialog", doctorComponent)
+        if (d) d.open()
+        backend.runDoctor(false)
+    }
+    function openThreads() {
+        const d = ensureInlineDialog("threadDialog", threadComponent)
+        if (d) d.open()
+        backend.startThreadPicker()
+    }
+    function toggleHelp() {
+        const d = ensureInlineDialog("helpDialog", helpComponent)
+        if (!d) return
+        d.visible ? d.close() : d.open()
+    }
+    function openDeleteConfirm() {
+        const d = ensureInlineDialog("deleteDialog", deleteComponent)
+        if (d) d.open()
+    }
     function openUnren() {
         const d = ensureDialog("unrenDialog", unrenComponent)
         if (d) d.open()
@@ -49,30 +87,34 @@ Item {
         if (d) d.open()
     }
     function closeActive() {
-        if (promptDialog.visible) { promptDialog.close(); return }
-        if (deleteDialog.visible) { deleteDialog.close(); return }
+        if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
+        if (deleteDialog && deleteDialog.visible) { deleteDialog.close(); return }
         if (rpgLiveEditorDialog && rpgLiveEditorDialog.visible) { rpgLiveEditorDialog.close(); return }
         if (rpgDecrypterDialog && rpgDecrypterDialog.visible) { rpgDecrypterDialog.close(); return }
         if (unrenDialog && unrenDialog.visible) { unrenDialog.close(); return }
-        if (threadDialog.visible) { threadDialog.close(); return }
-        if (doctorDialog.visible) { doctorDialog.close(); return }
-        if (settingsDialog.visible) { settingsDialog.close(); return }
-        if (addDialog.visible) { addDialog.close(); return }
-        if (helpDialog.visible) { helpDialog.close(); return }
+        if (threadDialog && threadDialog.visible) { threadDialog.close(); return }
+        if (doctorDialog && doctorDialog.visible) { doctorDialog.close(); return }
+        if (settingsDialog && settingsDialog.visible) { settingsDialog.close(); return }
+        if (addDialog && addDialog.visible) { addDialog.close(); return }
+        if (helpDialog && helpDialog.visible) { helpDialog.close(); return }
     }
 
     Connections {
         target: backend
         function onPromptChanged() {
-            if (backend.activePrompt && backend.activePrompt.title)
-                promptDialog.open()
-            else if (promptDialog.opened)
-                promptDialog.close()
+            if (backend.activePrompt && backend.activePrompt.title) {
+                const d = dialogs.ensureInlineDialog("promptDialog", promptComponent)
+                if (d) d.open()
+            } else if (dialogs.promptDialog && dialogs.promptDialog.opened) {
+                dialogs.promptDialog.close()
+            }
         }
     }
 
     // --- Add Game ---
-    Dialog {
+    Component {
+        id: addComponent
+        Dialog {
         id: addDialog
         objectName: "addDialog"
         width: 560
@@ -293,10 +335,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- Settings ---
-    Dialog {
+    Component {
+        id: settingsComponent
+        Dialog {
         id: settingsDialog
         objectName: "settingsDialog"
         width: 500
@@ -480,10 +525,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- System Doctor ---
-    Dialog {
+    Component {
+        id: doctorComponent
+        Dialog {
         id: doctorDialog
         objectName: "doctorDialog"
         width: 580
@@ -598,10 +646,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- Thread Picker ---
-    Dialog {
+    Component {
+        id: threadComponent
+        Dialog {
         id: threadDialog
         objectName: "threadDialog"
         width: 520
@@ -732,10 +783,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- Runtime Confirmation Prompt ---
-    Dialog {
+    Component {
+        id: promptComponent
+        Dialog {
         id: promptDialog
         objectName: "promptDialog"
         width: 460
@@ -806,10 +860,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- Delete Confirmation ---
-    Dialog {
+    Component {
+        id: deleteComponent
+        Dialog {
         id: deleteDialog
         objectName: "deleteDialog"
         width: 440
@@ -859,8 +916,10 @@ Item {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font.pixelSize: theme.textSize
-                text: qsTr("Remove \"%1\" from your library? Game files on disk are not deleted.")
-                          .arg(backend.selectedGame.name || "")
+                text: deleteDialog.visible
+                      ? qsTr("Remove \"%1\" from your library? Game files on disk are not deleted.")
+                            .arg(backend.selectedGame.name || "")
+                      : ""
                 color: theme.foreground
             }
 
@@ -882,10 +941,13 @@ Item {
                 }
             }
         }
+        }
     }
 
     // --- Keyboard Shortcuts Overlay (?) ---
-    Dialog {
+    Component {
+        id: helpComponent
+        Dialog {
         id: helpDialog
         objectName: "helpDialog"
         width: 420
@@ -982,6 +1044,7 @@ Item {
                     onClicked: helpDialog.close()
                 }
             }
+        }
         }
     }
 

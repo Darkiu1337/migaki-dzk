@@ -63,6 +63,8 @@ while [ $# -gt 0 ]; do
     --prefix) PREFIX_OVERRIDE="$2"; shift 2 ;;
     --wow64) WOW64_FLAG=1; shift ;;
     --no-wow64) WOW64_FLAG=0; shift ;;
+    --wayland) WAYLAND_FLAG=1; shift ;;
+    --no-wayland) WAYLAND_FLAG=0; shift ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -108,6 +110,13 @@ elif command -v ak_config_get >/dev/null 2>&1; then
   WOW64="$(ak_config_get wow64 1)"
 else
   WOW64="1"
+fi
+if [ -n "${WAYLAND_FLAG:-}" ]; then
+  WAYLAND="$WAYLAND_FLAG"
+elif command -v ak_config_get >/dev/null 2>&1; then
+  WAYLAND="$(ak_config_get wayland 0)"
+else
+  WAYLAND="0"
 fi
 # A selected Proton without new WoW64 support falls back to umu-managed.
 if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] \
@@ -299,6 +308,7 @@ else
   export LANG="$LANG_SET" HOST_LC_ALL="$LANG_SET"
 fi
 if command -v ak_wow64_env >/dev/null 2>&1; then ak_wow64_env "$PREFIX" "$WOW64"; fi
+if command -v ak_wayland_env >/dev/null 2>&1; then ak_wayland_env "$WAYLAND"; fi
 # Filter: same vkBasalt mechanism as proton-migaki.sh (variant conf + layer env).
 if [ "$FILTER" != "off" ]; then
   if command -v ak_vkbasalt_env >/dev/null 2>&1; then
@@ -312,7 +322,7 @@ if [ "$FILTER" != "off" ]; then
 fi
 if [ "$DRYRUN" = "1" ]; then
   echo "WINEPREFIX=$PREFIX PROTONPATH=${PROTON:-umu-managed} GAMEID=$GAMEID"
-  echo "game=$EXE engine=$ENGINE arch=$ARCH lang=$LANG_SET filter=$FILTER wow64=$([ "$WOW64" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default}"
+  echo "game=$EXE engine=$ENGINE arch=$ARCH lang=$LANG_SET filter=$FILTER wow64=$([ "$WOW64" = "1" ] && echo on || echo off) wayland=$([ "${PROTON_ENABLE_WAYLAND:-0}" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default}"
   echo "vkbasalt=${VKBASALT_CONFIG_FILE:-off} layer=${VK_INSTANCE_LAYERS:-off}"
   if [ "$ENGINE" = "tyrano" ]; then
     printf 'tyrano_hook.py --cdp-port %s --bridge-port 6677 --gameid %q\n' "$CDP_PORT" "$GAMEID"

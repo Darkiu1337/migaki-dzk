@@ -194,25 +194,47 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 def _iter_encrypted_files(asset_root: Path, skip_dir: Path | None = None):
     """Yield ``(file_path, rel_folder, is_image)`` for every encrypted file."""
-    resolved_skip = skip_dir.resolve() if skip_dir is not None else None
-    for dirpath, dirnames, filenames in os.walk(asset_root):
-        cur = Path(dirpath)
-        # Never recurse into the decrypted output folder or hidden folders.
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if not d.startswith(".")
-            and (resolved_skip is None or (cur / d).resolve() != resolved_skip)
-        )
-        for fname in sorted(filenames):
-            ext = Path(fname).suffix.lower()
-            if ext not in ALL_EXT_MAP:
+    resolved_skip = os.path.realpath(str(skip_dir)) if skip_dir is not None else None
+    skip_name = skip_dir.name if skip_dir is not None else None
+    root_str = str(asset_root)
+
+    def _walk(dir_str: str, rel_folder: str):
+        try:
+            with os.scandir(dir_str) as it:
+                entries = list(it)
+        except OSError:
+            return
+        dirs: list[tuple[str, str]] = []
+        files: list[tuple[str, str, bool]] = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith("."):
                 continue
-            fpath = cur / fname
             try:
-                rel_folder = cur.relative_to(asset_root).as_posix()
-            except ValueError:
-                rel_folder = "."
-            yield fpath, rel_folder, (ext in IMAGE_EXT_MAP)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                if resolved_skip is not None and name == skip_name:
+                    if os.path.realpath(entry.path) == resolved_skip:
+                        continue
+                sub_rel = name if rel_folder == "." else f"{rel_folder}/{name}"
+                dirs.append((name, entry.path, sub_rel))
+            else:
+                dot = name.rfind(".")
+                if dot == -1:
+                    continue
+                ext = name[dot:].lower()
+                if ext in ALL_EXT_MAP:
+                    files.append((name, entry.path, ext in IMAGE_EXT_MAP))
+        files.sort(key=lambda item: item[0])
+        for _, fpath, is_img in files:
+            yield Path(fpath), rel_folder, is_img
+        dirs.sort(key=lambda item: item[0])
+        for _, sub_path, sub_rel in dirs:
+            yield from _walk(sub_path, sub_rel)
+
+    yield from _walk(root_str, ".")
 
 
 def scan_game(

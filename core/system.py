@@ -22,14 +22,19 @@ _PCI_VENDOR_NAMES = {
 }
 
 
-def list_presets():
-    """Clear-preset names from shaders/presets.json, preferred order first."""
+def _load_presets_data() -> dict:
     try:
         with open(paths.PRESETS_JSON, encoding="utf-8") as f:
             data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        return []
-    if not isinstance(data, dict):
+        return {}
+
+
+def list_presets():
+    """Clear-preset names from shaders/presets.json, preferred order first."""
+    data = _load_presets_data()
+    if not data:
         return []
     order = ["Clear", "Clear_Vivid", "Clear_AA"]
     return [n for n in order if n in data] + [n for n in data if n not in order]
@@ -37,12 +42,7 @@ def list_presets():
 
 def preset_note(name):
     """The manifest `note` for a preset, or ''."""
-    try:
-        with open(paths.PRESETS_JSON, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return ""
-    entry = data.get(name) if isinstance(data, dict) else None
+    entry = _load_presets_data().get(name)
     if isinstance(entry, dict):
         return str(entry.get("note", ""))
     return ""
@@ -70,22 +70,29 @@ def list_variants():
 
 def variant_catalog():
     """Structured variant list matching installed `.fx` files and `presets.json`."""
-    available = set(list_variants())
+    presets_data = _load_presets_data()
+    preset_names = set(presets_data.keys())
+    variants = list_variants()
     known = {entry["id"]: dict(entry) for entry in paths.VARIANT_CATALOG}
     out = []
-    for vid in list_variants():
-        if vid not in available:
-            continue
-        item = known.get(vid, {
-            "id": vid,
-            "family": "clear" if vid in list_presets() else ("soft" if vid.startswith("Soft_") else "cnn"),
-            "badge": "3D" if vid in list_presets() else ("SOFT" if vid.startswith("Soft_") else "CNN"),
-            "tier": vid,
-            "res": "",
-            "cost": 2,
-            "note": variant_note(vid),
-        })
-        item["note"] = variant_note(vid) or item.get("note", "")
+    for vid in variants:
+        preset_entry = presets_data.get(vid)
+        p_note = str(preset_entry.get("note", "")) if isinstance(preset_entry, dict) else ""
+        note = p_note or paths.VARIANT_NOTES.get(vid, "")
+        item = known.get(vid)
+        if item is None:
+            is_preset = vid in preset_names
+            item = {
+                "id": vid,
+                "family": "clear" if is_preset else ("soft" if vid.startswith("Soft_") else "cnn"),
+                "badge": "3D" if is_preset else ("SOFT" if vid.startswith("Soft_") else "CNN"),
+                "tier": vid,
+                "res": "",
+                "cost": 2,
+                "note": note,
+            }
+        else:
+            item["note"] = note or item.get("note", "")
         out.append(item)
     return out
 

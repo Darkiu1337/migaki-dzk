@@ -1,9 +1,13 @@
 #pragma once
 
+#include <QAbstractListModel>
+#include <QByteArray>
 #include <QEventLoopLocker>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
@@ -12,16 +16,18 @@
 #include <memory>
 
 class FilePicker;
+class GameListModel;
 class RpgEditorServer;
 class Theme;
 class Translator;
 
 // Owns Migaki's library store, runner orchestration, per-runner AniShade tools,
 // live process logs, and system probes. All heavy/external work runs off the
-// GUI thread via asynchronous QProcess calls.
+// GUI thread via a persistent Python RPC worker and asynchronous QProcess calls.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList games READ games NOTIFY gamesChanged)
+    Q_PROPERTY(QAbstractListModel *gamesModel READ gamesModel CONSTANT)
     Q_PROPERTY(int totalGameCount READ totalGameCount NOTIFY gamesChanged)
     Q_PROPERTY(QString selectedGid READ selectedGid NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap selectedGame READ selectedGame NOTIFY selectionChanged)
@@ -47,6 +53,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY previewChanged)
+    Q_PROPERTY(bool previewActive READ previewActive WRITE setPreviewActive NOTIFY previewActiveChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchChanged)
     Q_PROPERTY(bool doctorRunning READ doctorRunning NOTIFY doctorChanged)
     Q_PROPERTY(QVariantList doctorRows READ doctorRows NOTIFY doctorChanged)
@@ -70,9 +77,10 @@ public:
     QString upscaleJsonPath() const;
 
     QVariantList games() const;
+    QAbstractListModel *gamesModel() const;
     int totalGameCount() const { return m_games.size(); }
     QString selectedGid() const { return m_selectedGid; }
-    QVariantMap selectedGame() const;
+    QVariantMap selectedGame() const { return m_selectedGameCache; }
     QVariantMap selectedTools() const { return m_selectedTools; }
     bool toolsBusy() const { return m_toolsBusy; }
     bool unrenBusy() const { return m_unrenBusy; }
@@ -98,6 +106,7 @@ public:
     QString statusText() const { return m_statusText; }
     QString logText() const { return m_logText; }
     QString commandPreview() const { return m_commandPreview; }
+    bool previewActive() const { return m_previewActive; }
     QString searchQuery() const { return m_searchQuery; }
     bool doctorRunning() const { return m_doctorProc != nullptr; }
     QVariantList doctorRows() const { return m_doctorRows; }
@@ -110,6 +119,7 @@ public:
     QVariantMap addDraft() const { return m_addDraft; }
 
     void setSearchQuery(const QString &query);
+    void setPreviewActive(bool active);
 
     Q_INVOKABLE void selectGame(const QString &gid);
     Q_INVOKABLE void selectIndex(int row);
@@ -189,6 +199,7 @@ signals:
     void statusChanged();
     void logChanged();
     void previewChanged();
+    void previewActiveChanged();
     void searchChanged();
     void doctorChanged();
     void threadsChanged();
@@ -203,26 +214,34 @@ private:
     void loadCatalogDefaults();
     void loadStores();
     bool saveJsonAtomic(const QString &path, const QJsonObject &obj, bool backup);
-    bool saveGamesStore();
+    bool saveGamesStore(bool forceBackup = false);
     bool saveConfigStore();
     bool saveUpscaleStore();
     QString uniqueId(const QString &base) const;
     void rebuildIconCache();
     QString cachedIconFor(const QString &gid) const;
+    void syncGamesModel();
+    QVariantMap buildSelectedGameMap() const;
+    void rebuildSelectedGameCache(bool emitSignal = true);
     QString lastBrowseDir() const;
     void rememberBrowseDir(const QString &path);
     void showToast(const QString &message, bool isError = false);
 
     QProcessEnvironment coreEnv() const;
+    bool ensureCoreWorker();
+    void stopCoreWorker();
+    void onCoreWorkerReadyRead();
+    void failPendingCoreReqs(const QString &reason);
     void runCoreJson(const QStringList &args, JsonCallback cb);
     void probeSystemAsync();
     void fetchMissingIcons();
     void scheduleSelectionRefresh();
     void schedulePreviewRefresh();
     void refreshPreview();
-    void refreshUpscaleProfile(const QString &gid);
+    void refreshSelectedToolsInternal(bool force);
+    void refreshUpscaleProfile(const QString &gid, bool force = false);
     void startLaunchProcess(const QString &gid, const QString &mode);
-    void appendLog(const QString &text);
+    void appendLog(const QString &text, bool immediate = false);
     void setStatus(const QString &text);
     void killProcessGroup(QProcess *proc, int sig);
 
@@ -230,15 +249,23 @@ private:
     QString m_configDir;
     QString m_iconCacheDir;
     FilePicker *m_picker = nullptr;
+    GameListModel *m_gamesModel = nullptr;
     bool m_demoMode = false;
+    bool m_gamesBackedUp = false;
 
     QJsonObject m_games;
     QJsonObject m_upscale;
     QVariantMap m_settings;
     QVariantMap m_upscaleProfiles;
+    QVariantMap m_selectedGameCache;
     QHash<QString, QString> m_iconUrlCache;
     QHash<QString, QVariantMap> m_toolsCache;
     QProcessEnvironment m_cachedCoreEnv;
+
+    QProcess *m_coreWorker = nullptr;
+    QByteArray m_workerStdoutBuf;
+    int m_nextCoreReqId = 1;
+    QHash<int, JsonCallback> m_pendingCoreReqs;
 
     QString m_selectedGid;
     QVariantMap m_selectedTools;
@@ -263,6 +290,8 @@ private:
     QString m_statusText;
     QString m_logText;
     QString m_commandPreview;
+    bool m_previewActive = false;
+    bool m_previewDirty = true;
 
     QProcess *m_gameProc = nullptr;
     QString m_runningGid;
@@ -288,6 +317,7 @@ private:
     QTimer m_selectRefreshTimer;
     QTimer m_previewTimer;
     QTimer m_iconNotifyTimer;
+    QTimer m_logFlushTimer;
 
     QVariantMap m_addDraft;
     QSet<QString> m_iconAttempted;

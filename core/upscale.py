@@ -22,9 +22,14 @@ import glob
 import json
 import os
 import re
+import socket
 import subprocess
+import time
 
 from . import paths, store, system
+
+_MONITOR_CACHE: tuple[float, tuple[int, int]] | None = None
+_MONITOR_CACHE_TTL = 5.0
 
 VERDICTS = ("exact", "downscale", "upscale", "disabled")
 DEFAULT_MONITOR = (1920, 1080)
@@ -91,16 +96,43 @@ def _size(text):
     return (w, h) if w > 0 and h > 0 else None
 
 
-def _monitor_from_hyprctl():
+def _hyprland_monitors():
+    """Query Hyprland monitors JSON via UNIX socket (0.2ms, zero fork), fallback to hyprctl."""
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+    if sig and xdg:
+        sock_path = os.path.join(xdg, "hypr", sig, ".socket.sock")
+        if os.path.exists(sock_path):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(1.5)
+                    s.connect(sock_path)
+                    s.sendall(b"j/monitors")
+                    chunks = []
+                    while True:
+                        buf = s.recv(65536)
+                        if not buf:
+                            break
+                        chunks.append(buf)
+                monitors = json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
+                if isinstance(monitors, list):
+                    return monitors
+            except (OSError, ValueError):
+                pass
     try:
         raw = subprocess.run(
             ["hyprctl", "monitors", "-j"],
             capture_output=True, text=True, timeout=5,
         ).stdout
         monitors = json.loads(raw)
+        return monitors if isinstance(monitors, list) else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    if not isinstance(monitors, list):
+
+
+def _monitor_from_hyprctl():
+    monitors = _hyprland_monitors()
+    if not monitors:
         return None
     for focused_only in (True, False):
         for mon in monitors:
@@ -160,25 +192,24 @@ def _monitor_from_drm():
 
 def monitor_size():
     """Focused monitor `(width, height)`: Hyprland -> xrandr -> DRM sysfs -> 1920x1080."""
-    return (
+    global _MONITOR_CACHE
+    now = time.monotonic()
+    if _MONITOR_CACHE is not None and (now - _MONITOR_CACHE[0]) < _MONITOR_CACHE_TTL:
+        return _MONITOR_CACHE[1]
+    res = (
         _monitor_from_hyprctl()
         or _monitor_from_xrandr()
         or _monitor_from_drm()
         or DEFAULT_MONITOR
     )
+    _MONITOR_CACHE = (now, res)
+    return res
 
 
 def monitor_refresh() -> int:
     """Focused monitor refresh rate in Hz (rounded int), or 0 when unavailable."""
-    try:
-        raw = subprocess.run(
-            ["hyprctl", "monitors", "-j"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        monitors = json.loads(raw)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
-    if not isinstance(monitors, list):
+    monitors = _hyprland_monitors()
+    if not monitors:
         return 0
     for focused_only in (True, False):
         for mon in monitors:

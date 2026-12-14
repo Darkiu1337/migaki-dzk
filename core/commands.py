@@ -64,6 +64,7 @@ def build_command(game, gid=None):
     pmode = game.get("prefix_mode", "shared")
     lang = game.get("lang", "")
     wow64 = game.get("wow64", "")
+    wayland = game.get("wayland", "")
     renpy_renderer = (game.get("renpy_renderer") or "").strip()
     gl_mode = (game.get("gl_mode") or "zink").strip()
     path = game["path"]
@@ -79,6 +80,10 @@ def build_command(game, gid=None):
             argv.append("--no-wow64")
         elif wow64 == "1":
             argv.append("--wow64")
+        if wayland == "1":
+            argv.append("--wayland")
+        elif wayland == "0":
+            argv.append("--no-wayland")
         if hud == "1":
             argv.append("--hud")
         if lang:
@@ -196,6 +201,10 @@ def build_translate_command(game, gid, setup=False):
         argv.append("--no-wow64")
     elif game.get("wow64") == "1":
         argv.append("--wow64")
+    if game.get("wayland") == "1":
+        argv.append("--wayland")
+    elif game.get("wayland") == "0":
+        argv.append("--no-wayland")
     if game.get("lang"):
         argv += ["--lang", game["lang"]]
     hook = (tr.get("hook_code") or "").strip()

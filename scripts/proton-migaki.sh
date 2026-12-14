@@ -17,6 +17,9 @@
 #                        UMU-Proton (default: config `proton`, else UMU-Proton)
 #   --no-wow64           old WoW64 (default new WoW64: 32-bit D3D9 filters
 #                        through the 64-bit layer; wine≥11/Proton; docs/limits.md)
+#   --wayland            use Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1;
+#                        default off; ignored inside gamescope)
+#   --no-wayland         force X11/XWayland even when config sets wayland=1
 #   --gameid ID          umu GAMEID (default: derived from exe name)
 #   --dxvk-device NAME|auto   force DXVK onto a GPU (substring, e.g. "NVIDIA GeForce GTX 1650");
 #                        default: discrete GPU when detectable ("auto" forces the loader default)
@@ -47,6 +50,8 @@ PREFIX_FLAG=""
 PROTON_FLAG=""
 WOW64_FLAG=""
 WOW64="1"
+WAYLAND_FLAG=""
+WAYLAND="0"
 PMODE="shared"
 PROTON=""
 GAMEID=""
@@ -67,6 +72,8 @@ while [ $# -gt 0 ]; do
     --proton) PROTON_FLAG="$2"; shift 2 ;;
     --wow64) WOW64_FLAG=1; shift ;;
     --no-wow64) WOW64_FLAG=0; shift ;;
+    --wayland) WAYLAND_FLAG=1; shift ;;
+    --no-wayland) WAYLAND_FLAG=0; shift ;;
     --gameid) GAMEID="$2"; shift 2 ;;
     --dxvk-device) DXVK_DEV="$2"; shift 2 ;;
     --vkd3d-device) VKD3D_DEV="$2"; shift 2 ;;
@@ -149,6 +156,8 @@ if [ -n "$PROTON" ]; then
 fi
 # WoW64: flag > config (default on) — docs/limits.md.
 if [ -n "$WOW64_FLAG" ]; then WOW64="$WOW64_FLAG"; else WOW64="$(ak_config_get wow64 1)"; fi
+# Native Wayland driver: flag > config (default off).
+if [ -n "$WAYLAND_FLAG" ]; then WAYLAND="$WAYLAND_FLAG"; else WAYLAND="$(ak_config_get wayland 0)"; fi
 # A selected Proton without new WoW64 support can't serve 32-bit titles: warn
 # and fall back to the umu-managed UMU-Proton (docs/limits.md).
 if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] && ! ak_proton_wow64_capable "$PROTON"; then
@@ -161,6 +170,7 @@ export WINEPREFIX="$PREFIX"
 [ -n "$PROTON" ] && export PROTONPATH="$PROTON"
 export GAMEID
 ak_wow64_env "$PREFIX" "$WOW64"
+ak_wayland_env "$WAYLAND"
 # Ren'Py: force ANGLE (DirectX) so it lands on DXVK (docs/limits.md);
 # explicit --renpy-renderer or pre-set RENPY_RENDERER wins. Also handles exes
 # nested under lib/<platform>/ (e.g. lib/py3-windows-x86_64/pythonw.exe).
@@ -213,7 +223,7 @@ ak_vkbasalt_env "$VARIANT"
 
 if [ "$DRYRUN" = "1" ]; then
   echo "WINEPREFIX=$PREFIX PROTONPATH=${PROTON:-umu-managed} GAMEID=$GAMEID"
-  echo "filter=$VARIANT fps=$FPS hud=$HUD lang=${LANG_SET:-system} wow64=$([ "$WOW64" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default} cwd=$PWD"
+  echo "filter=$VARIANT fps=$FPS hud=$HUD lang=${LANG_SET:-system} wow64=$([ "$WOW64" = "1" ] && echo on || echo off) wayland=$([ "${PROTON_ENABLE_WAYLAND:-0}" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default} cwd=$PWD"
   printf 'umu-run %q' "$EXE"
   if [ "${#GAME_ARGS[@]}" -gt 0 ]; then
     printf ' %q' "${GAME_ARGS[@]}"
