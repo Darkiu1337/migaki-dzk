@@ -175,6 +175,8 @@ Item {
         id: menuPopup
         objectName: "comboPopup"
         focus: true
+        modal: true
+        dim: false
         width: Math.max(root.width, 160)
         readonly property int rowH: 32
         readonly property int maxVisibleRows: 8
