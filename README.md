@@ -36,18 +36,20 @@
   - **Shaders**: **Anime4K Restore** (`S / M / L / VL / UL`), **Anime4K Restore Soft** (`Soft_S`–`Soft_UL` for aliased/downscaled art), and **3D** (`Clear`, `Clear_Vivid`, `Clear_AA`).
   - **Upscale**: **CuNNy** (`4x12`, `4x16`, `4x24`, `8x32` NVL), **Anime4K** (`CNN UL`), **Spatial** (`AMD FSR 1.0`, `NVIDIA Image Scaling`), and **Classic** (`Pixel`, `Bilinear`, `Nearest`), with per-game resolution profiling.
 - **A/B Comparison** — launch any game completely unfiltered in one click (`U`).
-- **Flexible FPS Control** — `Off`, `VSync`, quick presets (`30 / 60 / 90 / 120 / 144`), or `Custom` numeric cap, plus optional **MangoHud** overlay.
+- **Flexible FPS Control** — `Off`, `VSync`, quick presets (`30 / 60 / 90 / 120 / 144`), or `Custom` numeric cap, centered in its own card; the optional **MangoHud** overlay lives under Runner Tools.
 
 ### Smart Runners & Multi-Target Detection
 - **Three runners**: **Proton** (`umu-run`, DXVK/VKD3D, Wine new WoW64 for 32-bit titles, shared or per-game prefixes, per-game locale), **RPG Maker MV/MZ** (`rpgmaker-linux`), and **Native Linux** (Vulkan direct or OpenGL via Zink).
 - **Automatic engine detection & Launch Target picker**: resolves `.sh` launchers, RPG Maker folders, and Windows `.exe`s — and detects multi-executable or patched titles (such as `Game_en.exe` alongside `Game.exe`), letting you switch targets in one click while keeping all engine tools available.
 - **Hybrid GPU aware**: prefers the discrete GPU automatically via sysfs without waking suspended GPUs in the UI.
+- **Shared RPG Maker NW.js runtime**: every game runs from the wrapper's single `package.json` manifest (patched per launch), so games only need a root `package.json` to exist for engine sniffing — Migaki creates a minimal one automatically when a repack lacks it.
 
 ### Built-in Engine Tools *(reversible, with automatic backups)*
+- **MangoHud Overlay *(any runner)*** — one switch in Runner Tools plus quick presets, per-metric toggles (FPS, frametime graph, GPU/CPU, RAM/VRAM, temps, power), position, font size, background opacity, and raw `MANGOHUD_CONFIG` passthrough.
 - **RPG Maker MV / MZ**:
   - **Live Editor & Trainer** — real-time WebSocket editor in the GUI plus an in-game **`F7`** overlay (battle win/flee/invincibility, party HP/MP/TP/stats, gold/items/weapons/armors, switches & variables, teleport/noclip/speed, save/debug tools).
   - **Asset Decrypter** — decrypts encrypted images and audio by folder while preserving the original directory structure (with automatic key detection and PNG header key recovery).
-  - **QoL Plugins** — Hide Textbox (`H`), Stop `Alt` Dialogue Skip, 100 Manual Save Slots, and `package.json` repair.
+  - **QoL Plugins** — Hide Textbox (`H`), Stop `Alt` Dialogue Skip, and 100 Manual Save Slots.
 - **Ren'Py *(Linux & Proton)***:
   - **UnRenPy** — native Linux `.rpa` archive extractor, bundled `unrpyc` `.rpyc` decompiler, and console/dev/rollback/skip tweaks.
   - **Universal Ren'Py Mod (URM)**, **Live Textbox Editor** (`Shift+T` / `F8`), and per-game `RENPY_RENDERER` selector.

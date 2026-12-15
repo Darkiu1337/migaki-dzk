@@ -21,6 +21,7 @@
 #   --gpu nvidia|amd|intel|auto  Vulkan device for game+filter (default: auto)
 #   --fps N|vsync|off    MangoHud frame cap or VSync (default: off)
 #   --hud                show MangoHud overlay (fps readout)
+#   --hud-config OPTS    extra MangoHud options (comma separated, e.g. position=top-right)
 #   --nwjsversion VER    pass through to rpgmaker-linux (e.g. 0.115.0)
 #   --translate          live VN translation: inject the page hook (the NW.js
 #                        normal build has no CDP) and start the :6677 relay;
@@ -48,6 +49,7 @@ NWJSVER=""
 NOFALLBACK=0
 FPS="off"
 HUD=0
+HUD_CONFIG=""
 DRYRUN=0
 TRANSLATE=0
 GAMEID=""
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
     --nwjsversion) NWJSVER="$2"; shift 2 ;;
     --fps) FPS="$2"; shift 2 ;;
     --hud) HUD=1; shift ;;
+    --hud-config) HUD_CONFIG="$2"; shift 2 ;;
     --translate) TRANSLATE=1; shift ;;
     --gameid) GAMEID="$2"; shift 2 ;;
     --stop) CMD_MODE="stop"; shift ;;
@@ -81,8 +84,16 @@ if [ -f "$GAMEPATH" ]; then
   GAMEPATH="$(dirname "$GAMEPATH")"
 fi
 [ -d "$GAMEPATH" ] || ak_die "game folder not found: $GAMEPATH"
+# rpgmaker-linux launches every game from its shared NW.js manifest
+# (packagefiles/package.json), so only the presence of a root package.json
+# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
+# existing manifests are never rewritten.
+if [ ! -f "$GAMEPATH/package.json" ]; then
+  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
+    --path "$GAMEPATH" >/dev/null 2>&1 || true
+fi
 RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
-ak_mangohud_env "$FPS" "$HUD"
+ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 # --- translation plumbing: injected page hook + native :6677 relay ----------
 # The bundled NW.js is the normal build (no CDP), so we inject via the wrapper's

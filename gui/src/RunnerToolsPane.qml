@@ -25,8 +25,364 @@ ColumnLayout {
     readonly property bool renpySupported: Boolean(renpy.supported)
     readonly property string runner: (game && game.runner) ? game.runner : "proton"
     readonly property bool upscaleOn: Boolean(game && game.upscale === "1")
+    readonly property bool hudOn: Boolean(game && game.hud === "1")
+    // Factory defaults must match core/commands.py HUD_TOGGLES.
+    readonly property var hudDefaults: ({
+        hud_fps: true, hud_frametime: true, hud_graph: true,
+        hud_gpu: true, hud_cpu: true, hud_ram: false, hud_vram: false,
+        hud_temp: false, hud_power: false
+    })
     readonly property bool forceGrabCursor: Boolean(game &&
         String(game.gamescope_args || "").split(/\s+/).indexOf("--force-grab-cursor") !== -1)
+
+    // --- MangoHud helpers (flags mirror core/commands.py defaults) ---
+    function hudFlag(key, fallback) {
+        const v = game ? game[key] : undefined
+        if (v === undefined || v === null || v === "")
+            return fallback
+        return String(v) !== "0"
+    }
+
+    function hudToggleModel() {
+        void translator.language
+        return [
+            { key: "hud_fps", label: qsTr("FPS"), dflt: root.hudDefaults.hud_fps },
+            { key: "hud_frametime", label: qsTr("Frametime"), dflt: root.hudDefaults.hud_frametime },
+            { key: "hud_graph", label: qsTr("Graph"), dflt: root.hudDefaults.hud_graph },
+            { key: "hud_gpu", label: qsTr("GPU"), dflt: root.hudDefaults.hud_gpu },
+            { key: "hud_cpu", label: qsTr("CPU"), dflt: root.hudDefaults.hud_cpu },
+            { key: "hud_ram", label: qsTr("RAM"), dflt: root.hudDefaults.hud_ram },
+            { key: "hud_vram", label: qsTr("VRAM"), dflt: root.hudDefaults.hud_vram },
+            { key: "hud_temp", label: qsTr("Temps"), dflt: root.hudDefaults.hud_temp },
+            { key: "hud_power", label: qsTr("Power"), dflt: root.hudDefaults.hud_power }
+        ]
+    }
+
+    function hudPresets() {
+        void translator.language
+        return [
+            { key: "minimal", label: qsTr("Minimal") },
+            { key: "standard", label: qsTr("Standard") },
+            { key: "detailed", label: qsTr("Detailed") }
+        ]
+    }
+
+    function hudPresetValues(name) {
+        if (name === "minimal") {
+            return { hud_fps: "1", hud_frametime: "0", hud_graph: "0",
+                     hud_gpu: "0", hud_cpu: "0", hud_ram: "0", hud_vram: "0",
+                     hud_temp: "0", hud_power: "0" }
+        }
+        if (name === "detailed") {
+            return { hud_fps: "1", hud_frametime: "1", hud_graph: "1",
+                     hud_gpu: "1", hud_cpu: "1", hud_ram: "1", hud_vram: "1",
+                     hud_temp: "1", hud_power: "1" }
+        }
+        return { hud_fps: "1", hud_frametime: "1", hud_graph: "1",
+                 hud_gpu: "1", hud_cpu: "1", hud_ram: "0", hud_vram: "0",
+                 hud_temp: "0", hud_power: "0" }
+    }
+
+    function applyHudPreset(name) {
+        const vals = hudPresetValues(name)
+        for (const key in vals)
+            backend.updateField(key, vals[key])
+    }
+
+    readonly property string hudPreset: {
+        const names = ["minimal", "standard", "detailed"]
+        for (let i = 0; i < names.length; ++i) {
+            const vals = hudPresetValues(names[i])
+            let match = true
+            for (const key in vals) {
+                if (hudFlag(key, root.hudDefaults[key]) !== (vals[key] === "1")) {
+                    match = false
+                    break
+                }
+            }
+            if (match)
+                return names[i]
+        }
+        return "custom"
+    }
+
+    function hudPositions() {
+        void translator.language
+        return [
+            { label: qsTr("Top left") },
+            { label: qsTr("Top right") },
+            { label: qsTr("Bottom left") },
+            { label: qsTr("Bottom right") }
+        ]
+    }
+
+    function hudBackgroundModel() {
+        void translator.language
+        return [
+            { value: "0", label: qsTr("Transparent") },
+            { value: "0.25", label: qsTr("Subtle") },
+            { value: "0.5", label: qsTr("Medium") },
+            { value: "0.75", label: qsTr("Strong") }
+        ]
+    }
+
+    // --- MangoHud Overlay (cross-runner performance HUD) ---
+    Rectangle {
+        id: hudCard
+        objectName: "mangoHudCard"
+        Layout.fillWidth: true
+        implicitHeight: hudCol.implicitHeight + 20
+        radius: theme.radius
+        color: theme.surface
+        border.width: 1
+        border.color: root.hudOn
+                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                      : theme.border
+
+        ColumnLayout {
+            id: hudCol
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Label {
+                        text: qsTr("MangoHud Overlay")
+                        font.pixelSize: theme.textSize
+                        font.bold: true
+                        color: theme.foreground
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Performance overlay for every runner: FPS, frametime graph, GPU/CPU load, and memory.")
+                        wrapMode: Text.Wrap
+                        font.pixelSize: theme.textSize - 2
+                        color: theme.muted
+                    }
+                }
+
+                AppSwitch {
+                    objectName: "mangoHudSwitch"
+                    checked: root.hudOn
+                    onToggled: function(val) { backend.updateField("hud", val ? "1" : "0") }
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: !root.hudOn
+                text: qsTr("Enable to configure presets, metrics, position, and styling.")
+                wrapMode: Text.Wrap
+                font.pixelSize: theme.textSize - 2
+                color: theme.muted
+            }
+
+            // Configurable submenu: only relevant while the overlay is enabled.
+            Rectangle {
+                Layout.fillWidth: true
+                visible: root.hudOn
+                implicitHeight: hudOpts.implicitHeight + 16
+                radius: Math.min(4, theme.radius)
+                color: theme.background
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: hudOpts
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 8
+
+                    // Quick presets (set the toggles below in one click)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Label {
+                            text: qsTr("Preset")
+                            font.pixelSize: theme.textSize - 2
+                            font.weight: Font.DemiBold
+                            color: theme.muted
+                        }
+
+                        Repeater {
+                            model: root.hudPresets()
+                            Rectangle {
+                                required property var modelData
+                                readonly property bool sel: root.hudPreset === modelData.key
+                                implicitWidth: presetLbl.implicitWidth + 16
+                                implicitHeight: 24
+                                radius: Math.max(4, theme.radiusSm - 2)
+                                color: sel ? theme.accent
+                                           : (presetHover.hovered ? theme.surfaceRaised : "transparent")
+                                border.width: 1
+                                border.color: sel ? theme.accent : theme.border
+                                HoverHandler { id: presetHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler { onTapped: root.applyHudPreset(modelData.key) }
+                                Label {
+                                    id: presetLbl
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    font.pixelSize: theme.textSize - 2
+                                    font.weight: sel ? Font.DemiBold : Font.Medium
+                                    color: sel ? theme.accentForeground
+                                               : (presetHover.hovered ? theme.foreground : theme.muted)
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    // Individual data rows shown in the overlay
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Repeater {
+                            model: root.hudToggleModel()
+                            Rectangle {
+                                required property var modelData
+                                readonly property bool on: root.hudFlag(modelData.key, modelData.dflt)
+                                implicitWidth: toggleLbl.implicitWidth + 18
+                                implicitHeight: 24
+                                radius: Math.max(4, theme.radiusSm - 2)
+                                color: on ? theme.accent : theme.surfaceRaised
+                                border.width: 1
+                                border.color: on ? theme.accent : theme.border
+                                HoverHandler { id: toggleHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler {
+                                    onTapped: backend.updateField(modelData.key, on ? "0" : "1")
+                                }
+                                Label {
+                                    id: toggleLbl
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    font.pixelSize: theme.textSize - 2
+                                    font.weight: on ? Font.DemiBold : Font.Medium
+                                    color: on ? theme.accentForeground
+                                              : (toggleHover.hovered ? theme.foreground : theme.muted)
+                                }
+                            }
+                        }
+                    }
+
+                    // Placement and styling
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        RowLayout {
+                            spacing: 6
+                            Label {
+                                text: qsTr("Position")
+                                font.pixelSize: theme.textSize - 2
+                                color: theme.muted
+                            }
+                            AppComboBox {
+                                Layout.preferredWidth: 128
+                                implicitHeight: 32
+                                model: root.hudPositions()
+                                textRole: "label"
+                                currentIndex: {
+                                    const keys = ["top-left", "top-right", "bottom-left", "bottom-right"]
+                                    const cur = (root.game && root.game.hud_position) ? root.game.hud_position : "top-left"
+                                    const idx = keys.indexOf(cur)
+                                    return idx >= 0 ? idx : 0
+                                }
+                                onActivated: function(idx) {
+                                    const keys = ["top-left", "top-right", "bottom-left", "bottom-right"]
+                                    backend.updateField("hud_position", keys[idx])
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            spacing: 6
+                            Label {
+                                text: qsTr("Font")
+                                font.pixelSize: theme.textSize - 2
+                                color: theme.muted
+                            }
+                            AppComboBox {
+                                Layout.preferredWidth: 76
+                                implicitHeight: 32
+                                model: ["16", "20", "24", "28", "32"]
+                                currentIndex: {
+                                    const idx = model.indexOf((root.game && root.game.hud_font_size)
+                                                              ? String(root.game.hud_font_size) : "24")
+                                    return idx >= 0 ? idx : 2
+                                }
+                                onActivated: function(idx) {
+                                    backend.updateField("hud_font_size", model[idx])
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            spacing: 6
+                            Label {
+                                text: qsTr("Background")
+                                font.pixelSize: theme.textSize - 2
+                                color: theme.muted
+                            }
+                            AppComboBox {
+                                Layout.preferredWidth: 132
+                                implicitHeight: 32
+                                model: root.hudBackgroundModel()
+                                textRole: "label"
+                                currentIndex: {
+                                    const m = root.hudBackgroundModel()
+                                    const cur = (root.game && root.game.hud_bg_alpha) ? String(root.game.hud_bg_alpha) : "0.5"
+                                    for (let i = 0; i < m.length; ++i) {
+                                        if (m[i].value === cur)
+                                            return i
+                                    }
+                                    return 2
+                                }
+                                onActivated: function(idx) {
+                                    backend.updateField("hud_bg_alpha", root.hudBackgroundModel()[idx].value)
+                                }
+                            }
+                        }
+                    }
+
+                    // Raw MANGOHUD_CONFIG passthrough for anything not exposed above.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            text: qsTr("Extra options")
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.muted
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            placeholderText: qsTr("e.g. custom_text=VN, round_corners=6")
+                            text: (root.game && root.game.hud_extra) ? root.game.hud_extra : ""
+                            onEditingFinished: backend.updateField("hud_extra", text.trim())
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Raw MANGOHUD_CONFIG options. Changes apply on the next launch.")
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                        color: theme.muted
+                    }
+                }
+            }
+        }
+    }
 
     // --- RPG Maker MV / MZ Tools ---
     Rectangle {
@@ -307,56 +663,6 @@ ColumnLayout {
                     AppButton {
                         text: qsTr("Open Decrypter…")
                         onClicked: root.openDecrypterRequested()
-                    }
-                }
-            }
-
-            // package.json compatibility check
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: pkgRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
-                color: theme.background
-                border.width: 1
-                border.color: theme.border
-
-                RowLayout {
-                    id: pkgRow
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    anchors.topMargin: 6
-                    anchors.bottomMargin: 6
-                    spacing: 10
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Label {
-                            text: qsTr("NW.js package.json")
-                            font.bold: true
-                            font.pixelSize: theme.textSize - 1
-                            color: theme.foreground
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: {
-                                const issues = root.rpg.package_issues || []
-                                if (issues.length === 0)
-                                    return qsTr("OK")
-                                return issues.join(" · ")
-                            }
-                            wrapMode: Text.Wrap
-                            font.pixelSize: theme.textSize - 2
-                            color: (root.rpg.package_issues && root.rpg.package_issues.length > 0)
-                                   ? theme.warning : theme.success
-                        }
-                    }
-
-                    AppButton {
-                        text: qsTr("Apply Fixes")
-                        enabled: !backend.toolsBusy && Boolean(root.rpg.package_issues && root.rpg.package_issues.length > 0)
-                        onClicked: backend.fixRpgmakerPackage()
                     }
                 }
             }
@@ -647,7 +953,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 1
                     Label {
-                        text: qsTr("Wine New WoW64 (32-bit Shader Support)")
+                        text: qsTr("Wine WoW64 (32-bit Shader Support)")
                         font.bold: true
                         font.pixelSize: theme.textSize - 1
                         color: theme.foreground
@@ -687,7 +993,7 @@ ColumnLayout {
                     }
                 }
                 AppSwitch {
-                    checked: Boolean(root.game && root.game.wayland === "1")
+                    checked: !(root.game && root.game.wayland === "0")
                     onToggled: function(val) { backend.updateField("wayland", val ? "1" : "0") }
                 }
             }

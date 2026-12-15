@@ -18,7 +18,7 @@
 #   --no-wow64           old WoW64 (default new WoW64: 32-bit D3D9 filters
 #                        through the 64-bit layer; wine≥11/Proton; docs/limits.md)
 #   --wayland            use Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1;
-#                        default off; ignored inside gamescope)
+#                        default on; ignored inside gamescope)
 #   --no-wayland         force X11/XWayland even when config sets wayland=1
 #   --gameid ID          umu GAMEID (default: derived from exe name)
 #   --dxvk-device NAME|auto   force DXVK onto a GPU (substring, e.g. "NVIDIA GeForce GTX 1650");
@@ -29,6 +29,7 @@
 #                        Proton 10+ starts Wine with LC_ALL=C, which would
 #                        otherwise override LANG silently.
 #   --hud                show MangoHud overlay (fps readout; frame cap stays DXVK)
+#   --hud-config OPTS    extra MangoHud options (comma separated, e.g. position=top-right)
 #   --renpy-renderer R   override RENPY_RENDERER (e.g. angle2, gl2; default: auto)
 #   --dry-run            print the resolved launch command and exit
 #   --help               this text
@@ -46,6 +47,7 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
 VARIANT="L"
 FPS="off"
 HUD=0
+HUD_CONFIG=""
 PREFIX_FLAG=""
 PROTON_FLAG=""
 WOW64_FLAG=""
@@ -67,6 +69,7 @@ while [ $# -gt 0 ]; do
     --variant) VARIANT="$(ak_variant "${2:?--variant needs a variant name}")"; shift 2 ;;
     --fps) FPS="${2:?--fps needs a positive number, vsync, or off}"; shift 2 ;;
     --hud) HUD=1; shift ;;
+    --hud-config) HUD_CONFIG="$2"; shift 2 ;;
     --prefix) PREFIX_FLAG="$2"; shift 2 ;;
     --prefix-mode) PMODE="$2"; shift 2 ;;
     --proton) PROTON_FLAG="$2"; shift 2 ;;
@@ -156,8 +159,8 @@ if [ -n "$PROTON" ]; then
 fi
 # WoW64: flag > config (default on) — docs/limits.md.
 if [ -n "$WOW64_FLAG" ]; then WOW64="$WOW64_FLAG"; else WOW64="$(ak_config_get wow64 1)"; fi
-# Native Wayland driver: flag > config (default off).
-if [ -n "$WAYLAND_FLAG" ]; then WAYLAND="$WAYLAND_FLAG"; else WAYLAND="$(ak_config_get wayland 0)"; fi
+# Native Wayland driver: flag > config (default on).
+if [ -n "$WAYLAND_FLAG" ]; then WAYLAND="$WAYLAND_FLAG"; else WAYLAND="$(ak_config_get wayland 1)"; fi
 # A selected Proton without new WoW64 support can't serve 32-bit titles: warn
 # and fall back to the umu-managed UMU-Proton (docs/limits.md).
 if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] && ! ak_proton_wow64_capable "$PROTON"; then
@@ -217,7 +220,7 @@ elif [ "$FPS" != "off" ]; then
 fi
 # Frame cap stays on DXVK here; MangoHud is overlay-only (--hud).
 if [ "$HUD" = "1" ]; then
-  ak_mangohud_env "$([ "$FPS" = "vsync" ] && echo vsync || echo off)" 1
+  ak_mangohud_env "$([ "$FPS" = "vsync" ] && echo vsync || echo off)" 1 "$HUD_CONFIG"
 fi
 ak_vkbasalt_env "$VARIANT"
 

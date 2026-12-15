@@ -132,19 +132,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         onOpened: pathField.forceActiveFocus()
@@ -295,7 +282,7 @@ Item {
                     spacing: 8
                     Label { text: qsTr("Shaders"); font.pixelSize: theme.textSize; color: theme.foreground }
                     AppSwitch {
-                        checked: (backend.addDraft.shaders || "1") !== "0"
+                        checked: backend.addDraft.shaders === "1"
                         onToggled: function(val) { backend.setAddDraftField("shaders", val ? "1" : "0") }
                     }
                 }
@@ -359,19 +346,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         ColumnLayout {
@@ -549,19 +523,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         ColumnLayout {
@@ -670,19 +631,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
         onClosed: backend.stopThreadPicker()
 
@@ -807,19 +755,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
         onRejected: backend.resolvePrompt(-1)
 
@@ -884,19 +819,6 @@ Item {
             border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.6)
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.12; color: theme.danger }
-                    GradientStop { position: 0.88; color: theme.danger }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         ColumnLayout {
@@ -965,19 +887,6 @@ Item {
             border.color: theme.borderStrong
             radius: theme.radiusLg
             clip: true
-            Rectangle {
-                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-                anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-                height: 2
-                radius: 1
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.1; color: theme.accent }
-                    GradientStop { position: 0.9; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         ColumnLayout {

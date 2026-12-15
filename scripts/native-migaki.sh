@@ -16,6 +16,7 @@
 #   --gpu nvidia|amd|intel|auto  Vulkan device under Zink (default: auto)
 #   --fps N|vsync|off    MangoHud frame cap or VSync (default: off)
 #   --hud                show MangoHud overlay (fps readout)
+#   --hud-config OPTS    extra MangoHud options (comma separated, e.g. position=top-right)
 #   --lang LOCALE        game locale, e.g. ja_JP.UTF-8 (empty = system default)
 #   --dry-run            print the resolved launch command and exit
 #   --help               this text
@@ -36,6 +37,7 @@ GLMODE="zink"
 GPU="auto"
 FPS="off"
 HUD=0
+HUD_CONFIG=""
 LANG_SET=""
 DRYRUN=0
 EXE=""
@@ -47,6 +49,7 @@ while [ $# -gt 0 ]; do
     --gpu) GPU="$2"; shift 2 ;;
     --fps) FPS="$2"; shift 2 ;;
     --hud) HUD=1; shift ;;
+    --hud-config) HUD_CONFIG="$2"; shift 2 ;;
     --lang) LANG_SET="$2"; shift 2 ;;
     --dry-run) DRYRUN=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -86,7 +89,7 @@ if [ -n "$LANG_SET" ]; then
   fi
 fi
 ak_vkbasalt_env "$VARIANT"
-ak_mangohud_env "$FPS" "$HUD"
+ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 if [ "$DRYRUN" = "1" ]; then
   echo "filter=$VARIANT gl=$GLMODE gpu=$GPU fps=$FPS hud=$HUD lang=${LANG_SET:-system}"

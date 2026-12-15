@@ -36,18 +36,20 @@
   - **Shaders**: **Anime4K Restore** (`S / M / L / VL / UL`), **Anime4K Restore Suave** (`Soft_S`–`Soft_UL` para artes com serrilhado ou reduzidas) e **3D** (`Clear`, `Clear_Vivid`, `Clear_AA`).
   - **Upscale**: **CuNNy** (`4x12`, `4x16`, `4x24`, `8x32` NVL), **Anime4K** (`CNN UL`), **Espacial** (`AMD FSR 1.0`, `NVIDIA Image Scaling`) e **Clássico** (`Pixel`, `Bilinear`, `Mais próximo`), com perfil de resolução por jogo.
 - **Comparação A/B** — abra qualquer jogo sem filtros em um clique (`U`).
-- **Limite de FPS flexível** — `Desligado`, `VSync`, presets rápidos (`30 / 60 / 90 / 120 / 144`) ou valor `Personalizado`, além de overlay **MangoHud** opcional.
+- **Limite de FPS flexível** — `Desligado`, `VSync`, presets rápidos (`30 / 60 / 90 / 120 / 144`) ou valor `Personalizado`, centralizados em um card próprio; o overlay **MangoHud** opcional fica em Ferramentas.
 
 ### Runners Inteligentes e Múltiplos Executáveis
 - **Três runners**: **Proton** (`umu-run`, DXVK/VKD3D, Wine WoW64 para jogos 32-bit, prefixo compartilhado ou isolado, seleção de idioma/locale), **RPG Maker MV/MZ** (`rpgmaker-linux`) e **Nativo Linux** (Vulkan direto ou OpenGL via Zink).
 - **Detecção automática e seletor de Alvo de execução**: identifica launchers `.sh`, pastas RPG Maker e `.exe`s do Windows — e detecta jogos com múltiplos executáveis ou patches (como `Game_en.exe` junto do `Game.exe`), permitindo alternar o alvo em um clique mantendo todas as ferramentas da engine ativas.
 - **Pronto para GPUs híbridas**: prioriza automaticamente a GPU dedicada via sysfs sem acordar dGPUs suspensas na interface.
+- **Runtime NW.js compartilhado para RPG Maker**: todos os jogos rodam a partir de um único `package.json` do wrapper (ajustado a cada inicialização), então o jogo só precisa ter um `package.json` na raiz para a detecção de engine — o Migaki cria um mínimo automaticamente quando um repack não traz esse arquivo.
 
 ### Ferramentas Integradas por Engine *(reversíveis, com backup automático)*
+- **Overlay MangoHud *(qualquer runner)*** — um interruptor em Ferramentas com predefinições rápidas, métricas individuais (FPS, gráfico de frametime, GPU/CPU, RAM/VRAM, temperaturas, consumo), posição, tamanho da fonte, opacidade do fundo e repasse bruto de `MANGOHUD_CONFIG`.
 - **RPG Maker MV / MZ**:
   - **Live Editor & Trainer** — editor em tempo real via WebSocket na GUI e overlay **`F7`** dentro do jogo (vencer/fugir da batalha, invencibilidade, HP/MP/TP/atributos do grupo, ouro/itens/armas/armaduras, switches e variáveis, teleporte/noclip/velocidade, save/debug).
   - **Decriptador de Assets** — decripta imagens e áudios por pasta mantendo a estrutura original de diretórios (com detecção automática da chave e recuperação via cabeçalho PNG).
-  - **Plugins de Qualidade de Vida** — Ocultar caixa de texto (`H`), impedir `Alt` de pular diálogos, 100 slots de save manual e reparo automático de `package.json`.
+  - **Plugins de Qualidade de Vida** — Ocultar caixa de texto (`H`), impedir `Alt` de pular diálogos e 100 slots de save manual.
 - **Ren'Py *(Linux e Proton)***:
   - **UnRenPy** — extrator nativo de `.rpa`, descompilador `.rpyc` (`unrpyc` embutido) e ajustes de console/dev/rollback/skip.
   - **Universal Ren'Py Mod (URM)**, **Editor de Caixa de Texto ao Vivo** (`Shift+T` / `F8`) e seleção de `RENPY_RENDERER` por jogo.

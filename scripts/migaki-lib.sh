@@ -142,12 +142,12 @@ ak_wow64_env() {
   ak_log "wow64: on (32-bit titles route through the 64-bit Vulkan loader)"
 }
 
-# Native Wine Wayland driver (opt-in, default off): sets PROTON_ENABLE_WAYLAND=1
+# Native Wine Wayland driver (default on): sets PROTON_ENABLE_WAYLAND=1
 # on Wayland sessions so Proton uses winewayland.drv instead of XWayland.
 # Skipped inside gamescope (which presents via XWayland) so windows do not
 # escape gamescope onto the host compositor.
 ak_wayland_env() {
-  local want="${1:-0}"
+  local want="${1:-1}"
   if [ "$want" != "1" ]; then
     unset PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND
     return 0
@@ -703,8 +703,10 @@ ak_template_restore() {
 
 # MangoHud fps limit (+optional overlay) for runners without a DXVK cap.
 # FPS: positive number, vsync, or off. HUD: 1 = show overlay, 0 = silent (no_display).
+# EXTRA: additional MANGOHUD_CONFIG tokens (comma separated, e.g.
+#        "position=top-right,font_size=28"); the GUI composes these per game.
 ak_mangohud_env() {
-  local fps="${1:-off}" hud="${2:-0}"
+  local fps="${1:-off}" hud="${2:-0}" extra="${3:-}"
   if [ "$fps" = "off" ] && [ "$hud" = "0" ]; then
     return 0
   fi
@@ -716,6 +718,11 @@ ak_mangohud_env() {
   elif [ "$fps" != "off" ]; then
     [[ "$fps" =~ ^[1-9][0-9]*$ ]] || ak_die "--fps needs a positive number, vsync, or off"
     cfg="fps_limit=$fps"
+  fi
+  if [ -n "$extra" ]; then
+    # One MANGOHUD_CONFIG line only: drop newlines and stray separators.
+    extra="$(printf '%s' "$extra" | tr -d '\n\r' | sed 's/^,*//; s/,*$//')"
+    cfg="${cfg:+$cfg,}$extra"
   fi
   if [ "$hud" = "0" ]; then
     cfg="${cfg:+$cfg,}no_display"

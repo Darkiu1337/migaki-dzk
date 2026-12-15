@@ -475,7 +475,7 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (!m.contains("prefix_mode")) m.insert("prefix_mode", "shared");
     if (!m.contains("lang")) m.insert("lang", "");
     if (!m.contains("wow64")) m.insert("wow64", "1");
-    if (!m.contains("wayland")) m.insert("wayland", "0");
+    if (!m.contains("wayland")) m.insert("wayland", "1");
     if (!m.contains("shaders")) m.insert("shaders", "1");
     if (!m.contains("upscale")) m.insert("upscale", "0");
     if (!m.contains("renpy_renderer")) m.insert("renpy_renderer", "auto");
@@ -1358,34 +1358,6 @@ void Backend::openDecryptedFolder(const QString &outputSubdir) {
         QDesktopServices::openUrl(QUrl::fromLocalFile(root));
 }
 
-void Backend::fixRpgmakerPackage() {
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
-        return;
-    if (m_demoMode) {
-        QVariantMap rpg = m_selectedTools.value("rpgmaker").toMap();
-        rpg.insert("package_issues", QStringList{});
-        rpg.insert("package_fixed", true);
-        m_selectedTools.insert("rpgmaker", rpg);
-        emit toolsChanged();
-        showToast(tr("package.json compatibility fixes applied."));
-        return;
-    }
-    const QString gid = m_selectedGid;
-    const QString path = m_games.value(gid).toObject().value("path").toString();
-    m_toolsBusy = true;
-    emit toolsChanged();
-    auto locker = std::make_shared<QEventLoopLocker>();
-    runCoreJson({"rpgmaker-fix-pkg", "--gid", gid, "--path", path},
-                [this, gid, locker](const QJsonObject &obj, bool ok, const QString &err) {
-                    m_toolsBusy = false;
-                    emit toolsChanged();
-                    const QString msg = obj.value("message").toString();
-                    showToast(msg.isEmpty() ? (ok ? tr("package.json updated.") : err) : msg, !ok);
-                    if (gid == m_selectedGid)
-                        refreshSelectedTools();
-                });
-}
-
 void Backend::redetectSelected() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return;
@@ -1417,8 +1389,8 @@ void Backend::resetAddDraft() {
         {"path", ""},
         {"runner", "proton"},
         {"variant", "L"},
-        {"shaders", "1"},
-        {"upscale", m_gamescopeInstalled ? "1" : "0"},
+        {"shaders", "0"},
+        {"upscale", "0"},
         {"engine", ""},
         {"detail", ""},
         {"confidence", ""},
@@ -1592,8 +1564,8 @@ bool Backend::commitAddGame() {
     entry.insert("prefix_mode", "shared");
     entry.insert("lang", "");
     entry.insert("wow64", "1");
-    entry.insert("wayland", "0");
-    entry.insert("shaders", m_addDraft.value("shaders", "1").toString());
+    entry.insert("wayland", "1");
+    entry.insert("shaders", m_addDraft.value("shaders", "0").toString());
     entry.insert("upscale", m_addDraft.value("upscale", "0").toString());
     entry.insert("renpy_renderer", "auto");
     entry.insert("gl_mode", "zink");
@@ -2153,7 +2125,7 @@ void Backend::loadDemoData() {
     vn.insert("prefix_mode", "shared");
     vn.insert("lang", "ja_JP.UTF-8");
     vn.insert("wow64", "1");
-    vn.insert("wayland", "0");
+    vn.insert("wayland", "1");
     vn.insert("shaders", "0");
     vn.insert("upscale", "1");
     QJsonObject trObj;

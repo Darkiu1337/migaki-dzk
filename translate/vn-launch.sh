@@ -114,9 +114,9 @@ fi
 if [ -n "${WAYLAND_FLAG:-}" ]; then
   WAYLAND="$WAYLAND_FLAG"
 elif command -v ak_config_get >/dev/null 2>&1; then
-  WAYLAND="$(ak_config_get wayland 0)"
+  WAYLAND="$(ak_config_get wayland 1)"
 else
-  WAYLAND="0"
+  WAYLAND="1"
 fi
 # A selected Proton without new WoW64 support falls back to umu-managed.
 if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] \

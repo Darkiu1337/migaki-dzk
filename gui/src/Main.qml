@@ -81,129 +81,14 @@ ApplicationWindow {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        ColumnLayout {
+        // =================================================================
+        // Master-Detail Split
+        // =================================================================
+        RowLayout {
             anchors.fill: parent
             spacing: 0
 
-            // =================================================================
-            // Top Header Bar
-            // =================================================================
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 54
-                color: theme.sidebar
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: win.width < 840 ? 12 : 16
-                    anchors.rightMargin: win.width < 840 ? 12 : 16
-                    spacing: win.width < 840 ? 6 : 10
-
-                    Image {
-                        source: "qrc:/migaki.svg"
-                        sourceSize.width: 56
-                        sourceSize.height: 56
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
-                    }
-
-                    Label {
-                        text: "Migaki"
-                        font.pixelSize: theme.textSize + 4
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: -0.3
-                        color: theme.foreground
-                    }
-
-                    // Compact pill live status indicator (gracefully shrinks on narrow tiling)
-                    Rectangle {
-                        Layout.leftMargin: 2
-                        Layout.minimumWidth: 24
-                        Layout.maximumWidth: win.width < 760 ? 24 : 220
-                        implicitWidth: win.width < 760 ? 24 : (statusRow.implicitWidth + 16)
-                        implicitHeight: 24
-                        radius: 12
-                        color: backend.running
-                               ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.14)
-                               : theme.surfaceRaised
-                        border.width: 1
-                        border.color: backend.running
-                                      ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.5)
-                                      : theme.border
-
-                        RowLayout {
-                            id: statusRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Rectangle {
-                                Layout.preferredWidth: 6
-                                Layout.preferredHeight: 6
-                                radius: 3
-                                color: backend.running ? theme.success
-                                       : (backend.bridgeUp ? theme.accent : theme.muted)
-                            }
-                            Label {
-                                visible: win.width >= 760
-                                text: backend.statusText
-                                font.pixelSize: Math.max(10, theme.textSize - 2)
-                                font.weight: Font.Medium
-                                color: backend.running ? theme.success : theme.muted
-                                elide: Text.ElideRight
-                                Layout.maximumWidth: 180
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
-
-                    AppButton {
-                        visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
-                        text: qsTr("Live Editor")
-                        onClicked: dialogs.openLiveEditor()
-                    }
-
-                    AppButton {
-                        objectName: "addGameButton"
-                        primary: true
-                        text: qsTr("+ Add Game")
-                        onClicked: dialogs.openAdd()
-                    }
-
-                    AppButton {
-                        ghost: true
-                        text: qsTr("Doctor")
-                        onClicked: dialogs.openDoctor()
-                    }
-
-                    AppButton {
-                        ghost: true
-                        text: qsTr("Settings")
-                        onClicked: dialogs.openSettings()
-                    }
-
-                    AppButton {
-                        ghost: true
-                        text: "?"
-                        onClicked: dialogs.toggleHelp()
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: theme.border
-            }
-
-            // =================================================================
-            // Master-Detail Split
-            // =================================================================
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
-
-                // --- Left Sidebar: Library (responsive width for tiling WMs) ---
+            // --- Left Sidebar: Library (responsive width for tiling WMs) ---
                 Rectangle {
                     id: sidebarPanel
                     Layout.preferredWidth: Math.round(Math.max(196, Math.min(272, win.width * 0.24)))
@@ -283,7 +168,7 @@ ApplicationWindow {
                                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
                                                       : (rowHover.hovered ? theme.border : "transparent")
 
-                                        // Signature cyan -> violet active indicator pill
+                                        // Signature accent active indicator pill
                                         Rectangle {
                                             visible: rowDelegate.isSelected
                                             width: 3
@@ -292,10 +177,7 @@ ApplicationWindow {
                                             anchors.left: parent.left
                                             anchors.leftMargin: 3
                                             radius: 1.5
-                                            gradient: Gradient {
-                                                GradientStop { position: 0.0; color: theme.accent }
-                                                GradientStop { position: 1.0; color: theme.accentSecondary }
-                                            }
+                                            color: theme.accent
                                         }
 
                                         Rectangle {
@@ -450,9 +332,69 @@ ApplicationWindow {
                     color: theme.border
                 }
 
-                // --- Right Pane: Detail Workspace ---
-                Item {
-                    id: detailPane
+                // --- Right Column: Action Bar + Detail Workspace ---
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: 0
+                    spacing: 0
+
+                    // Top Action Bar
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 42
+                        color: theme.sidebar
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: win.width < 840 ? 12 : 16
+                            anchors.rightMargin: win.width < 840 ? 12 : 16
+                            spacing: win.width < 840 ? 6 : 10
+
+                            Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
+
+                            AppButton {
+                                visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
+                                text: qsTr("Live Editor")
+                                onClicked: dialogs.openLiveEditor()
+                            }
+
+                            AppButton {
+                                objectName: "addGameButton"
+                                primary: true
+                                text: qsTr("+ Add Game")
+                                onClicked: dialogs.openAdd()
+                            }
+
+                            AppButton {
+                                ghost: true
+                                text: qsTr("Doctor")
+                                onClicked: dialogs.openDoctor()
+                            }
+
+                            AppButton {
+                                ghost: true
+                                text: qsTr("Settings")
+                                onClicked: dialogs.openSettings()
+                            }
+
+                            AppButton {
+                                ghost: true
+                                text: "?"
+                                onClicked: dialogs.toggleHelp()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.border
+                    }
+
+                    // Detail Workspace
+                    Item {
+                        id: detailPane
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.fillHeight: true
@@ -496,10 +438,7 @@ ApplicationWindow {
                         Rectangle {
                             Layout.fillWidth: true
                             implicitHeight: heroCol.implicitHeight
-                            gradient: Gradient {
-                                GradientStop { position: 0.0; color: theme.surface }
-                                GradientStop { position: 1.0; color: theme.background }
-                            }
+                            color: theme.background
 
                             ColumnLayout {
                                 id: heroCol
@@ -730,11 +669,7 @@ ApplicationWindow {
                                                 anchors.bottom: parent.bottom
                                                 height: 2
                                                 radius: 1
-                                                gradient: Gradient {
-                                                    orientation: Gradient.Horizontal
-                                                    GradientStop { position: 0.0; color: theme.accent }
-                                                    GradientStop { position: 1.0; color: theme.accentSecondary }
-                                                }
+                                                color: theme.accent
                                             }
 
                                             HoverHandler {
@@ -877,25 +812,6 @@ ApplicationWindow {
                                                           : theme.border
 
                                             Behavior on border.color { ColorAnimation { duration: 85 } }
-
-                                            // Subtle top cyan accent bar tucked cleanly inside rounded corners
-                                            Rectangle {
-                                                visible: visTab.shadersOn
-                                                anchors.top: parent.top
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.leftMargin: theme.radiusLg
-                                                anchors.rightMargin: theme.radiusLg
-                                                height: 2
-                                                radius: 1
-                                                gradient: Gradient {
-                                                    orientation: Gradient.Horizontal
-                                                    GradientStop { position: 0.0; color: "transparent" }
-                                                    GradientStop { position: 0.12; color: theme.accent }
-                                                    GradientStop { position: 0.88; color: theme.accent }
-                                                    GradientStop { position: 1.0; color: "transparent" }
-                                                }
-                                            }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -1147,25 +1063,6 @@ ApplicationWindow {
                                                           : theme.border
 
                                             Behavior on border.color { ColorAnimation { duration: 85 } }
-
-                                            // Subtle top violet accent bar tucked cleanly inside rounded corners
-                                            Rectangle {
-                                                visible: visTab.upscaleOn
-                                                anchors.top: parent.top
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.leftMargin: theme.radiusLg
-                                                anchors.rightMargin: theme.radiusLg
-                                                height: 2
-                                                radius: 1
-                                                gradient: Gradient {
-                                                    orientation: Gradient.Horizontal
-                                                    GradientStop { position: 0.0; color: "transparent" }
-                                                    GradientStop { position: 0.12; color: theme.accentSecondary }
-                                                    GradientStop { position: 0.88; color: theme.accentSecondary }
-                                                    GradientStop { position: 1.0; color: "transparent" }
-                                                }
-                                            }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -1595,7 +1492,9 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // --- Frame Cap (Off by default) & Overlay (responsive for tiling) ---
+                                    // --- Frame Cap (Off by default) ---
+                                    // MangoHud moved to Runner Tools; the cap control is
+                                    // centered here instead of sharing a row with it.
                                     Rectangle {
                                         id: perfCard
                                         Layout.fillWidth: true
@@ -1606,18 +1505,19 @@ ApplicationWindow {
                                         border.color: theme.border
 
                                         readonly property bool compactPills: detailPane.width < 660
-                                        readonly property bool stacked: detailPane.width < (fpsTrack.implicitWidth + (customFpsBox.visible ? 66 : 0) + 220)
+                                        readonly property bool stacked: detailPane.width < (fpsTrack.implicitWidth + (customFpsBox.visible ? 66 : 0) + 170)
 
-                                        GridLayout {
+                                        RowLayout {
                                             id: perfGrid
+                                            objectName: "fpsRow"
                                             anchors.fill: parent
                                             anchors.leftMargin: 14
                                             anchors.rightMargin: 14
                                             anchors.topMargin: 9
                                             anchors.bottomMargin: 9
-                                            columns: perfCard.stacked ? 1 : 2
-                                            columnSpacing: 10
-                                            rowSpacing: 8
+                                            spacing: 8
+
+                                            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !perfCard.stacked }
 
                                             readonly property var fpsPresets: ["off", "vsync", "30", "60", "90", "120", "144"]
                                             readonly property string curFps: win.curGame.fps || "off"
@@ -1647,9 +1547,10 @@ ApplicationWindow {
                                                 }
                                             }
 
+                                            // Keep the controls at their natural width so the
+                                            // outer spacers can center them in the card.
                                             RowLayout {
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
+                                                Layout.fillWidth: false
                                                 spacing: 8
 
                                                 Label {
@@ -1780,28 +1681,9 @@ ApplicationWindow {
                                                         }
                                                     }
                                                 }
-
-                                                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                             }
 
-                                            RowLayout {
-                                                id: mangoHudRow
-                                                objectName: "mangoHudRow"
-                                                Layout.fillWidth: false
-                                                Layout.alignment: perfCard.stacked ? Qt.AlignLeft : Qt.AlignRight
-                                                spacing: 8
-
-                                                Label {
-                                                    text: qsTr("MangoHud")
-                                                    font.pixelSize: theme.textSize - 1
-                                                    font.weight: Font.Medium
-                                                    color: theme.foreground
-                                                }
-                                                AppSwitch {
-                                                    checked: win.curGame.hud === "1"
-                                                    onToggled: function(val) { backend.updateField("hud", val ? "1" : "0") }
-                                                }
-                                            }
+                                            Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !perfCard.stacked }
                                         }
                                     }
                                 }

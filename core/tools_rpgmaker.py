@@ -1579,6 +1579,34 @@ def _load_root_package(game_dir: str | Path) -> tuple[dict, list[str], Path, Pat
     return root_data, fixes, root_pkg, www_pkg
 
 
+def ensure_root_package_json(game_dir: str | Path) -> dict:
+    """Create the root ``package.json`` that ``rpgmaker-linux`` sniffs for MV/MZ.
+
+    Every game is launched from the wrapper's shared NW.js manifest
+    (``packagefiles/package.json``), so a game's manifest contents are not used
+    by the launch path; the wrapper only checks that the file exists. Repacks
+    sometimes ship only ``www/package.json`` (or none), so create a minimal
+    root manifest. Existing files are never modified.
+    """
+    root = Path(game_dir)
+    root_pkg = root / "package.json"
+    if not root.is_dir():
+        return {"ok": False, "created": False, "message": "Game folder does not exist."}
+    if root_pkg.is_file():
+        return {"ok": True, "created": False, "path": str(root_pkg)}
+
+    if (root / "www" / "index.html").is_file():
+        main = "www/index.html"
+    elif (root / "index.html").is_file():
+        main = "index.html"
+    else:
+        return {"ok": False, "created": False, "message": "No RPG Maker MV/MZ layout detected."}
+
+    data = {"name": _generate_package_name(root), "main": main}
+    _atomic_write(root_pkg, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    return {"ok": True, "created": True, "path": str(root_pkg), "main": main}
+
+
 def inspect_package_json(game_dir: str | Path) -> list[str]:
     """Return a list of human-readable ``package.json`` issues (no writes)."""
     root = Path(game_dir)

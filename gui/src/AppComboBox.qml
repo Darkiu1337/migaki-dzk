@@ -189,24 +189,6 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-
-            // Subtle signature top highlight
-            Rectangle {
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                height: 1
-                opacity: 0.55
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "transparent" }
-                    GradientStop { position: 0.3; color: theme.accent }
-                    GradientStop { position: 0.7; color: theme.accentSecondary }
-                    GradientStop { position: 1.0; color: "transparent" }
-                }
-            }
         }
 
         contentItem: ListView {

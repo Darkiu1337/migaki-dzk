@@ -141,7 +141,6 @@ public:
                                         bool ignoreFakeHeader, const QString &customKey);
     Q_INVOKABLE void clearDecryptLog();
     Q_INVOKABLE void openDecryptedFolder(const QString &outputSubdir = "migaki_decrypted");
-    Q_INVOKABLE void fixRpgmakerPackage();
     Q_INVOKABLE void refreshSelectedTools();
     Q_INVOKABLE void redetectSelected();
 

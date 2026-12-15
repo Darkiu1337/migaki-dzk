@@ -139,13 +139,57 @@ class CommandAndUpscaleTests(unittest.TestCase):
             "wayland": "1",
         }
         game_off = dict(game_on, wayland="0")
+        game_unset = {"runner": "proton", "path": "/games/VN/Game.exe", "variant": "L"}
         self.assertIn("--wayland", commands.build_command(game_on, "vn"))
         self.assertIn("--no-wayland", commands.build_command(game_off, "vn"))
+        # Native Wayland is the default for Proton entries without the field.
+        self.assertIn("--wayland", commands.build_command(game_unset, "vn"))
         with mock.patch("core.system.translate_engine", return_value="textractor"):
             self.assertIn("--wayland", commands.build_translate_command(game_on, "vn"))
             self.assertIn("--no-wayland", commands.build_translate_command(game_off, "vn"))
+            self.assertIn("--wayland", commands.build_translate_command(game_unset, "vn"))
         normalized = library.normalize_edit({"runner": "proton", "path": "/games/VN/Game.exe"}, game_on)
         self.assertEqual(normalized.get("wayland"), "1")
+
+    def test_hud_command_encodes_overlay_options(self):
+        game = {
+            "runner": "proton",
+            "path": "/games/VN/Game.exe",
+            "variant": "L",
+            "hud": "1",
+            "hud_ram": "1",
+            "hud_temp": "1",
+            "hud_position": "bottom-right",
+            "hud_font_size": "28",
+            "hud_bg_alpha": "0.25",
+            "hud_extra": "round_corners=6",
+        }
+        cfg = commands.hud_config(game)
+        parts = cfg.split(",")
+        for token in ("fps", "frametime", "frame_timing", "gpu_stats", "cpu_stats",
+                      "ram", "gpu_temp", "cpu_temp", "position=bottom-right",
+                      "font_size=28", "background_alpha=0.25", "round_corners=6"):
+            self.assertIn(token, parts)
+        self.assertIn("vram=0", parts)
+        self.assertIn("gpu_power=0", parts)
+
+        argv = commands.build_command(game, "vn")
+        self.assertIn("--hud", argv)
+        self.assertEqual(argv[argv.index("--hud-config") + 1], cfg)
+        # A/B baseline never carries the overlay.
+        self.assertNotIn("--hud-config", commands.build_unfiltered_command(game, "vn"))
+
+        off = dict(game, hud="0")
+        self.assertEqual(commands.hud_config(off), "")
+        self.assertNotIn("--hud", commands.build_command(off, "vn"))
+
+    def test_hud_config_sanitizes_invalid_values(self):
+        game = {"runner": "native", "path": "/games/a", "hud": "1",
+                "hud_position": "middle", "hud_font_size": "999", "hud_bg_alpha": "5"}
+        cfg = commands.hud_config(game)
+        self.assertIn("position=top-left", cfg)
+        self.assertIn("font_size=48", cfg)
+        self.assertIn("background_alpha=1", cfg)
 
     def test_run_mode_and_restore_when_upscale_and_shaders_toggle(self):
         both = {"runner": "proton", "path": "/g/a.exe", "upscale": "1", "shaders": "1", "variant": "L", "hud": "0"}

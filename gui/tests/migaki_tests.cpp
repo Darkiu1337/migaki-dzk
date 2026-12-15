@@ -146,12 +146,17 @@ private slots:
         QCOMPARE(backend.language(), QString("pt-BR"));
 
         backend.resetAddDraft();
+        QCOMPARE(backend.addDraft().value("shaders").toString(), QString("0"));
+        QCOMPARE(backend.addDraft().value("upscale").toString(), QString("0"));
         backend.setAddDraftField("name", "Test Visual Novel");
         backend.setAddDraftField("path", fakeExe);
         backend.setAddDraftField("runner", "proton");
         QVERIFY(backend.commitAddGame());
         QCOMPARE(backend.totalGameCount(), 1);
         QCOMPARE(backend.selectedGid(), QString("test-visual-novel"));
+        QCOMPARE(backend.selectedGame().value("shaders").toString(), QString("0"));
+        QCOMPARE(backend.selectedGame().value("upscale").toString(), QString("0"));
+        QCOMPARE(backend.selectedGame().value("wayland").toString(), QString("1"));
 
         backend.updateField("variant", "Soft_L");
         QCOMPARE(backend.selectedGame().value("variant").toString(), QString("Soft_L"));
@@ -220,11 +225,11 @@ private slots:
         QCOMPARE(backend.totalGameCount(), 3);
 
         // Verify responsive tiling behavior at 50%-screen widths (800px and 940px):
-        // every hero action button and MangoHud must stay strictly inside window bounds.
+        // every hero action button and the centered FPS cap row must stay inside window bounds.
         for (const int testW : {800, 940, 1180}) {
             win->resize(testW, 760);
             QTest::qWait(80);
-            for (const char *name : {"playButton", "abButton", "folderButton", "removeButton", "mangoHudRow"}) {
+            for (const char *name : {"playButton", "abButton", "folderButton", "removeButton", "fpsRow"}) {
                 auto *item = win->findChild<QQuickItem *>(name);
                 QVERIFY2(item != nullptr, name);
                 QVERIFY2(item->isVisible(), name);
@@ -244,6 +249,18 @@ private slots:
             QTest::qWait(50);
         }
         QCOMPARE(backend.previewActive(), true);
+
+        // Enable MangoHud and verify its configurable submenu renders (Runner Tools).
+        win->setProperty("activeTab", 1);
+        QTest::qWait(60);
+        backend.updateField("hud", "1");
+        QTest::qWait(80);
+        auto *hudCard = win->findChild<QQuickItem *>("mangoHudCard");
+        QVERIFY(hudCard != nullptr);
+        QVERIFY(hudCard->isVisible());
+        QVERIFY(win->findChild<QQuickItem *>("mangoHudSwitch") != nullptr);
+        QVERIFY2(warnings.isEmpty(), qPrintable("QML warnings:\n" + warnings.join("\n")));
+
         win->setProperty("activeTab", 0);
         QTest::qWait(40);
         QCOMPARE(backend.previewActive(), false);

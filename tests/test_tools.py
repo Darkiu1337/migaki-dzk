@@ -374,6 +374,41 @@ class RpgMakerTests(TempDirTestCase):
         self.assertTrue(again["ok"])
         self.assertEqual(again["fixes"], [])
 
+    def test_ensure_root_package_json_only_fills_missing_manifest(self) -> None:
+        root, _js = self.make_mv_game("ensure-pkg")
+        self.write(root / "www" / "index.html", "<html></html>")
+        self.write(root / "www" / "package.json", json.dumps({"name": "inner", "main": "index.html"}))
+        self.assertFalse((root / "package.json").exists())
+
+        created = rpg_tools.ensure_root_package_json(root)
+        self.assertTrue(created["ok"])
+        self.assertTrue(created["created"])
+        package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["main"], "www/index.html")
+        self.assertTrue(package["name"])
+        self.assertFalse((root / rpg_tools.COMPAT_SHIM_FILE).exists())
+
+        # Existing manifests (even unusual ones) are never rewritten.
+        self.write(root / "package.json", '{"name": "custom", "main": "www/index.html"}')
+        kept = rpg_tools.ensure_root_package_json(root)
+        self.assertTrue(kept["ok"])
+        self.assertFalse(kept["created"])
+        self.assertEqual(json.loads((root / "package.json").read_text(encoding="utf-8"))["name"], "custom")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mz = Path(tmp)
+            self.write(mz / "index.html", "<html></html>")
+            mz_res = rpg_tools.ensure_root_package_json(mz)
+            self.assertTrue(mz_res["created"])
+            self.assertEqual(
+                json.loads((mz / "package.json").read_text(encoding="utf-8"))["main"],
+                "index.html",
+            )
+
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            self.assertFalse(rpg_tools.ensure_root_package_json(empty)["created"])
+
     def test_recognises_legacy_anishade_compat_shim(self) -> None:
         root, _js = self.make_mv_game("legacy-shim")
         self.write(root / "www" / "index.html", "<html></html>")

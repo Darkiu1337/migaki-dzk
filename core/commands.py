@@ -36,6 +36,69 @@ def _vn_engine(engine):
     return "tyrano" if engine == "tyrano" else "textractor"
 
 
+# Per-game overlay toggles: game field -> MangoHud config keys (default on/off).
+HUD_TOGGLES = (
+    ("hud_fps", ("fps",), True),
+    ("hud_frametime", ("frametime",), True),
+    ("hud_graph", ("frame_timing",), True),
+    ("hud_gpu", ("gpu_stats",), True),
+    ("hud_cpu", ("cpu_stats",), True),
+    ("hud_ram", ("ram",), False),
+    ("hud_vram", ("vram",), False),
+    ("hud_temp", ("gpu_temp", "cpu_temp"), False),
+    ("hud_power", ("gpu_power", "cpu_power"), False),
+)
+HUD_POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
+
+
+def _hud_enabled(value, default):
+    """Game factory flag ("1"/"0", empty/unset) -> bool with a default."""
+    if value is None or value == "":
+        return default
+    return str(value) not in ("0", "false", "False")
+
+
+def hud_config(game):
+    """MANGOHUD_CONFIG tokens for a game's overlay settings ('' when disabled)."""
+    if game.get("hud") != "1":
+        return ""
+    parts = []
+    for field, keys, default in HUD_TOGGLES:
+        enabled = _hud_enabled(game.get(field), default)
+        for key in keys:
+            parts.append(key if enabled else f"{key}=0")
+
+    position = (game.get("hud_position") or "top-left").strip()
+    if position not in HUD_POSITIONS:
+        position = "top-left"
+    parts.append(f"position={position}")
+
+    try:
+        font_size = int(str(game.get("hud_font_size") or 24))
+    except ValueError:
+        font_size = 24
+    parts.append(f"font_size={max(8, min(48, font_size))}")
+
+    try:
+        alpha = float(str(game.get("hud_bg_alpha") or 0.5))
+    except ValueError:
+        alpha = 0.5
+    parts.append(f"background_alpha={max(0.0, min(1.0, alpha)):g}")
+
+    extra = (game.get("hud_extra") or "").replace("\n", "").replace("\r", "").strip(" ,")
+    if extra:
+        parts.append(extra)
+    return ",".join(parts)
+
+
+def hud_args(game):
+    """Runner argv fragment: `--hud [--hud-config OPTS]` when the overlay is on."""
+    if game.get("hud") != "1":
+        return []
+    cfg = hud_config(game)
+    return ["--hud"] + (["--hud-config", cfg] if cfg else [])
+
+
 def run_mode(game, gid=None, unfiltered=False):
     """Accurate human description of what a launch will actually apply."""
     if unfiltered:
@@ -59,12 +122,11 @@ def build_command(game, gid=None):
     runner = game["runner"]
     variant = game.get("variant", "L")
     fps = game.get("fps", "off")
-    hud = game.get("hud", "0")
     gpu = game.get("gpu", "auto (discrete GPU preferred)")
     pmode = game.get("prefix_mode", "shared")
     lang = game.get("lang", "")
     wow64 = game.get("wow64", "")
-    wayland = game.get("wayland", "")
+    wayland = game.get("wayland", "1")
     renpy_renderer = (game.get("renpy_renderer") or "").strip()
     gl_mode = (game.get("gl_mode") or "zink").strip()
     path = game["path"]
@@ -84,8 +146,7 @@ def build_command(game, gid=None):
             argv.append("--wayland")
         elif wayland == "0":
             argv.append("--no-wayland")
-        if hud == "1":
-            argv.append("--hud")
+        argv += hud_args(game)
         if lang:
             argv += ["--lang", lang]
         if renpy_renderer and renpy_renderer != "auto":
@@ -100,8 +161,7 @@ def build_command(game, gid=None):
             "--gpu", gpu_icd(gpu),
             "--fps", fps,
         ]
-        if hud == "1":
-            argv.append("--hud")
+        argv += hud_args(game)
         argv += ["--gamepath", path]
     else:
         argv = [
@@ -111,8 +171,7 @@ def build_command(game, gid=None):
             "--gpu", gpu_icd(gpu),
             "--fps", fps,
         ]
-        if hud == "1":
-            argv.append("--hud")
+        argv += hud_args(game)
         if lang:
             argv += ["--lang", lang]
         argv.append(path)
@@ -186,8 +245,7 @@ def build_translate_command(game, gid, setup=False):
             "--translate", "--gameid", gid,
             "--gamepath", game["path"],
         ]
-        if game.get("hud") == "1":
-            argv.append("--hud")
+        argv += hud_args(game)
         return argv
 
     argv = [
@@ -201,7 +259,7 @@ def build_translate_command(game, gid, setup=False):
         argv.append("--no-wow64")
     elif game.get("wow64") == "1":
         argv.append("--wow64")
-    if game.get("wayland") == "1":
+    if game.get("wayland", "1") == "1":
         argv.append("--wayland")
     elif game.get("wayland") == "0":
         argv.append("--no-wayland")

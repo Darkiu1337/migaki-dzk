@@ -34,19 +34,6 @@ Dialog {
         border.color: theme.borderStrong
         radius: theme.radiusLg
         clip: true
-        Rectangle {
-            anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
-            anchors.leftMargin: theme.radiusLg; anchors.rightMargin: theme.radiusLg
-            height: 2
-            radius: 1
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: 0.1; color: theme.accent }
-                GradientStop { position: 0.9; color: theme.accentSecondary }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-        }
     }
 
     ColumnLayout {
