@@ -1206,6 +1206,25 @@ private slots:
         QVERIFY(listView != nullptr);
         QTRY_VERIFY(listView->hasActiveFocus());
 
+        // Mouse click on an option must not leak through to the combo behind.
+        auto *protonCombo = win->findChild<QQuickItem *>("protonCombo");
+        QVERIFY(protonCombo != nullptr);
+        auto *protonPopup = protonCombo->findChild<QObject *>("comboPopup");
+        QVERIFY(protonPopup != nullptr);
+        const QPoint optPos = listView->mapToScene(
+            QPointF(listView->width() / 2.0, 48.0)).toPoint();
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, optPos);
+        QTRY_VERIFY(!comboPopup->property("opened").toBool());
+        QTRY_COMPARE(backend.themeMode(), QString("omarchy"));
+        QVERIFY2(!protonPopup->property("opened").toBool(),
+                 "click on combo option leaked to the combo behind");
+        QVERIFY(backend.setThemeMode("migaki"));
+        QTRY_COMPARE(themeCombo->property("currentIndex").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(themeCombo, "togglePopup"));
+        QTRY_VERIFY(comboPopup->property("opened").toBool());
+        QTRY_VERIFY(listView->hasActiveFocus());
+        QTest::keyClick(win, Qt::Key_Home);
+
         // Arrow navigation only updates the pending ListView index.
         QTest::keyClick(win, Qt::Key_Down);
         QTest::qWait(40);

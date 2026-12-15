@@ -162,9 +162,27 @@ Item {
         cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
+    function setWindowPopupOpen(open) {
+        const w = root.Window.window
+        if (!w)
+            return
+        try {
+            if (open) {
+                w.comboPopupOpen = true
+                w.comboPopupOwner = root
+            } else if (w.comboPopupOwner === root) {
+                w.comboPopupOpen = false
+                w.comboPopupOwner = null
+            }
+        } catch (e) {}
+    }
+
     TapHandler {
         enabled: root.enabled
         onTapped: {
+            const w = root.Window.window
+            if (w && w.comboPopupOpen && w.comboPopupOwner !== root)
+                return
             root.forceActiveFocus()
             root.togglePopup()
         }
@@ -301,13 +319,19 @@ Item {
                     onTapped: {
                         listView.currentIndex = optRow.index
                         root.activated(optRow.index)
-                        menuPopup.close()
+                        // Keep the modal popup/guard alive through this event so
+                        // releasing the mouse cannot activate the control behind.
+                        Qt.callLater(function() {
+                            if (menuPopup.opened)
+                                menuPopup.close()
+                        })
                     }
                 }
             }
         }
 
         onOpened: {
+            root.setWindowPopupOpen(true)
             if (root.currentIndex >= 0 && root.currentIndex < root.count) {
                 listView.currentIndex = root.currentIndex
                 listView.positionViewAtIndex(root.currentIndex, ListView.Contain)
@@ -323,6 +347,7 @@ Item {
         onClosed: {
             listView.currentIndex = root.currentIndex
             root.forceActiveFocus()
+            Qt.callLater(function() { root.setWindowPopupOpen(false) })
         }
     }
 }

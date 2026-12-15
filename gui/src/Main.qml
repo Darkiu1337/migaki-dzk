@@ -23,6 +23,8 @@ ApplicationWindow {
     property int activeTab: 0
     property bool preloadTabs: false
     property string logSearch: ""
+    property bool comboPopupOpen: false
+    property var comboPopupOwner: null
 
     function filteredLogText() {
         const raw = backend.logText || ""
@@ -82,7 +84,7 @@ ApplicationWindow {
     // typing in a field/dialog); activation keys yield to the focused control.
     readonly property bool shortcutsEnabled: !win.typing
     readonly property bool activationShortcutsEnabled: shortcutsEnabled && !win.focusedInteractive
-    readonly property bool typing: dialogs.anyOpen || textInputFocused
+    readonly property bool typing: dialogs.anyOpen || textInputFocused || win.comboPopupOpen
     readonly property var curGame: backend.selectedGame
     readonly property bool hasSelection: Boolean(backend.selectedGid && curGame && curGame.gid)
 

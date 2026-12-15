@@ -522,6 +522,7 @@ Item {
                     color: theme.foreground
                 }
                 AppComboBox {
+                    objectName: "protonCombo"
                     Layout.fillWidth: true
                     implicitHeight: 36
                     fontSize: theme.textSize - 1
