@@ -1282,7 +1282,12 @@ private slots:
         FakeFilePicker picker;
         Backend backend("", dir.path() + "/cfg", &picker);
         backend.loadDemoData();
+        QCoreApplication::installTranslator(&translator);
+        TranslatorRemover remover;
+        remover.translator = &translator;
         QQmlApplicationEngine engine;
+        QObject::connect(&translator, &Translator::changed, &engine,
+                         &QQmlApplicationEngine::retranslate);
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
