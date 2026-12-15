@@ -1,6 +1,7 @@
 """Game library entry validation, normalization and ID sanitization."""
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -11,7 +12,6 @@ BOOL_FIELDS = {
     "hud", "upscale", "shaders", "wayland", "wow64",
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
     "hud_ram", "hud_vram", "hud_temp", "hud_power",
-    "renpy_use_angle", "old_wow64",
 }
 TRANSLATE_BOOL_FIELDS = {"enabled", "show_browser", "show_hooker"}
 TRANSLATE_FIELDS = {
@@ -27,9 +27,13 @@ ALLOWED_FIELDS = {
     "hud_ram", "hud_vram", "hud_temp", "hud_power", "translate",
 }
 VARIANTS = {entry["id"] for entry in paths.VARIANT_CATALOG}
-FPS_RE = re.compile(r"^(?:off|vsync|[1-9][0-9]{0,3})$")
-RENDER_RE = re.compile(r"^[0-9]+x[0-9]+$")
-PATHSAFE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+FPS_RE = re.compile(r"(?:off|vsync|[1-9][0-9]{0,3})")
+RENDER_RE = re.compile(r"[0-9]+x[0-9]+")
+PATHSAFE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def _has_control(value):
+    return any(ord(c) < 32 or ord(c) == 127 for c in str(value))
 
 
 def slugify(name):
@@ -40,7 +44,7 @@ def slugify(name):
 def sanitize_id(gameid, default="game"):
     """Return an ID safe to embed in a filename (glossary/log/VBS)."""
     raw = str(gameid or "").strip()
-    if raw and PATHSAFE_RE.match(raw) and ".." not in raw:
+    if raw and PATHSAFE_RE.fullmatch(raw) and ".." not in raw:
         return raw
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip(".-")
     cleaned = cleaned.replace("..", ".")
@@ -53,7 +57,7 @@ def validate_id(gameid):
     """None when *gameid* is a safe non-empty identifier, else a reason."""
     if not isinstance(gameid, str) or not gameid:
         return "Game ID must not be empty."
-    if not PATHSAFE_RE.match(gameid) or ".." in gameid:
+    if not PATHSAFE_RE.fullmatch(gameid) or ".." in gameid or _has_control(gameid):
         return (
             "Game ID may contain only letters, digits, '.', '_' and '-' "
             "(no '/', spaces, quotes or '..')."
@@ -88,7 +92,7 @@ def validate_field(field, value):
         if str(value) not in VARIANTS:
             return f"Unknown filter variant '{value}'."
     elif field == "fps":
-        if not FPS_RE.match(str(value)):
+        if not FPS_RE.fullmatch(str(value)):
             return "FPS must be 'off', 'vsync' or a positive number."
     elif field == "prefix_mode":
         if value not in ("shared", "game"):
@@ -100,16 +104,16 @@ def validate_field(field, value):
         if value not in ("auto", "gl2", "angle2", "angle", "null"):
             return "renpy_renderer must be auto, gl2, angle2, angle or null."
     elif field == "upscale_render":
-        if value and not RENDER_RE.match(str(value)):
+        if value and not RENDER_RE.fullmatch(str(value)):
             return "The render resolution must be WIDTHxHEIGHT, e.g. 960x720."
     elif field in BOOL_FIELDS:
         if not _is_boolish(value):
             return f"{field} must be 0 or 1."
     elif field == "lang":
-        if not isinstance(value, str) or (value and not re.match(r"^[A-Za-z0-9_.@+-]+$", value)):
+        if not isinstance(value, str) or (value and not re.fullmatch(r"[A-Za-z0-9_.@+-]+", value)):
             return "lang must be a locale name like ja_JP.UTF-8 or empty."
     elif field == "name":
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip() or _has_control(value):
             return "Give the game a name."
     elif field == "path":
         if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
@@ -129,11 +133,13 @@ def validate_field(field, value):
             a = float(str(value))
         except ValueError:
             return "hud_bg_alpha must be a number between 0 and 1."
-        if a < 0.0 or a > 1.0:
+        if not math.isfinite(a) or a < 0.0 or a > 1.0:
             return "hud_bg_alpha must be between 0 and 1."
     elif field in ("gpu", "hook_code", "thread", "gamescope_args", "hud_extra"):
         if value is not None and not isinstance(value, str):
             return f"{field} must be a string."
+        if isinstance(value, str) and field != "hud_extra" and _has_control(value):
+            return f"{field} must not contain control characters."
     return None
 
 
@@ -150,6 +156,8 @@ def validate_translate_field(field, value):
         # "*" is the documented sentinel for "follow selection".
         if value is not None and not isinstance(value, str):
             return f"translate.{field} must be a string."
+        if isinstance(value, str) and _has_control(value):
+            return f"translate.{field} must not contain control characters."
     elif field == "hook_mode":
         if value not in ("unknown", "engine", "manual"):
             return "translate.hook_mode must be unknown, engine or manual."
@@ -166,7 +174,7 @@ def validate_entry(data, games=None, gid=None):
         reason = validate_field(field, value)
         if reason:
             return reason
-    if not data.get("path") or not os.path.exists(data["path"]):
+    if not data.get("path") or _has_control(data["path"]) or not os.path.exists(data["path"]):
         return "That path does not exist."
     if games is not None:
         want = normalize_path(data["path"])

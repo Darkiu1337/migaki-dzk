@@ -43,7 +43,7 @@ class BraveCDP:
 
     def _profile_dir(self):
         raw = self.config["brave_profile"]
-        d = os.path.abspath(os.path.expanduser(os.path.expandvars(raw)))
+        d = os.path.realpath(os.path.abspath(os.path.expanduser(os.path.expandvars(raw))))
         if not _proc.is_safe_automation_profile(d):
             raise RuntimeError(
                 f"refusing to use a personal browser profile for automation: {d}"

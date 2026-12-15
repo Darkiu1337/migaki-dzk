@@ -10,9 +10,16 @@ import sys
 
 def render(template: str, style: str, game_base: str, game_dir: str,
            game_exe: str, arch: str = "x86") -> bytes:
+    if str(style) not in ("0", "1"):
+        raise ValueError("hooker style must be 0 or 1")
+    if arch not in ("x86", "x64"):
+        raise ValueError("arch must be x86 or x64")
+    for label, value in (("base", game_base), ("dir", game_dir), ("exe", game_exe)):
+        if any(ord(c) < 32 or ord(c) == 127 or c == '"' for c in value):
+            raise ValueError(f"unsafe character in {label} path")
     with open(template, "rb") as f:
         t = f.read().decode("utf-8")
-    arch_dir = "C:\\Textractor\\" + (arch if arch in ("x86", "x64") else "x86")
+    arch_dir = "C:\\Textractor\\" + arch
     # The hooker arch directory is embedded in game_exe-independent args.
     t = t.replace("@HOOKER_DIR@", arch_dir)
     t = t.replace("@HOOKER_EXE@", arch_dir + r"\Textractor.exe")
@@ -27,11 +34,6 @@ def render(template: str, style: str, game_base: str, game_dir: str,
     t = re.sub(r"[^\x00-\x7f]+", esc, t)
     t = t.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
     data = t.encode("ascii")
-    # VBScript-side injection guard: reject embedded quote/CR/LF in paths?
-    # Paths can legitimately contain apostrophes but not newlines/control chars.
-    for value in (game_base, game_dir, game_exe):
-        if any(ord(c) < 32 and c not in "\t" for c in value):
-            raise ValueError("control character in game path")
     return data
 
 

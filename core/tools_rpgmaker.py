@@ -780,6 +780,10 @@ def _save_state(state_path: str | Path | None, data: dict) -> None:
     _store.save_json(str(path), data, backup=True)
 
 
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    return _store.mutate_json(str(_state_path(state_path)), mutator, {}, backup=True)
+
+
 def _state_game(state: dict, slug: str) -> dict:
     namespace = state.get("rpgmaker")
     if not isinstance(namespace, dict):
@@ -1871,6 +1875,7 @@ def sync_installed_plugins(
     )
 
     updated: list[str] = []
+    plugin_updates: dict[str, dict] = {}
     include_user_lang = backup_dir is None and state_path is None
 
     for key, spec in PLUGINS.items():
@@ -1901,25 +1906,29 @@ def sync_installed_plugins(
         except OSError:
             continue
 
-        game_state = _state_game(state, slug)
-        plugins_dict = game_state.get("plugins")
-        if not isinstance(plugins_dict, dict):
-            plugins_dict = game_state["plugins"] = {}
-        entry = dict(plugins_dict.get(key)) if isinstance(plugins_dict.get(key), dict) else {}
-        entry.update({
+        plugin_updates[key] = {
             "name": spec.name,
             "plugin_path": _rel(plugin_target, root),
             "plugin_sha256": expected_sha,
             "plugins_js_path": _rel(plugins_js, root),
-        })
-        plugins_dict[key] = entry
-        game_state["game_dir"] = str(root)
+        }
         updated.append(key)
 
     if updated:
+        def _apply(st: dict) -> None:
+            game_state = _state_game(st, slug)
+            plugins_dict = game_state.get("plugins")
+            if not isinstance(plugins_dict, dict):
+                plugins_dict = game_state["plugins"] = {}
+            for key, dirty in plugin_updates.items():
+                entry = dict(plugins_dict.get(key)) if isinstance(plugins_dict.get(key), dict) else {}
+                entry.update(dirty)
+                plugins_dict[key] = entry
+            game_state["game_dir"] = str(root)
+
         try:
-            _save_state(state_path, state)
-        except OSError:
+            _mutate_state(state_path, _apply)
+        except (_store.StoreError, OSError):
             pass
     return updated
 
@@ -2180,16 +2189,18 @@ def toggle_plugin(
             "disabled_incompatible": [],
         }
 
-    state = _load_state(state_path)
     slug = _game_key(root, game_id)
-    game_state = _state_game(state, slug)
+    holder: dict = {}
 
-    if enabled:
-        result = _install_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
-    else:
-        result = _uninstall_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
+    def _apply(state: dict) -> None:
+        game_state = _state_game(state, slug)
+        if enabled:
+            holder["result"] = _install_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
+        else:
+            holder["result"] = _uninstall_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
 
-    _save_state(state_path, state)
+    _mutate_state(state_path, _apply)
+    result = holder["result"]
     result["active"] = _plugin_is_active(js_dir, plugin_key)
     return result
 
@@ -2205,15 +2216,17 @@ def apply_package_fixes(
     backups = Path(backup_dir) if backup_dir is not None else Path(paths.BACKUPS_DIR)
     result = fix_package_json(root, backup_dir=backups)
     if result.get("ok"):
-        state = _load_state(state_path)
         slug = _game_key(root, game_id)
-        game_state = _state_game(state, slug)
-        game_state["game_dir"] = str(root)
-        package = game_state.get("package")
-        if not isinstance(package, dict):
-            package = game_state["package"] = {}
-        package["fixed"] = True
-        package["fixes"] = list(result.get("fixes") or [])
-        _save_state(state_path, state)
+
+        def _apply(state: dict) -> None:
+            game_state = _state_game(state, slug)
+            game_state["game_dir"] = str(root)
+            package = game_state.get("package")
+            if not isinstance(package, dict):
+                package = game_state["package"] = {}
+            package["fixed"] = True
+            package["fixes"] = list(result.get("fixes") or [])
+
+        _mutate_state(state_path, _apply)
     result["package_issues"] = inspect_package_json(root)
     return result

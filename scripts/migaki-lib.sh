@@ -184,43 +184,34 @@ ak_wayland_env() {
 # Never fails (missing pgrep/pkill included).
 # Example: ak_kill_strays "Spooky Milk Life" ; ak_kill_strays "nw --ozone-platform"
 ak_kill_strays() {
-  # Clean up only processes whose argv contains the exact escaped game path/
-  # basename token; never a bare generic token like "nw --ozone-platform".
-  local token="$1" pat pids pid spared
+  # Clean up only processes of this game/session: matching the full game path
+  # in argv (Unix or Wine separators) or an NW.js child whose cwd is the game
+  # directory. Never kills generic processes like every NW.js app.
+  local token="$1" pids pid spared
   [ -n "$token" ] || return 0
   case "$token" in
     "nw --ozone-platform") return 0 ;;
   esac
-  command -v pgrep >/dev/null 2>&1 || return 0
+  local py_pids
+  py_pids="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$token" <<'PY' 2>/dev/null || true
+import sys
+from core import process
+print(" ".join(str(p) for p in process.find_strays(sys.argv[1])))
+PY
+)"
+  [ -n "$py_pids" ] || return 0
   spared=" "
   pid=$$
   while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
     spared="$spared$pid "
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
   done
-  pat="$(python3 - "$token" <<'PY'
-import re, sys
-tok = sys.argv[1]
-if "/" in tok or "\\" in tok:
-    parts = [p for p in re.split(r"[\\/]+", tok) if p]
-    esc = r"[\\/]".join(re.escape(p) for p in parts)
-elif any(c.isspace() for c in tok):
-    esc = re.escape(tok)
-else:
-    esc = r"[\\/]" + re.escape(tok) + r"($|[\s'\"]|$)"
-if esc and esc[0].isalnum():
-    esc = "[" + esc[0] + "]" + esc[1:]
-print(esc)
-PY
-)" || return 0
-  pids="$(pgrep -f "$pat" 2>/dev/null || true)"
-  [ -z "$pids" ] && return 0
-  for pid in $pids; do
+  for pid in $py_pids; do
     case "$spared" in *" $pid "*) continue ;; esac
     kill -TERM "$pid" 2>/dev/null || true
   done
   sleep 2
-  for pid in $pids; do
+  for pid in $py_pids; do
     case "$spared" in *" $pid "*) continue ;; esac
     if kill -0 "$pid" 2>/dev/null; then
       ak_log "cleaned stray processes matching '$token'"

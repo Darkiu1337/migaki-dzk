@@ -78,7 +78,7 @@ games = data.get("games", {})
 for gid, g in games.items():
     tr = g.get("translate") or {}
     extra = ", +translate" if tr.get("enabled") == "1" else ""
-    print(f"{gid}\t{g.get("name", gid)} ({g.get("runner", "")}, {g.get("variant", "")}{extra})")
+    print("{}	{} ({}, {}{})".format(gid, g.get("name", gid), g.get("runner", ""), g.get("variant", ""), extra))
 '
 }
 json_get() {

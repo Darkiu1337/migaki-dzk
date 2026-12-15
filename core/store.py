@@ -294,15 +294,15 @@ def add_game(data):
 
 
 def new_game(games, data):
-    gid = unique_id(games, slugify(data.get("name", "")))
-    games[gid] = data
-    save_games(games)
-    return gid
+    """Atomically add *data* (kept for legacy callers; ignores stale snapshot)."""
+    return add_game(data)
 
 
 def update_game(games, gid, data):
-    games[gid] = data
-    save_games(games)
+    def _update(items):
+        items[gid] = data
+
+    mutate_games(_update)
 
 
 def remove_game(gid):

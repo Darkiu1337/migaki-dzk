@@ -172,5 +172,4 @@ def status(gid: str) -> dict:
         "hook_code_saved": bool(hook),
         "thread": thread,
         "enabled": tr.get("enabled") == "1",
-        "running": False,
     }

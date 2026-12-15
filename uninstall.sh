@@ -4,14 +4,15 @@
 # Usage: ./uninstall.sh [--dry-run] [--remove-runtime]
 #   --dry-run        list what would be removed/kept without changing anything
 #   --remove-runtime also remove runtime/{gamescope,proton,rpgmaker-linux,textractor}
-#                    (never prefixes/ or backups/), default is to remove them
+#                    (never prefixes/ or backups/); without it runtime is kept
 set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=0
+REMOVE_RUNTIME=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
-    --remove-runtime) shift ;; # kept as compatibility alias; runtime components are removed below
+    --remove-runtime) REMOVE_RUNTIME=1; shift ;;
     --help|-h) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "error: unknown option $1 (see --help)" >&2; exit 1 ;;
   esac
@@ -28,7 +29,12 @@ if [ "$DRY_RUN" = "1" ]; then
   done
   for c in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" "$ROOT/runtime/rpgmaker-linux" \
            "$ROOT/runtime/textractor" "$HOME/.local/lib/migaki/gamescope"; do
-    [ -e "$c" ] && echo "would remove runtime component: $c"
+    [ -e "$c" ] || continue
+    if [ "$REMOVE_RUNTIME" = "1" ]; then
+      echo "would remove runtime component: $c"
+    else
+      echo "would keep runtime component (use --remove-runtime): $c"
+    fi
   done
   for cache in "$HOME/.cache/migaki" "$HOME/.cache/anime4k" "$HOME/.cache/vn-translate"; do
     [ -d "$cache" ] && echo "would remove cache: $cache"
@@ -143,14 +149,18 @@ if [ -f "$HOME/.local/share/vkBasalt/.migaki-installed" ] \
 fi
 # Runtime components installed by install.sh live under <repo>/runtime/. Remove
 # the binaries/runtimes but always preserve prefixes/ and backups/ (user data).
-for _comp in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" \
-             "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor"; do
-  if [ -e "$_comp" ]; then
-    rm -rf "$_comp"
-    echo "removed runtime component $_comp"
-  fi
-done
-unset _comp
+if [ "$REMOVE_RUNTIME" = "1" ]; then
+  for _comp in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" \
+               "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor"; do
+    if [ -e "$_comp" ]; then
+      rm -rf "$_comp"
+      echo "removed runtime component $_comp"
+    fi
+  done
+  unset _comp
+else
+  echo "kept runtime components (pass --remove-runtime to remove gamescope/proton/rpgmaker-linux/textractor)"
+fi
 # The legacy gamescope fork path (pre-runtime layout).
 if [ -d "$HOME/.local/lib/migaki/gamescope" ]; then
   rm -rf "$HOME/.local/lib/migaki/gamescope"

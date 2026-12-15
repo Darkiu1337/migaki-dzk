@@ -57,7 +57,7 @@ for n, line in enumerate(sys.stdin, 1):
     status, _, msg = line.partition("\t")
     checks.append({
         "id": f"check-{n:03d}",
-        "ok": status == "ok",
+        "ok": status in ("ok", "skip"),
         "skipped": status == "skip",
         "severity": "error" if status == "fail" else "info",
         "message": msg,
@@ -532,9 +532,19 @@ for label, path in (("games.json", paths.GAMES_JSON),
                     ("upscale.json", paths.UPSCALE_JSON),
                     ("config.json", paths.CONFIG_JSON),
                     ("tools_state.json", paths.TOOLS_STATE_JSON)):
-    _, err, bak_ok = store.read_json_state(path, None)
+    data, err, bak_ok = store.read_json_state(path, None)
     if err:
         issues.append(f"{label}: {err}" + (" (valid .bak available)" if bak_ok else ""))
+        continue
+    if not os.path.isfile(path):
+        continue
+    if not isinstance(data, dict):
+        issues.append(f"{label}: top-level JSON value must be an object")
+        continue
+    if label in ("games.json", "upscale.json"):
+        games_val = data.get("games", {})
+        if not isinstance(games_val, dict):
+            issues.append(f"{label}: 'games' must be an object")
 try:
     doc = store.load_json(paths.GAMES_JSON, {"games": {}})
     games = doc.get("games") if isinstance(doc, dict) else {}

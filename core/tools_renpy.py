@@ -218,6 +218,10 @@ def _save_state(state_path: str | Path | None, data: dict) -> None:
     _store.save_json(str(path), data, backup=True)
 
 
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    return _store.mutate_json(str(_state_path(state_path)), mutator, {}, backup=True)
+
+
 def _state_game(state: dict, slug: str) -> dict:
     namespace = state.get("renpy")
     if not isinstance(namespace, dict):
@@ -1521,18 +1525,29 @@ def toggle_urm(
             existing_meta=manifest,
         )
         if result.installed:
-            game_state["urm"] = result.to_manifest()
+            manifest_new = result.to_manifest()
+
+            def _apply_install(st: dict) -> None:
+                gs = _state_game(st, slug)
+                gs["game_dir"] = str(root)
+                gs["urm"] = manifest_new
+
+            _mutate_state(state_path, _apply_install)
             message = f"Universal Ren'Py Mod {cached.version} installed."
             version = cached.version
         else:
             message = result.warning or "Universal Ren'Py Mod could not be installed."
             version = cached.version
-        _save_state(state_path, state)
     else:
         was_active = (renpy_game / URM_FILENAME).is_file()
         uninstall_urm(root, manifest, backup_fn=backup_fn)
-        game_state.pop("urm", None)
-        _save_state(state_path, state)
+
+        def _apply_remove(st: dict) -> None:
+            gs = _state_game(st, slug)
+            gs["game_dir"] = str(root)
+            gs.pop("urm", None)
+
+        _mutate_state(state_path, _apply_remove)
         message = (
             "Universal Ren'Py Mod removed."
             if was_active
@@ -1582,16 +1597,27 @@ def toggle_textbox(
             existing_meta=manifest,
         )
         if result.installed:
-            game_state["textbox"] = result.to_manifest()
+            manifest_new = result.to_manifest()
+
+            def _apply_install_tb(st: dict) -> None:
+                gs = _state_game(st, slug)
+                gs["game_dir"] = str(root)
+                gs["textbox"] = manifest_new
+
+            _mutate_state(state_path, _apply_install_tb)
             message = "Live Textbox Editor installed."
         else:
             message = result.warning or "The Live Textbox Editor could not be installed."
-        _save_state(state_path, state)
     else:
         was_active = is_textbox_active(renpy_game)
         uninstall_textbox_plugin(root, manifest, backup_fn=backup_fn)
-        game_state.pop("textbox", None)
-        _save_state(state_path, state)
+
+        def _apply_remove_tb(st: dict) -> None:
+            gs = _state_game(st, slug)
+            gs["game_dir"] = str(root)
+            gs.pop("textbox", None)
+
+        _mutate_state(state_path, _apply_remove_tb)
         message = (
             "Live Textbox Editor removed."
             if was_active

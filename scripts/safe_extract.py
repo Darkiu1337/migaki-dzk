@@ -10,6 +10,7 @@ message on any violation, before writing outside DEST.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -109,8 +110,17 @@ def extract_tar(path: str, dest: str, max_bytes: int) -> None:
                 continue
             if m.islnk():
                 src = _target(dest, _clean_parts(m.linkname))
+                if not os.path.isfile(src):
+                    raise ValueError(f"hardlink target missing: {m.linkname!r}")
                 os.makedirs(os.path.dirname(out), exist_ok=True)
-                os.replace(src, out)
+                try:
+                    os.unlink(out)
+                except OSError:
+                    pass
+                try:
+                    os.link(src, out)
+                except OSError:
+                    shutil.copyfile(src, out)
                 continue
             src_f = tf.extractfile(m)
             if src_f is None:

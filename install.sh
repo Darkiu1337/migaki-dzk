@@ -195,23 +195,41 @@ PY
 
 json_set_key() { # <file> <key> <value> [only-if-empty=0]
   python3 - "$1" "$2" "$3" "${4:-0}" <<'PY'
-import json, os, sys
+import fcntl, json, os, sys, tempfile
 p, k, v, only_empty = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
-try:
-    d = json.load(open(p, encoding="utf-8"))
-    if not isinstance(d, dict):
-        d = {}
-except (OSError, ValueError):
-    d = {}
-if only_empty and d.get(k):
-    sys.exit(0)
-d[k] = v
-import fcntl, tempfile
 parent = os.path.dirname(os.path.abspath(p)) or "."
 os.makedirs(parent, exist_ok=True)
 lock_fd = os.open(p + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
 try:
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    raw = None
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+        d = json.loads(raw.decode("utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("top-level JSON value must be an object")
+    except FileNotFoundError:
+        d = {}
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print(f"error: refusing to overwrite invalid JSON in {p}: {exc}", file=sys.stderr)
+        raise SystemExit(1)
+    if only_empty and d.get(k):
+        raise SystemExit(0)
+    d[k] = v
+    if raw:
+        bak = p + ".bak"
+        for i in range(4, 0, -1):
+            src = f"{bak}.{i-1}" if i > 1 else bak
+            dst = f"{bak}.{i}"
+            if os.path.isfile(src):
+                os.replace(src, dst)
+            elif os.path.isfile(dst):
+                os.remove(dst)
+        with open(bak, "wb") as bf:
+            bf.write(raw)
+            bf.flush()
+            os.fsync(bf.fileno())
     fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(p) + ".", suffix=".tmp", dir=parent)
     try:
         os.fchmod(fd, 0o600)

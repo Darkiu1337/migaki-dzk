@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import select
 import socket
 import struct
 import threading
@@ -109,7 +110,10 @@ class _Client:
         frame = bytes([0x81]) + _len_bytes(len(data)) + data
         with self.lock:
             try:
-                self.conn.settimeout(SEND_TIMEOUT)
+                _, writable, _ = select.select([], [self.conn], [], SEND_TIMEOUT)
+                if not writable:
+                    self.alive = False
+                    return
                 self.conn.sendall(frame)
             except OSError:
                 self.alive = False
@@ -177,6 +181,7 @@ class WSBridgeServer:
         self.token = token if token is not None else ("" if allow_unauthenticated else ensure_bridge_token())
         self.allow_unauthenticated = bool(allow_unauthenticated)
         self.clients = set()
+        self._pending = 0
         self.lock = threading.Lock()
         self._sock = None
 
@@ -196,20 +201,46 @@ class WSBridgeServer:
                 conn, _ = self._sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self._handshake, args=(conn,),
+            with self.lock:
+                if len(self.clients) + self._pending >= MAX_CLIENTS:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    continue
+                self._pending += 1
+            threading.Thread(target=self._handshake_entry, args=(conn,),
                              daemon=True).start()
+
+    def _handshake_entry(self, conn):
+        try:
+            c = self._handshake(conn)
+        finally:
+            with self.lock:
+                self._pending = max(0, self._pending - 1)
+        if c is None:
+            return
+        with self.lock:
+            self.clients.add(c)
+        c.reader()
+        with self.lock:
+            self.clients.discard(c)
 
     def _origin_allowed(self, origin: str) -> bool:
         if not origin:
             return True  # non-browser local clients (Python/Textractor)
         o = origin.strip().lower()
-        if o in ("file://", "file:///", "null", "app://", "file://."):
+        if o in ("file://", "file:///", "null", "app://"):
             return True
-        for prefix in ("http://127.0.0.1", "http://localhost", "https://127.0.0.1",
-                       "https://localhost", "file://", "app://"):
-            if o.startswith(prefix):
-                return True
-        return False
+        try:
+            parsed = urllib.parse.urlsplit(o)
+        except ValueError:
+            return False
+        if parsed.scheme not in ("http", "https", "ws", "wss"):
+            return False
+        if parsed.username or parsed.password or parsed.path not in ("", "/"):
+            return False
+        return (parsed.hostname or "") in ("127.0.0.1", "localhost", "::1")
 
     def _handshake(self, conn):
         try:
@@ -223,14 +254,14 @@ class WSBridgeServer:
                 req += chunk
             if b"\r\n\r\n" not in req:
                 conn.close()
-                return
+                return None
             lines = req.decode("latin-1").split("\r\n")
             request_line = lines[0] if lines else ""
             try:
                 _method, target, _ver = request_line.split(" ", 2)
             except ValueError:
                 conn.close()
-                return
+                return None
             parsed = urllib.parse.urlsplit(target)
             headers = {}
             for line in lines[1:]:
@@ -240,11 +271,11 @@ class WSBridgeServer:
             key = headers.get("sec-websocket-key")
             if not key:
                 conn.close()
-                return
+                return None
             if not self._origin_allowed(headers.get("origin", "")):
                 conn.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 conn.close()
-                return
+                return None
             supplied = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
             header_tok = headers.get("x-migaki-token", "")
             supplied = supplied or header_tok
@@ -252,16 +283,7 @@ class WSBridgeServer:
                 if not self.token or not hmac.compare_digest(supplied, self.token):
                     conn.sendall(b"HTTP/1.1 401 Unauthorized\r\n\r\n")
                     conn.close()
-                    return
-            with self.lock:
-                if len(self.clients) >= MAX_CLIENTS:
-                    full = True
-                else:
-                    full = False
-            if full:
-                conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
-                conn.close()
-                return
+                    return None
             resp = ("HTTP/1.1 101 Switching Protocols\r\n"
                     "Upgrade: websocket\r\n"
                     "Connection: Upgrade\r\n"
@@ -273,19 +295,8 @@ class WSBridgeServer:
                 conn.close()
             except OSError:
                 pass
-            return
-        c = _Client(conn, self)
-        with self.lock:
-            if len(self.clients) >= MAX_CLIENTS:
-                try:
-                    conn.close()
-                except OSError:
-                    pass
-                return
-            self.clients.add(c)
-        c.reader()
-        with self.lock:
-            self.clients.discard(c)
+            return None
+        return _Client(conn, self)
 
     def _on_client_text(self, sender, text):
         """A client (the injected page hook) sent a line: relay it to the rest."""

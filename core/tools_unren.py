@@ -193,6 +193,10 @@ def _save_state(state_path: str | Path | None, data: dict) -> None:
     _store.save_json(str(path), data, backup=True)
 
 
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    return _store.mutate_json(str(_state_path(state_path)), mutator, {}, backup=True)
+
+
 def _state_unren(state: dict, slug: str) -> dict:
     ns = state.get("renpy")
     if not isinstance(ns, dict):
@@ -724,11 +728,16 @@ def toggle_tweak(
                     compiled.unlink()
                 except OSError:
                     pass
-        tweaks_state[tweak_key] = {
+        record = {
             "filename": spec.filename,
             "sha256": _sha256_bytes(payload),
         }
-        _save_state(state_path, state)
+
+        def _apply_on(st: dict) -> None:
+            gs = _state_unren(st, slug)
+            gs.setdefault("tweaks", {})[tweak_key] = record
+
+        _mutate_state(state_path, _apply_on)
         return {
             "ok": True,
             "active": True,
@@ -736,7 +745,9 @@ def toggle_tweak(
         }
 
     recorded = tweaks_state.get(tweak_key) or {}
-    expected_sha = recorded.get("sha256") if isinstance(recorded, dict) else ""
+    recorded_sha = recorded.get("sha256") if isinstance(recorded, dict) else ""
+    managed_sha = _sha256_bytes(spec.source.encode("utf-8"))
+    allowed = {h for h in (recorded_sha, managed_sha) if h}
     if target.is_file():
         try:
             actual_sha = _sha256_bytes(target.read_bytes())
@@ -746,7 +757,7 @@ def toggle_tweak(
                 "active": True,
                 "message": f"Could not read {spec.filename}: {exc}",
             }
-        if expected_sha and actual_sha != expected_sha:
+        if actual_sha not in allowed:
             return {
                 "ok": False,
                 "active": True,
@@ -772,8 +783,13 @@ def toggle_tweak(
             "active": True,
             "message": f"Could not remove {spec.filename}: {exc}",
         }
-    tweaks_state.pop(tweak_key, None)
-    _save_state(state_path, state)
+    def _apply_off(st: dict) -> None:
+        gs = _state_unren(st, slug)
+        tweaks = gs.get("tweaks")
+        if isinstance(tweaks, dict):
+            tweaks.pop(tweak_key, None)
+
+    _mutate_state(state_path, _apply_off)
     return {
         "ok": True,
         "active": False,

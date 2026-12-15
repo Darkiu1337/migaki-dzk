@@ -53,17 +53,46 @@ def _ancestor_pids():
 
 
 def find_strays(token):
-    """PIDs matching token, self-excluding via bracket pattern. Never raises."""
+    """PIDs matching token in argv, or whose cwd is the game directory (NW.js
+    launcher changes cwd to the game folder without keeping its path in argv).
+    Never raises."""
     pat = stray_pattern(token)
     if not pat:
         return []
-    try:
-        out = subprocess.run(["pgrep", "-f", pat], capture_output=True,
-                             text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+    token_path = token if ("/" in token or "\\" in token) else ""
+    real_token = os.path.realpath(token_path) if token_path else ""
     me = os.getpid()
-    return [int(p) for p in out.split() if p.isdigit() and int(p) != me]
+    try:
+        regex = re.compile(pat)
+    except re.error:
+        regex = None
+    found: list[int] = []
+    try:
+        entries = [e for e in os.listdir("/proc") if e.isdigit()]
+    except OSError:
+        return []
+    for entry in entries:
+        pid = int(entry)
+        if pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        matched = bool(cmd and pat in cmd)
+        if not matched and regex is not None:
+            matched = bool(regex.search(cmd))
+        if not matched and real_token:
+            try:
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+                if os.path.realpath(cwd) == real_token:
+                    matched = True
+            except OSError:
+                pass
+        if matched:
+            found.append(pid)
+    return found
 
 
 def kill_strays(token):
@@ -338,8 +367,11 @@ def stop_session(game_path, timeout=90, runner="proton", gid=""):
             subprocess.run(cmd, timeout=timeout,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            subprocess.run([os.path.join(paths.TRANSLATE_DIR, "vn-launch.sh"),
-                            "--stop-exe", game_path], timeout=timeout,
+            cmd = [os.path.join(paths.TRANSLATE_DIR, "vn-launch.sh"),
+                   "--stop-exe", game_path]
+            if gid:
+                cmd += ["--gameid", gid]
+            subprocess.run(cmd, timeout=timeout,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass
