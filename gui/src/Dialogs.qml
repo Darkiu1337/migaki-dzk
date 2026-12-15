@@ -389,12 +389,13 @@ Item {
         Dialog {
         id: settingsDialog
         objectName: "settingsDialog"
-        width: Math.min(500, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
+        width: Math.min(640, (Overlay.overlay ? Overlay.overlay.width : 700) - 32)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
-        padding: 22
-        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - settingsHeader.implicitHeight - 10)
+        padding: 18
+        readonly property real maxDialogHeight: Math.max(320, Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 500) - 64))
+        readonly property real maxContentHeight: Math.max(120, maxDialogHeight - topPadding - bottomPadding - settingsHeader.implicitHeight - 10)
         implicitWidth: width
         implicitHeight: settingsHeader.implicitHeight + 10 + settingsFlick.height + topPadding + bottomPadding
         height: implicitHeight
@@ -446,61 +447,67 @@ Item {
             ColumnLayout {
                 id: settingsCol
                 width: Math.max(0, parent.width - settingsSb.gutter)
-                spacing: 15
+                spacing: 12
                 LayoutMirroring.enabled: dialogs.rightToLeft
                 LayoutMirroring.childrenInherit: true
 
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
-                Label {
-                    text: qsTr("Theme")
-                    font.weight: Font.DemiBold
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                AppComboBox {
-                    id: themeCombo
-                    objectName: "themeCombo"
+                spacing: 12
+                ColumnLayout {
                     Layout.fillWidth: true
-                    implicitHeight: 36
-                    fontSize: theme.textSize - 1
-                    model: [
-                        { value: "migaki", label: qsTr("Migaki (Signature)") },
-                        { value: "omarchy", label: qsTr("Omarchy (System)") }
-                    ]
-                    textRole: "label"
-                    currentIndex: backend.themeMode === "omarchy" ? 1 : 0
-                    onActivated: function(idx) {
-                        const vals = ["migaki", "omarchy"]
-                        backend.setThemeMode(vals[idx])
+                    Layout.minimumWidth: 0
+                    spacing: 6
+                    Label {
+                        text: qsTr("Theme")
+                        font.weight: Font.DemiBold
+                        font.pixelSize: theme.textSize - 1
+                        color: theme.foreground
+                    }
+                    AppComboBox {
+                        id: themeCombo
+                        objectName: "themeCombo"
+                        Layout.fillWidth: true
+                        implicitHeight: 36
+                        fontSize: theme.textSize - 1
+                        model: [
+                            { value: "migaki", label: qsTr("Migaki (Signature)") },
+                            { value: "omarchy", label: qsTr("Omarchy (System)") }
+                        ]
+                        textRole: "label"
+                        currentIndex: backend.themeMode === "omarchy" ? 1 : 0
+                        onActivated: function(idx) {
+                            const vals = ["migaki", "omarchy"]
+                            backend.setThemeMode(vals[idx])
+                        }
                     }
                 }
-            }
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 6
-                Label {
-                    text: qsTr("Language")
-                    font.weight: Font.DemiBold
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                AppComboBox {
-                    objectName: "languageCombo"
+                ColumnLayout {
                     Layout.fillWidth: true
-                    implicitHeight: 36
-                    fontSize: theme.textSize - 1
-                    model: [
-                        { value: "en", label: "English" },
-                        { value: "pt-BR", label: "Português (Brasil)" }
-                    ]
-                    textRole: "label"
-                    currentIndex: backend.language === "pt-BR" ? 1 : 0
-                    onActivated: function(idx) {
-                        const vals = ["en", "pt-BR"]
-                        backend.setLanguage(vals[idx])
+                    Layout.minimumWidth: 0
+                    spacing: 6
+                    Label {
+                        text: qsTr("Language")
+                        font.weight: Font.DemiBold
+                        font.pixelSize: theme.textSize - 1
+                        color: theme.foreground
+                    }
+                    AppComboBox {
+                        objectName: "languageCombo"
+                        Layout.fillWidth: true
+                        implicitHeight: 36
+                        fontSize: theme.textSize - 1
+                        model: [
+                            { value: "en", label: "English" },
+                            { value: "pt-BR", label: "Português (Brasil)" }
+                        ]
+                        textRole: "label"
+                        currentIndex: backend.language === "pt-BR" ? 1 : 0
+                        onActivated: function(idx) {
+                            const vals = ["en", "pt-BR"]
+                            backend.setLanguage(vals[idx])
+                        }
                     }
                 }
             }
