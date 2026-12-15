@@ -262,9 +262,12 @@ private:
     bool saveJsonAtomic(const QString &path, const QJsonObject &obj, bool backup);
     bool saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, bool backup);
     bool saveGamesStore(bool forceBackup = false);
+    bool saveGamesStoreLocked(bool forceBackup = false);
     bool saveConfigStore();
     bool saveUpscaleStore();
+    bool saveUpscaleStoreLocked();
     bool writeConfigValue(const QString &key, const QVariant &value, bool removeIfEmpty = false);
+    void applyLoadedSettings();
     bool showStoreError(const QString &message);
     void setupWatcher();
     void ensureWatcherPaths();
@@ -334,6 +337,7 @@ private:
     int m_translationStatusRequestId = 0;
     QVariantMap m_translateConfig;
     QVariantList m_glossaryEntries;
+    QString m_glossaryRevision;
     QString m_glossaryGid;
     bool m_glossaryLoading = false;
     QString m_glossaryError;

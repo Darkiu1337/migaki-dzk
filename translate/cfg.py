@@ -55,9 +55,12 @@ def _resolve_browser(bin_path):
 def load_config():
     cfg = dict(DEFAULTS)
     override = os.environ.get("MIGAKI_TRANSLATE_CONFIG")
-    candidates = [override] if override else []
-    candidates += [os.path.join(HERE, "config.json"),
-                   os.path.join(HERE, "config.json.sample")]
+    if override:
+        # Isolated config: never fall through to the repo's real config.json.
+        candidates = [override, os.path.join(HERE, "config.json.sample")]
+    else:
+        candidates = [os.path.join(HERE, "config.json"),
+                      os.path.join(HERE, "config.json.sample")]
     for path in candidates:
         try:
             with open(path, encoding="utf-8") as f:

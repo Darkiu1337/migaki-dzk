@@ -78,7 +78,10 @@ ApplicationWindow {
         return null
     }
     readonly property bool focusedInteractive: focusedControl !== null
-    readonly property bool shortcutsEnabled: !win.typing && !win.focusedInteractive
+    // Single-letter shortcuts stay available after focusing a control (unless
+    // typing in a field/dialog); activation keys yield to the focused control.
+    readonly property bool shortcutsEnabled: !win.typing
+    readonly property bool activationShortcutsEnabled: shortcutsEnabled && !win.focusedInteractive
     readonly property bool typing: dialogs.anyOpen || textInputFocused
     readonly property var curGame: backend.selectedGame
     readonly property bool hasSelection: Boolean(backend.selectedGid && curGame && curGame.gid)
@@ -101,21 +104,21 @@ ApplicationWindow {
     Shortcut { sequence: "D"; enabled: win.shortcutsEnabled; onActivated: dialogs.openDoctor() }
     Shortcut { sequence: ","; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
     Shortcut { sequence: "/"; enabled: win.shortcutsEnabled; onActivated: searchField.forceActiveFocus() }
-    Shortcut { sequence: "Up"; enabled: win.shortcutsEnabled; onActivated: backend.selectRelative(-1) }
-    Shortcut { sequence: "Down"; enabled: win.shortcutsEnabled; onActivated: backend.selectRelative(1) }
+    Shortcut { sequence: "Up"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(-1) }
+    Shortcut { sequence: "Down"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(1) }
     Shortcut { sequence: "1"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 0 }
     Shortcut { sequence: "2"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 1 }
     Shortcut { sequence: "3"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 2 }
     Shortcut { sequence: "4"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 3 }
     Shortcut {
         sequence: "Space"
-        enabled: win.shortcutsEnabled && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
+        enabled: win.activationShortcutsEnabled && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
         onActivated: (backend.running && backend.runningGid === backend.selectedGid)
                      ? backend.stopGame() : backend.launchSelected("normal")
     }
     Shortcut {
         sequence: "U"
-        enabled: win.shortcutsEnabled && win.hasSelection && !backend.running
+        enabled: win.activationShortcutsEnabled && win.hasSelection && !backend.running
         onActivated: backend.launchSelected("unfiltered")
     }
 
@@ -223,7 +226,6 @@ ApplicationWindow {
                                     }
                                     TapHandler {
                                         onTapped: {
-                                            rowDelegate.forceActiveFocus()
                                             backend.selectGame(rowDelegate.gid)
                                         }
                                     }
@@ -846,7 +848,6 @@ ApplicationWindow {
                                             TapHandler {
                                                 onTapped: {
                                                     win.activeTab = modelData.idx
-                                                    parent.forceActiveFocus()
                                                 }
                                             }
                                         }
@@ -1114,7 +1115,6 @@ ApplicationWindow {
                                                                         TapHandler {
                                                                             onTapped: {
                                                                                 shaderFamilyBox.toggleOpen()
-                                                                                sfHeader.forceActiveFocus()
                                                                             }
                                                                         }
 
@@ -1444,7 +1444,6 @@ ApplicationWindow {
                                                                             TapHandler {
                                                                                 onTapped: {
                                                                                     upFamilyBox.toggleOpen()
-                                                                                    ufHeader.forceActiveFocus()
                                                                                 }
                                                                             }
 
@@ -1574,7 +1573,6 @@ ApplicationWindow {
                                                                                     }
                                                                                     TapHandler {
                                                                                         onTapped: {
-                                                                                            upOptRow.forceActiveFocus()
                                                                                             backend.updateUpscaleFilter(modelData.value)
                                                                                         }
                                                                                     }
@@ -1861,7 +1859,6 @@ ApplicationWindow {
                                                                 HoverHandler { id: fpsHover; cursorShape: Qt.PointingHandCursor }
                                                                 TapHandler {
                                                                     onTapped: {
-                                                                        fpsPill.forceActiveFocus()
                                                                         perfGrid.customFpsEditing = false
                                                                         backend.updateField("fps", modelData)
                                                                     }
@@ -2264,6 +2261,7 @@ ApplicationWindow {
 
                                                     GridLayout {
                                                         Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
                                                         visible: trCol.trOn
                                                         columns: 2
                                                         columnSpacing: 14
@@ -2283,32 +2281,43 @@ ApplicationWindow {
                                                             }
                                                         }
 
-                                                        Label { text: qsTr("Saved Thread"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                        RowLayout {
+                                                        Label {
+                                                            text: qsTr("Saved Thread")
+                                                            font.pixelSize: theme.textSize - 1
+                                                            color: theme.muted
+                                                        }
+                                                        ColumnLayout {
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             spacing: 6
                                                             Label {
                                                                 Layout.fillWidth: true
+                                                                elide: Text.ElideRight
                                                                 font.pixelSize: theme.textSize - 1
                                                                 text: trCol.trCfg.thread ? trCol.trCfg.thread : qsTr("Auto-detect")
                                                                 color: trCol.trCfg.thread ? theme.foreground : theme.muted
                                                             }
-                                                            AppButton {
-                                                                text: qsTr("Pick Thread…")
-                                                                onClicked: dialogs.openThreads()
-                                                            }
-                                                            AppButton {
-                                                                text: qsTr("Setup Hooker")
-                                                                enabled: !backend.running
-                                                                tooltip: backend.running ? qsTr("Stop the running game first.") : ""
-                                                                onClicked: backend.launchSelected("translate-setup")
-                                                            }
-                                                            AppButton {
-                                                                text: qsTr("Open Textbox")
-                                                                enabled: !backend.running || backend.runningGid === win.curGame.gid
-                                                                tooltip: backend.running && backend.runningGid !== win.curGame.gid
-                                                                         ? qsTr("Another game is running.") : ""
-                                                                onClicked: backend.openTextbox()
+                                                            Flow {
+                                                                Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
+                                                                spacing: 6
+                                                                AppButton {
+                                                                    text: qsTr("Pick Thread…")
+                                                                    onClicked: dialogs.openThreads()
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Setup Hooker")
+                                                                    enabled: !backend.running
+                                                                    tooltip: backend.running ? qsTr("Stop the running game first.") : ""
+                                                                    onClicked: backend.launchSelected("translate-setup")
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Open Textbox")
+                                                                    enabled: !backend.running || backend.runningGid === win.curGame.gid
+                                                                    tooltip: backend.running && backend.runningGid !== win.curGame.gid
+                                                                             ? qsTr("Another game is running.") : ""
+                                                                    onClicked: backend.openTextbox()
+                                                                }
                                                             }
                                                         }
                                                     }

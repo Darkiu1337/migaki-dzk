@@ -497,13 +497,15 @@ def _kill_strays(args):
 def _stop_session(args):
     from . import process, store
     game = store.load_games().get(args.gid)
+    res = {"ok": True, "error": ""}
     if game:
-        process.stop_session(game.get("path", ""), runner=game.get("runner", "proton"),
-                             gid=args.gid)
+        res = process.stop_session(game.get("path", ""), runner=game.get("runner", "proton"),
+                                   gid=args.gid)
     process.close_translator_browser()
     process.kill_orphan_browsers()
-    _jprint({"stopped": True})
-    return 0
+    _jprint({"stopped": bool(res.get("ok")), "ok": bool(res.get("ok")),
+             "error": res.get("error", "")})
+    return 0 if res.get("ok") else 1
 
 
 def _spawn_textbox(args):
@@ -685,7 +687,10 @@ def _glossary_set(args):
     except ValueError as exc:
         return _fail(f"invalid entries JSON: {exc}")
     try:
-        res = translate_settings.save_glossary(args.gid, raw)
+        res = translate_settings.save_glossary(
+            args.gid, raw,
+            expected_revision=getattr(args, "expected", None),
+            check_session=True)
     except ValueError as exc:
         return _fail(str(exc))
     _jprint(res)
@@ -879,6 +884,7 @@ def build_parser():
     p.add_argument("--gid", required=True)
     p.add_argument("--json", required=True)
     p.set_defaults(fn=_glossary_set)
+    p.add_argument("--expected", default=None)
 
     p = sub.add_parser("worker")
     p.set_defaults(fn=_worker)

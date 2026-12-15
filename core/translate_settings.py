@@ -2,6 +2,7 @@
 translation session status (shared by the Qt GUI and CLI)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -113,6 +114,14 @@ def set_config(key: str, value) -> dict:
     return get_config()
 
 
+def _glossary_revision(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ""
+
+
 def get_glossary(gid: str) -> dict:
     _cfg, names = _translate_imports()
     path = names.glossary_path(gid)
@@ -131,11 +140,16 @@ def get_glossary(gid: str) -> dict:
                     })
     except (OSError, ValueError):
         pass
-    return {"path": path, "entries": entries}
+    return {"path": path, "entries": entries, "revision": _glossary_revision(path)}
 
 
-def save_glossary(gid: str, entries) -> dict:
+def save_glossary(gid: str, entries, expected_revision=None,
+                  check_session: bool = False) -> dict:
     _cfg, names = _translate_imports()
+    if check_session:
+        st = status(gid)
+        if st.get("bridge_up") or st.get("textbox_running"):
+            raise ValueError("Close the active translation session before editing the glossary.")
     if not isinstance(entries, list):
         raise ValueError("entries must be a list")
     clean = {}
@@ -155,11 +169,14 @@ def save_glossary(gid: str, entries) -> dict:
             rec["source"] = str(item.get("source"))
         clean[ja] = rec
     path = names.glossary_path(gid)
+    if expected_revision is not None and expected_revision != _glossary_revision(path):
+        raise ValueError("glossary changed on disk; reopen the glossary")
     try:
         store.save_json(path, {"entries": clean}, backup=True)
     except (OSError, store.StoreError) as exc:
         raise ValueError(f"could not save glossary: {exc}") from exc
-    return {"ok": True, "path": path, "count": len(clean)}
+    return {"ok": True, "path": path, "count": len(clean),
+            "revision": _glossary_revision(path)}
 
 
 def status(gid: str) -> dict:

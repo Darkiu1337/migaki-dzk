@@ -15,6 +15,7 @@ import select
 import socket
 import struct
 import threading
+import time
 import urllib.parse
 
 _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -110,11 +111,26 @@ class _Client:
         frame = bytes([0x81]) + _len_bytes(len(data)) + data
         with self.lock:
             try:
-                _, writable, _ = select.select([], [self.conn], [], SEND_TIMEOUT)
-                if not writable:
-                    self.alive = False
-                    return
-                self.conn.sendall(frame)
+                view = memoryview(frame)
+                deadline = time.monotonic() + SEND_TIMEOUT
+                while view:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.alive = False
+                        return
+                    _, writable, _ = select.select([], [self.conn], [], remaining)
+                    if not writable:
+                        self.alive = False
+                        return
+                    try:
+                        sent = self.conn.send(
+                            view, getattr(socket, "MSG_DONTWAIT", 0))
+                    except BlockingIOError:
+                        continue
+                    if sent <= 0:
+                        self.alive = False
+                        return
+                    view = view[sent:]
             except OSError:
                 self.alive = False
 
@@ -215,13 +231,20 @@ class WSBridgeServer:
     def _handshake_entry(self, conn):
         try:
             c = self._handshake(conn)
-        finally:
-            with self.lock:
-                self._pending = max(0, self._pending - 1)
+        except Exception:
+            c = None
+            try:
+                conn.close()
+            except OSError:
+                pass
+        # Decrement pending and register the client atomically so another
+        # handshake can never slip past MAX_CLIENTS in between.
+        with self.lock:
+            self._pending = max(0, self._pending - 1)
+            if c is not None:
+                self.clients.add(c)
         if c is None:
             return
-        with self.lock:
-            self.clients.add(c)
         c.reader()
         with self.lock:
             self.clients.discard(c)

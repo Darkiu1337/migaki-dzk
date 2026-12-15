@@ -55,6 +55,8 @@ class TranslateHardeningTests(unittest.TestCase):
         self.assertIsNone(re.search(pat, "/games/B/Game.exe"))
         self.assertIsNone(re.search(pat, r"Z:\games\B\Game.exe"))
         self.assertNotEqual(process.stray_pattern(a), process.stray_pattern(b))
+        self.assertIsNone(re.search(process.stray_pattern("/games/A"), "/games/AB/Game.exe"))
+        self.assertIsNone(re.search(process.stray_pattern("/games/A/Game"), "/games/A/Game_en.exe"))
 
     def test_ws_bridge_requires_token_and_rejects_origin_and_big_frames(self):
         import websocket
@@ -111,6 +113,13 @@ class TranslateHardeningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 translate_settings.set_config("not_a_key", "x")
             self.assertEqual(json.loads(cfg.read_text())["context_lines"] if "context_lines" in json.loads(cfg.read_text()) else None, None)
+        missing = str(self.tmp / "missing-config.json")
+        with mock.patch.dict(os.environ, {"MIGAKI_TRANSLATE_CONFIG": missing}):
+            self.assertEqual(translate_settings.config_path(), missing)
+            import cfg as tr_cfg
+            raw_sample = json.loads((ROOT / "translate" / "config.json.sample").read_text())
+            self.assertEqual(tr_cfg.load_config().get("brave_profile"),
+                             os.path.expanduser(raw_sample.get("brave_profile", "~/.cache/vn-translate/brave-cdp-profile")))
 
     def test_glossary_roundtrip_and_validation(self):
         import names
@@ -125,6 +134,14 @@ class TranslateHardeningTests(unittest.TestCase):
             self.assertEqual(len(got["entries"]), 2)
             with self.assertRaises(ValueError):
                 translate_settings.save_glossary("g1", [{"ja": "x" * 201, "en": "y"}])
+            with self.assertRaises(ValueError):
+                translate_settings.save_glossary(
+                    "g1", got["entries"], expected_revision="stale")
+            with mock.patch.object(translate_settings, "status",
+                                   return_value={"bridge_up": True}):
+                with self.assertRaises(ValueError):
+                    translate_settings.save_glossary(
+                        "g1", got["entries"], check_session=True)
 
     def test_translate_status_has_no_misleading_running_flag(self):
         with mock.patch.object(translate_settings.store, "load_games",
@@ -313,6 +330,12 @@ class TranslateHardeningTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertIn(proc.pid, found)
         self.assertNotIn(proc.pid, process.find_strays(str(game_b)))
+        common = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], cwd=game_a,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self._stop_proc, common)
+        time.sleep(0.1)
+        self.assertNotIn(common.pid, process.find_strays(str(game_a)))
 
     def test_ak_kill_strays_uses_game_cwd_and_spares_other_game(self):
         game_a = self.tmp / "RPG" / "A"

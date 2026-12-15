@@ -870,16 +870,20 @@ private slots:
         FakeFilePicker picker;
         Backend backend("", cfg.path(), &picker);
         QVERIFY(addGameViaBackend(backend, "Lock Game", exe));
-        const QString lockPath = backend.gamesJsonPath() + ".lock";
+        const QString gamesPath = backend.gamesJsonPath();
+        const QString lockPath = gamesPath + ".lock";
         const QString marker = cfg.path() + "/lock-held";
         QProcess locker;
         const QString script =
-            "import fcntl,os,sys,time\n"
+            "import fcntl,json,os,sys,time\n"
             "fd=os.open(sys.argv[1], os.O_CREAT|os.O_RDWR, 0o600)\n"
             "fcntl.flock(fd, fcntl.LOCK_EX)\n"
             "open(sys.argv[2],'w').write('1')\n"
+            "root=json.load(open(sys.argv[3]))\n"
+            "root['games']['external-lock']={'name':'External','runner':'proton','path':'/tmp/x'}\n"
+            "json.dump(root, open(sys.argv[3],'w'))\n"
             "time.sleep(0.45)\n";
-        locker.start("python3", {"-c", script, lockPath, marker});
+        locker.start("python3", {"-c", script, lockPath, marker, gamesPath});
         QVERIFY(locker.waitForStarted(2000));
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(marker), 3000);
         QElapsedTimer timer;
@@ -889,6 +893,9 @@ private slots:
                  qPrintable(QString("GUI write did not wait for flock: %1ms").arg(timer.elapsed())));
         QVERIFY(locker.waitForFinished(3000));
         QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+        QJsonObject root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        QVERIFY2(root.value("games").toObject().contains("external-lock"),
+                 "GUI read-modify-write lost the external change");
     }
 
     void backendWatcherReloadsExternalAndIgnoresToolsState() {
@@ -1313,6 +1320,11 @@ private slots:
         QVERIFY(statusCard != nullptr);
         QVERIFY(statusCard->isVisible());
         QVERIFY(statusCard->height() >= 40.0);
+        translator.setLanguage("pt-BR");
+        QTest::qWait(80);
+        checkNoHorizontalOverflow("status-pt", "translationStatusCard");
+        translator.setLanguage("en");
+        QTest::qWait(80);
 
         win->setProperty("activeTab", 3);
         QTest::qWait(140);
@@ -1628,7 +1640,12 @@ private slots:
         checkStatus(req("GET /not-found?token=test-token-1234567890abcdef HTTP/1.1", {}, {}),
                     "404 Not Found");
         checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
-                        "Origin: http://127.0.0.1:6678\r\n", "wrong-header-token-1234567890"),
+                        "Origin: http://127.0.0.1:1\r\n", {}),
+                    "403 Forbidden");
+        const QByteArray originHeader = "Origin: http://127.0.0.1:"
+                                        + QByteArray::number(port) + "\r\n";
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        originHeader, "wrong-header-token-1234567890"),
                     "401 Unauthorized");
 
         // Header token authentication is accepted.
@@ -1646,7 +1663,7 @@ private slots:
             ws.connectToHost(QHostAddress::LocalHost, port);
             QVERIFY(ws.waitForConnected(2000));
             ws.write(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
-                         "Origin: http://localhost:6678\r\n", {}));
+                         "Origin: http://localhost:" + QByteArray::number(port) + "\r\n", {}));
             ws.flush();
             QTRY_VERIFY_WITH_TIMEOUT(ws.bytesAvailable() > 0, 2000);
             QVERIFY(ws.readAll().contains("101 Switching Protocols"));

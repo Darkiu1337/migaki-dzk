@@ -147,11 +147,13 @@ if [ -f "$HOME/.local/share/vkBasalt/.migaki-installed" ] \
   rmdir "$HOME/.local/share/vkBasalt" 2>/dev/null || true
   echo "removed source-built vkBasalt (system packages it pulled in are left alone)."
 fi
-# Runtime components installed by install.sh live under <repo>/runtime/. Remove
-# the binaries/runtimes but always preserve prefixes/ and backups/ (user data).
+# Runtime components installed by install.sh live under <repo>/runtime/ (plus
+# the legacy gamescope fork path). Remove the binaries/runtimes but always
+# preserve prefixes/ and backups/ (user data).
 if [ "$REMOVE_RUNTIME" = "1" ]; then
   for _comp in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" \
-               "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor"; do
+               "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor" \
+               "$HOME/.local/lib/migaki/gamescope"; do
     if [ -e "$_comp" ]; then
       rm -rf "$_comp"
       echo "removed runtime component $_comp"
@@ -160,11 +162,6 @@ if [ "$REMOVE_RUNTIME" = "1" ]; then
   unset _comp
 else
   echo "kept runtime components (pass --remove-runtime to remove gamescope/proton/rpgmaker-linux/textractor)"
-fi
-# The legacy gamescope fork path (pre-runtime layout).
-if [ -d "$HOME/.local/lib/migaki/gamescope" ]; then
-  rm -rf "$HOME/.local/lib/migaki/gamescope"
-  echo "removed gamescope (cunny upscaler) build"
 fi
 # Regenerable caches/logs (icon extraction, GUI/translate logs, isolated
 # DeepL browser profile). Your library and config are never touched.

@@ -28,7 +28,7 @@ constexpr qsizetype kMinTokenLength = 16;
 constexpr qsizetype kMaxHeaderBytes = 8192;
 constexpr qsizetype kMaxFrameBytes = 1024 * 1024;
 
-bool originAllowed(const QByteArray &raw) {
+bool originAllowed(const QByteArray &raw, quint16 expectedPort) {
     const QString value = QString::fromUtf8(raw).trimmed();
     if (value.isEmpty())
         return false;
@@ -55,7 +55,7 @@ bool originAllowed(const QByteArray &raw) {
     }
     if (!url.path().isEmpty() && url.path() != QStringLiteral("/"))
         return false;
-    if (url.port() != -1 && (url.port() < 1 || url.port() > 65535))
+    if (expectedPort == 0 || url.port() != static_cast<int>(expectedPort))
         return false;
     return true;
 }
@@ -421,7 +421,7 @@ bool RpgEditorServer::tryCompleteHandshake() {
             else if (key == "x-migaki-token")
                 headerToken = val;
             else if (key == "origin")
-                originOk = originAllowed(val);
+                originOk = originAllowed(val, m_server.serverPort());
         }
     }
     if (!originOk) {

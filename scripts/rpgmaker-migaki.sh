@@ -84,16 +84,6 @@ if [ -f "$GAMEPATH" ]; then
   GAMEPATH="$(dirname "$GAMEPATH")"
 fi
 [ -d "$GAMEPATH" ] || ak_die "game folder not found: $GAMEPATH"
-# rpgmaker-linux launches every game from its shared NW.js manifest
-# (packagefiles/package.json), so only the presence of a root package.json
-# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
-# existing manifests are never rewritten.
-if [ ! -f "$GAMEPATH/package.json" ]; then
-  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
-    --path "$GAMEPATH" >/dev/null 2>&1 || true
-fi
-RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
-ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 # --- translation plumbing: injected page hook + native :6677 relay ----------
 # The bundled NW.js is the normal build (no CDP), so we inject via the wrapper's
@@ -151,10 +141,16 @@ rpg_stop_bridge() {
   pat="$(python3 - "$GAMEID" <<'PY'
 import re, sys
 gid = re.escape(sys.argv[1] or "game")
-print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid)
+print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid + r"(?:$|[\s'\"])")
 PY
 )"
   pkill -f "$pat" 2>/dev/null || true
+  sleep 0.2
+  if pgrep -f "$pat" >/dev/null 2>&1; then
+    pkill -9 -f "$pat" 2>/dev/null || true
+    sleep 0.2
+  fi
+  ! pgrep -f "$pat" >/dev/null 2>&1
 }
 rpg_translate_start() {
   RPG_AUTOLOAD="$(rpg_autoload_dir)" || return 1
@@ -192,11 +188,30 @@ rpg_translate_cleanup() {
 
 if [ "$CMD_MODE" = "stop" ]; then
   ak_kill_strays "$GAMEPATH"
-  rpg_stop_bridge
+  rpg_stop_bridge || ak_die "stop: rpgmaker bridge still running"
   rpg_remove_hook
+  remaining="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$GAMEPATH" "$GAMEID" <<'PY'
+import sys
+from core import process
+print(" ".join(str(p) for p in process.session_stray_pids(
+    sys.argv[1], gameid=sys.argv[2])))
+PY
+)"
+  [ -z "$remaining" ] || ak_die "stop: processes remain: $remaining"
   ak_log "stop: rpgmaker session ended"
   exit 0
 fi
+
+# rpgmaker-linux launches every game from its shared NW.js manifest
+# (packagefiles/package.json), so only the presence of a root package.json
+# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
+# existing manifests are never rewritten.
+if [ ! -f "$GAMEPATH/package.json" ]; then
+  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
+    --path "$GAMEPATH" >/dev/null 2>&1 || true
+fi
+RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
+ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 # A hook left behind by a crash must not load into an unrelated game.
 rpg_remove_hook

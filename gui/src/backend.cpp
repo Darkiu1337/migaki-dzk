@@ -412,6 +412,35 @@ bool Backend::setThemeMode(const QString &mode) {
     return true;
 }
 
+void Backend::applyLoadedSettings() {
+    const QString savedLang = m_settings.value("language").toString().trimmed();
+    const QString lang = (savedLang == "pt-BR" || savedLang == "pt") ? QString("pt-BR") : QString("en");
+    const bool langChanged = (lang != m_language);
+    m_language = lang;
+    if (m_translator)
+        m_translator->setLanguage(m_language);
+    if (m_rpgEditor)
+        m_rpgEditor->setLanguage(m_language);
+    const QString savedTheme = m_settings.value("theme_mode").toString().trimmed();
+    const QString themeMode = (savedTheme == "omarchy") ? QString("omarchy") : QString("migaki");
+    const bool themeChanged = (themeMode != m_themeMode);
+    m_themeMode = themeMode;
+    if (m_theme)
+        m_theme->setMode(m_themeMode);
+    if (langChanged) {
+        if (!running())
+            setStatus(tr("Idle"));
+        emit languageChanged();
+        syncGamesModel();
+        rebuildSelectedGameCache(true);
+        emit catalogChanged();
+        emit systemChanged();
+    }
+    if (themeChanged)
+        emit themeModeChanged();
+    emit settingsChanged();
+}
+
 bool Backend::startLiveEditorServer(quint16 port) {
     return m_rpgEditor ? m_rpgEditor->start(port) : false;
 }
@@ -619,6 +648,7 @@ void Backend::reloadFromDisk() {
     m_upscaleProfiles.clear();
     const QString keepSel = m_selectedGid;
     loadStores();
+    applyLoadedSettings();
     const QString nextGid = (!keepSel.isEmpty() && m_games.contains(keepSel))
                                 ? keepSel
                                 : (m_gamesModel->count() > 0 ? m_gamesModel->gidAt(0) : QString());
@@ -730,10 +760,16 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     return true;
 }
 
-bool Backend::saveGamesStore(bool) {
+bool Backend::saveGamesStore(bool forceBackup) {
     QJsonObject root;
     root.insert("games", m_games);
-    return saveJsonAtomic(gamesJsonPath(), root, true);
+    return saveJsonAtomic(gamesJsonPath(), root, true || forceBackup);
+}
+
+bool Backend::saveGamesStoreLocked(bool forceBackup) {
+    QJsonObject root;
+    root.insert("games", m_games);
+    return saveJsonAtomicLocked(gamesJsonPath(), root, true || forceBackup);
 }
 
 bool Backend::saveConfigStore() {
@@ -744,6 +780,12 @@ bool Backend::saveUpscaleStore() {
     QJsonObject root;
     root.insert("games", m_upscale);
     return saveJsonAtomic(upscaleJsonPath(), root, true);
+}
+
+bool Backend::saveUpscaleStoreLocked() {
+    QJsonObject root;
+    root.insert("games", m_upscale);
+    return saveJsonAtomicLocked(upscaleJsonPath(), root, true);
 }
 
 bool Backend::writeConfigValue(const QString &key, const QVariant &value, bool removeIfEmpty) {
@@ -1191,6 +1233,11 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
         refreshSelectionUiAfterFailure();
         return false;
     }
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1250,7 +1297,7 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
         return false;
     }
     m_games.insert(gid, g);
-    if (!saveGamesStore()) {
+    if (!saveGamesStoreLocked()) {
         m_games.insert(gid, oldEntry);
         refreshSelectionUiAfterFailure();
         return false;
@@ -1274,6 +1321,11 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
     const QString cleanPath = path.trimmed();
     if (cleanPath.isEmpty())
         return false;
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1296,7 +1348,7 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
         return false;
     }
     m_games.insert(gid, g);
-    if (!saveGamesStore()) {
+    if (!saveGamesStoreLocked()) {
         m_games.insert(gid, oldEntry);
         refreshSelectionUiAfterFailure();
         return false;
@@ -1312,6 +1364,11 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
 bool Backend::updateTranslateField(const QString &field, const QVariant &value) {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1327,7 +1384,7 @@ bool Backend::updateTranslateField(const QString &field, const QVariant &value) 
     trObj.insert(field, QJsonValue::fromVariant(value));
     g.insert("translate", trObj);
     m_games.insert(gid, g);
-    if (!saveGamesStore()) {
+    if (!saveGamesStoreLocked()) {
         m_games.insert(gid, oldEntry);
         refreshSelectionUiAfterFailure();
         return false;
@@ -1342,6 +1399,11 @@ bool Backend::updateTranslateField(const QString &field, const QVariant &value) 
 bool Backend::updateUpscaleFilter(const QString &filter) {
     if (m_selectedGid.isEmpty())
         return false;
+    StateFileLock upscaleLock;
+    QString lockErr;
+    if (!upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(upscaleJsonPath()).fileName(), lockErr));
     if (!refetchUpscaleFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1359,7 +1421,7 @@ bool Backend::updateUpscaleFilter(const QString &filter) {
         m_upscale.remove(gid);
     else
         m_upscale.insert(gid, entry);
-    if (!saveUpscaleStore()) {
+    if (!saveUpscaleStoreLocked()) {
         if (hadOld)
             m_upscale.insert(gid, oldEntry);
         else
@@ -1385,6 +1447,11 @@ bool Backend::updateUpscaleRender(const QString &render) {
         refreshSelectionUiAfterFailure();
         return false;
     }
+    StateFileLock upscaleLock;
+    QString lockErr;
+    if (!upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(upscaleJsonPath()).fileName(), lockErr));
     if (!refetchUpscaleFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1404,7 +1471,7 @@ bool Backend::updateUpscaleRender(const QString &render) {
         m_upscale.remove(gid);
     else
         m_upscale.insert(gid, entry);
-    if (!saveUpscaleStore()) {
+    if (!saveUpscaleStoreLocked()) {
         if (hadOld)
             m_upscale.insert(gid, oldEntry);
         else
@@ -1421,6 +1488,11 @@ bool Backend::updateUpscaleRender(const QString &render) {
 bool Backend::setForceGrabCursor(bool enabled) {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
         refreshSelectionUiAfterFailure();
         return false;
@@ -1443,7 +1515,7 @@ bool Backend::setForceGrabCursor(bool enabled) {
     else
         game.insert("gamescope_args", args.join(QLatin1Char(' ')));
     m_games.insert(gid, game);
-    if (!saveGamesStore()) {
+    if (!saveGamesStoreLocked()) {
         m_games.insert(gid, oldEntry);
         refreshSelectionUiAfterFailure();
         return false;
@@ -1978,13 +2050,24 @@ void Backend::redetectSelected() {
     if (m_selectedGid.isEmpty())
         return;
     const QString gid = m_selectedGid;
-    if (!refetchGamesFromDisk()) {
-        refreshSelectionUiAfterFailure();
-        return;
+    QString path;
+    {
+        StateFileLock gamesLock;
+        QString lockErr;
+        if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)) {
+            showStoreError(tr("Could not lock %1: %2")
+                               .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+            refreshSelectionUiAfterFailure();
+            return;
+        }
+        if (!refetchGamesFromDisk()) {
+            refreshSelectionUiAfterFailure();
+            return;
+        }
+        if (!m_games.contains(gid) || gid != m_selectedGid)
+            return;
+        path = m_games.value(gid).toObject().value("path").toString();
     }
-    if (!m_games.contains(gid) || gid != m_selectedGid)
-        return;
-    const QString path = m_games.value(gid).toObject().value("path").toString();
     if (path.isEmpty()) {
         showToast(tr("Path not found."), true);
         return;
@@ -1998,6 +2081,14 @@ void Backend::redetectSelected() {
         }
         if (gid != m_selectedGid)
             return;
+        StateFileLock gamesLock;
+        QString lockErr;
+        if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)) {
+            showStoreError(tr("Could not lock %1: %2")
+                               .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+            refreshSelectionUiAfterFailure();
+            return;
+        }
         if (!refetchGamesFromDisk()) {
             refreshSelectionUiAfterFailure();
             return;
@@ -2020,7 +2111,7 @@ void Backend::redetectSelected() {
             return;
         }
         m_games.insert(gid, g);
-        if (!saveGamesStore()) {
+        if (!saveGamesStoreLocked()) {
             m_games.insert(gid, oldEntry);
             refreshSelectionUiAfterFailure();
             return;
@@ -2201,6 +2292,11 @@ bool Backend::commitAddGame() {
         emit addDraftChanged();
         return false;
     }
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
         m_addDraft.insert("error", m_lastStoreError.isEmpty()
                                       ? tr("Library reload failed.")
@@ -2248,7 +2344,7 @@ bool Backend::commitAddGame() {
     entry.insert("translate", trObj);
 
     m_games.insert(gid, entry);
-    if (!saveGamesStore(true)) {
+    if (!saveGamesStoreLocked(true)) {
         m_games.remove(gid);
         m_addDraft.insert("error", m_lastStoreError.isEmpty()
                                       ? tr("Could not save settings.")
@@ -2267,6 +2363,15 @@ bool Backend::commitAddGame() {
 bool Backend::removeSelectedGame() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
+    StateFileLock gamesLock;
+    StateFileLock upscaleLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)
+        || !upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr)) {
+        showStoreError(tr("Could not lock %1: %2")
+                           .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+        return false;
+    }
     if (!refetchGamesFromDisk() || !refetchUpscaleFromDisk())
         return false;
     if (!m_games.contains(m_selectedGid))
@@ -2278,19 +2383,19 @@ bool Backend::removeSelectedGame() {
     const QJsonObject oldUpscale = m_upscale.value(gid).toObject();
     m_games.remove(gid);
     m_upscale.remove(gid);
-    if (!saveGamesStore(true)) {
+    if (!saveGamesStoreLocked(true)) {
         m_games.insert(gid, oldGame);
         if (hadUpscale)
             m_upscale.insert(gid, oldUpscale);
         refreshSelectionUiAfterFailure();
         return false;
     }
-    if (!saveUpscaleStore()) {
+    if (!saveUpscaleStoreLocked()) {
         // Keep both stores consistent if the second write failed.
         m_games.insert(gid, oldGame);
         if (hadUpscale)
             m_upscale.insert(gid, oldUpscale);
-        if (!saveGamesStore(true)) {
+        if (!saveGamesStoreLocked(true)) {
             // The restore also failed; at least keep memory matching disk.
         }
         refreshSelectionUiAfterFailure();
@@ -2388,14 +2493,32 @@ void Backend::resolvePrompt(int buttonIndex) {
         }
         if (buttonIndex != 0)
             return;
-        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &, bool, const QString &) {
-            startLaunchProcess(gid, mode);
+        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &obj, bool ok, const QString &err) {
+            if (ok && obj.value("stopped").toBool(true)) {
+                startLaunchProcess(gid, mode);
+            } else {
+                const QString reason = localizedCoreMessage(
+                    obj.value("error").toString().trimmed().isEmpty() ? err
+                    : obj.value("error").toString().trimmed());
+                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
+                                           : tr("Could not stop the translation session: %1").arg(reason),
+                          true);
+            }
         });
     } else if (kind == "translate_wedged") {
         if (buttonIndex != 0)
             return;
-        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &, bool, const QString &) {
-            startLaunchProcess(gid, mode);
+        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &obj, bool ok, const QString &err) {
+            if (ok && obj.value("stopped").toBool(true)) {
+                startLaunchProcess(gid, mode);
+            } else {
+                const QString reason = localizedCoreMessage(
+                    obj.value("error").toString().trimmed().isEmpty() ? err
+                    : obj.value("error").toString().trimmed());
+                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
+                                           : tr("Could not stop the translation session: %1").arg(reason),
+                          true);
+            }
         });
     } else if (kind == "stale") {
         if (buttonIndex == 0) {
@@ -2543,8 +2666,18 @@ void Backend::stopGame() {
     const QString gid = m_runningGid;
     const bool wasTr = (m_runningMode == "translate" || m_runningMode == "translate-setup");
     killProcessGroup(m_gameProc, SIGTERM);
-    if (wasTr && !gid.isEmpty())
-        runCoreJson({"stop-session", gid}, nullptr);
+    if (wasTr && !gid.isEmpty()) {
+        runCoreJson({"stop-session", gid}, [this](const QJsonObject &obj, bool ok, const QString &err) {
+            if (!ok || !obj.value("stopped").toBool(true)) {
+                const QString reason = localizedCoreMessage(
+                    obj.value("error").toString().trimmed().isEmpty() ? err
+                    : obj.value("error").toString().trimmed());
+                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
+                                           : tr("Could not stop the translation session: %1").arg(reason),
+                          true);
+            }
+        });
+    }
     QProcess *target = m_gameProc;
     QTimer::singleShot(3000, this, [this, target, gid] {
         if (m_gameProc == target && target->state() != QProcess::NotRunning) {
@@ -3037,6 +3170,7 @@ void Backend::refreshGlossary() {
         m_glossaryLoading = false;
         m_glossaryError.clear();
         m_glossaryEntries.clear();
+        m_glossaryRevision.clear();
         emit glossaryChanged();
         return;
     }
@@ -3045,6 +3179,7 @@ void Backend::refreshGlossary() {
         m_glossaryGid = gid;
         m_glossaryEntries.clear();
         m_glossaryError.clear();
+        m_glossaryRevision.clear();
     }
     m_glossaryLoading = true;
     emit glossaryChanged();
@@ -3062,6 +3197,7 @@ void Backend::refreshGlossary() {
         const QVariantList entries = obj.value("entries").toArray().toVariantList();
         m_glossaryError.clear();
         m_glossaryEntries = entries;
+        m_glossaryRevision = obj.value("revision").toString();
         emit glossaryChanged();
     });
 }
@@ -3118,8 +3254,10 @@ void Backend::saveGlossary(const QString &json) {
         cleaned.append(entry);
     }
     const QByteArray payload = QJsonDocument(cleaned).toJson(QJsonDocument::Compact);
-    runCoreJson({"glossary-set", "--gid", gid, "--json", QString::fromUtf8(payload)},
-                [this, gid, cleaned](const QJsonObject &, bool ok, const QString &err) {
+    const QString expectedRevision = m_glossaryRevision;
+    runCoreJson({"glossary-set", "--gid", gid, "--json", QString::fromUtf8(payload),
+                 "--expected", expectedRevision},
+                [this, gid, cleaned](const QJsonObject &obj, bool ok, const QString &err) {
                     if (!ok) {
                         const QString reason = localizedCoreMessage(err);
                         const QString msg = reason.isEmpty()
@@ -3141,6 +3279,7 @@ void Backend::saveGlossary(const QString &json) {
                                              < b.toMap().value("ja").toString();
                                   });
                         m_glossaryEntries = rows;
+                        m_glossaryRevision = obj.value("revision").toString();
                         m_glossaryError.clear();
                         emit glossaryChanged();
                     }
@@ -3212,6 +3351,8 @@ QString Backend::localizedCoreMessage(const QString &message) {
          "each glossary entry must have ja and en", false},
         {"^glossary entries are limited to 200 characters$",
          "glossary entries are limited to 200 characters", false},
+        {"^glossary changed on disk; reopen the glossary$",
+         "glossary changed on disk; reopen the glossary", false},
         {"^invalid entries JSON: (.+)$", "invalid entries JSON: %1", true},
         {"^could not save glossary: (.+)$", "could not save glossary: %1", true},
     };
@@ -3373,6 +3514,7 @@ void Backend::loadDemoData() {
     m_glossaryLoading = false;
     m_glossaryError.clear();
     m_glossaryEntries.clear();
+    m_glossaryRevision.clear();
     syncGamesModel();
     m_selectedGameCache = buildSelectedGameMap();
     emit systemChanged();

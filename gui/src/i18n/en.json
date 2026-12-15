@@ -589,5 +589,8 @@
   "text outline/shadow": "text outline/shadow",
   "textbox opacity": "textbox opacity",
   "umu-managed (UMU-Proton)": "umu-managed (UMU-Proton)",
-  "● Connected": "● Connected"
+  "● Connected": "● Connected",
+  "Could not stop the translation session.": "Could not stop the translation session.",
+  "Could not stop the translation session: %1": "Could not stop the translation session: %1",
+  "glossary changed on disk; reopen the glossary": "glossary changed on disk; reopen the glossary"
 }

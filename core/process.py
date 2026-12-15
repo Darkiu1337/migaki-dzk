@@ -26,6 +26,7 @@ def stray_pattern(token):
     if "/" in token or "\\" in token:
         parts = [p for p in re.split(r"[\\/]+", token) if p]
         pat = r"[\\/]".join(re.escape(p) for p in parts)
+        pat += r"(?:[\\/]|$|[\s'\"])"
     elif re.search(r"\s", token):
         pat = re.escape(token)
     else:
@@ -52,9 +53,41 @@ def _ancestor_pids():
     return spared
 
 
+def _is_nw_runtime(pid):
+    """True only for NW.js/Electron processes whose cwd may identify the game.
+    Guards against unrelated editors/terminals opened in the game directory."""
+    names = {"nw", "nwjs", "nw.exe", "nwjs.exe", "electron", "electron.exe"}
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            comm = f.read().strip().lower()
+    except OSError:
+        comm = ""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+        argv0 = raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
+    except OSError:
+        argv0 = ""
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        exe = ""
+    bases = {
+        comm,
+        os.path.basename(argv0.replace("\\", "/")).lower(),
+        os.path.basename(exe.replace("\\", "/")).lower(),
+    }
+    if bases & names:
+        return True
+    for path in (argv0, exe):
+        if path and "/rpgmaker-linux/" in path.replace("\\", "/").lower():
+            return True
+    return False
+
+
 def find_strays(token):
-    """PIDs matching token in argv, or whose cwd is the game directory (NW.js
-    launcher changes cwd to the game folder without keeping its path in argv).
+    """PIDs matching token in argv, or NW.js/Electron processes whose cwd is
+    the game directory (launcher changes cwd without keeping the path in argv).
     Never raises."""
     pat = stray_pattern(token)
     if not pat:
@@ -86,7 +119,7 @@ def find_strays(token):
         if not matched and real_token:
             try:
                 cwd = os.readlink(f"/proc/{pid}/cwd")
-                if os.path.realpath(cwd) == real_token:
+                if os.path.realpath(cwd) == real_token and _is_nw_runtime(pid):
                     matched = True
             except OSError:
                 pass
@@ -293,15 +326,21 @@ def session_stray_pids(exe_path="", vbs_id="", gameid="", prefix="",
             # to the single active session; an explicit different prefix does not.
             if state is not False:
                 matched.add(pid)
-    for child in _descendants(matched):
+    spared = _ancestor_pids()
+    direct_ancestors = matched & spared
+    # Descendants are only collected from non-spared roots so a spared
+    # ancestor (e.g. a wrapper whose argv mentions the game) can never drag
+    # unrelated sibling processes into the kill set.
+    for child in _descendants(matched - spared):
         name = (_proc_name(child) or "").lower()
         if name in _WINE_INFRA_NAMES:
             continue
         if not _pid_alive(child):
             continue
         matched.add(child)
-    if not include_spared:
-        matched -= _ancestor_pids()
+    matched -= spared
+    if include_spared:
+        matched |= direct_ancestors
     matched.discard(me)
     return sorted(matched)
 
@@ -415,11 +454,16 @@ def textbox_pids():
     return [p for p in (x.strip() for x in out.splitlines()) if p]
 
 
+def _translate_config_path():
+    return os.environ.get("MIGAKI_TRANSLATE_CONFIG") or os.path.join(
+        paths.TRANSLATE_DIR, "config.json")
+
+
 def translate_cdp_profile():
     """(full path, basename) of the isolated translator-browser profile.
     Never the real browser profile — automation always gets its own dir."""
     try:
-        with open(os.path.join(paths.TRANSLATE_DIR, "config.json"), encoding="utf-8") as f:
+        with open(_translate_config_path(), encoding="utf-8") as f:
             prof = (json.load(f) or {}).get("brave_profile", "")
     except (OSError, ValueError):
         prof = ""
@@ -466,7 +510,7 @@ def is_safe_automation_profile(path):
 
 def translate_cdp_port():
     try:
-        with open(os.path.join(paths.TRANSLATE_DIR, "config.json"), encoding="utf-8") as f:
+        with open(_translate_config_path(), encoding="utf-8") as f:
             return int((json.load(f) or {}).get("debugport", 9222))
     except (OSError, ValueError, TypeError):
         return 9222
@@ -617,7 +661,9 @@ def translate_wedge_pids(game_base=""):
 def stop_session(game_path, timeout=90, runner="proton", gid=""):
     """End a translation session: game hooks, textbox backend and its browser
     (a backend left running keeps translating and re-shows). The rpgmaker
-    runner also drops the injected page hook and the :6677 relay."""
+    runner also drops the injected page hook and the :6677 relay. Returns
+    ``{"ok": bool, "error": str}``; failures/timeouts are never swallowed."""
+    error = ""
     try:
         if runner == "rpgmaker":
             gamedir = game_path if os.path.isdir(game_path) else os.path.dirname(game_path)
@@ -625,17 +671,40 @@ def stop_session(game_path, timeout=90, runner="proton", gid=""):
                    "--stop", "--gamepath", gamedir]
             if gid:
                 cmd += ["--gameid", gid]
-            subprocess.run(cmd, timeout=timeout,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             cmd = [os.path.join(paths.TRANSLATE_DIR, "vn-launch.sh"),
                    "--stop-exe", game_path]
             if gid:
                 cmd += ["--gameid", gid]
-            subprocess.run(cmd, timeout=timeout,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        res = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip().splitlines()
+            error = detail[-1] if detail else "session stop failed (exit {})".format(
+                res.returncode)
+    except subprocess.TimeoutExpired:
+        error = "session stop timed out after {}s".format(timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        error = str(exc)
+    # The textbox backend is a single global worker process; a session stop
+    # must end it or it keeps translating/re-showing after Stop.
+    textbox = textbox_pids()
+    if textbox:
+        for p in textbox:
+            try:
+                os.kill(int(p), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and textbox_pids():
+            time.sleep(0.05)
+        for p in textbox_pids():
+            try:
+                os.kill(int(p), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        if textbox_pids() and not error:
+            error = "textbox backend still running after stop"
+    return {"ok": not error, "error": error}
 
 
 def spawn_textbox(gid=None):

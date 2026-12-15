@@ -38,6 +38,7 @@ DYNAMIC_CORE_KEYS = (
     "entries must be a list",
     "each glossary entry must have ja and en",
     "glossary entries are limited to 200 characters",
+    "glossary changed on disk; reopen the glossary",
     "invalid entries JSON: %1",
     "could not save glossary: %1",
     "Glossary entries are limited to 200 characters.",
