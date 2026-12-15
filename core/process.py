@@ -736,7 +736,13 @@ def spawn_textbox(gid=None):
     try:
         logdir = os.path.expanduser("~/.cache/migaki")
         os.makedirs(logdir, exist_ok=True)
-        logf = open(os.path.join(logdir, "textbox.log"), "ab", buffering=0)
+        logpath = os.path.join(logdir, "textbox.log")
+        fd = os.open(logpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.chmod(logpath, 0o600)
+        except OSError:
+            pass
+        logf = os.fdopen(fd, "ab", buffering=0)
     except OSError:
         logf = subprocess.DEVNULL
     try:

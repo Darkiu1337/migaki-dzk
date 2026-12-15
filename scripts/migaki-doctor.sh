@@ -579,7 +579,7 @@ for _port in 6677 6678 9222; do
   fi
 done
 if [ -n "$_PORT_BUSY" ]; then
-  echo "note: local service port(s) in use: $_PORT_BUSY"
+  ok "local service port(s) in use: $_PORT_BUSY"
 else
   skip "local service ports 6677/6678/9222 free"
 fi

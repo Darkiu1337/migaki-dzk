@@ -27,6 +27,57 @@ if [ "$DRY_RUN" = "1" ]; then
            "$HOME/.local/bin/rpgmaker-linux"; do
     [ -e "$f" ] || [ -L "$f" ] && echo "would remove: $f"
   done
+  for v in S M L Soft_S Soft_M Soft_L VL UL Soft_VL Soft_UL; do
+    dst="$SHADER_DST/Anime4K_Restore_$v.fx"
+    src="$ROOT/shaders/Anime4K_Restore_$v.fx"
+    if [ -f "$dst" ]; then
+      if [ -f "$src" ] && cmp -s "$dst" "$src"; then
+        echo "would remove shader: $dst"
+      else
+        echo "would keep modified shader: $dst"
+      fi
+    fi
+  done
+  for f in ClearColor.fx presets.json; do
+    dst="$SHADER_DST/$f"
+    src="$ROOT/shaders/$f"
+    if [ -f "$dst" ]; then
+      if [ -f "$src" ] && cmp -s "$dst" "$src"; then
+        echo "would remove shader: $dst"
+      else
+        echo "would keep modified shader: $dst"
+      fi
+    fi
+  done
+  [ -e "$HOME/.local/bin/dlx" ] && echo "would remove stale: $HOME/.local/bin/dlx"
+  for desk in migaki.desktop migaki-gui.desktop anime4k.desktop anime4k-gui.desktop; do
+    [ -f "$HOME/.local/share/applications/$desk" ] && \
+      echo "would remove desktop entry: $desk"
+  done
+  for s in 16 24 32 48 64 128 256; do
+    for n in migaki anime4k; do
+      f="$HOME/.local/share/icons/hicolor/${s}x${s}/apps/$n.png"
+      [ -f "$f" ] && echo "would remove icon: $f"
+    done
+  done
+  for f in "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg" \
+           "$HOME/.local/share/icons/hicolor/scalable/apps/anime4k.svg" \
+           "$HOME/.local/share/pixmaps/migaki.png" \
+           "$HOME/.local/share/pixmaps/anime4k.png"; do
+    [ -f "$f" ] && echo "would remove icon: $f"
+  done
+  for _ext_uuid in vn-textbox-top@migaki vn-textbox-top@anime4k; do
+    _ak_ext="$HOME/.local/share/gnome-shell/extensions/$_ext_uuid"
+    [ -d "$_ak_ext" ] && echo "would remove GNOME Shell extension: $_ak_ext"
+  done
+  if ls "$HOME/.config/migaki"/vkbasalt-*.conf "$HOME/.config/anime4k"/vkbasalt-*.conf \
+        >/dev/null 2>&1; then
+    echo "would remove vkBasalt preset configs"
+  fi
+  if [ -f "$HOME/.local/share/vkBasalt/.migaki-installed" ] || \
+     [ -f "$HOME/.local/share/vkBasalt/.anime4k-installed" ]; then
+    echo "would remove source-built vkBasalt"
+  fi
   for c in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" "$ROOT/runtime/rpgmaker-linux" \
            "$ROOT/runtime/textractor" "$HOME/.local/lib/migaki/gamescope"; do
     [ -e "$c" ] || continue

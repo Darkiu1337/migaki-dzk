@@ -251,9 +251,10 @@ def _decompress_stream(handle, chunk_size: int = 1024 * 1024,
         out.extend(decomp.decompress(chunk, max(0, limit - len(out)) + 1))
         if len(out) > limit:
             raise ValueError(f"Archive index exceeds {limit} bytes.")
-    if len(out) + len(decomp.flush()) > limit:
+    tail = decomp.flush()
+    if len(out) + len(tail) > limit:
         raise ValueError(f"Archive index exceeds {limit} bytes.")
-    out.extend(decomp.flush())
+    out.extend(tail)
     return bytes(out)
 
 

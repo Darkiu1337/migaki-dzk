@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install Python test dependencies
+        run: python3 -m pip install --disable-pip-version-check websocket-client requests
       - name: Python unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Python byte-compile

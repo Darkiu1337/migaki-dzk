@@ -67,6 +67,19 @@ def ensure_bridge_token() -> str:
     return get_bridge_token(create=True)
 
 
+def redact_ws_url(url: str) -> str:
+    """URL safe for logs: strips any token query parameter."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if not parsed.query:
+            return url
+        q = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+             if k.lower() != "token"]
+        return urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(q)))
+    except Exception:
+        return url.split("?", 1)[0]
+
+
 def authenticated_ws_url(url: str, token: str | None = None) -> str:
     """Add the local bridge token as a query parameter for loopback URLs."""
     try:

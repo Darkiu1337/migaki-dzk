@@ -152,7 +152,7 @@ def validate_translate_field(field, value):
     elif field == "all_hooks":
         if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
             return "translate.all_hooks must be a list of strings."
-    elif field in ("thread", "hook_code"):
+    elif field in ("thread", "hook_code", "hook_url", "hook_filter"):
         # "*" is the documented sentinel for "follow selection".
         if value is not None and not isinstance(value, str):
             return f"translate.{field} must be a string."
@@ -186,6 +186,8 @@ def validate_entry(data, games=None, gid=None):
     render = data.get("upscale_render")
     if render and not RENDER_RE.fullmatch(str(render)):
         return "The render resolution must be WIDTHxHEIGHT, e.g. 960x720."
+    if data.get("runner") == "proton" and os.path.isdir(data["path"]):
+        return "The proton runner needs a .exe file, not a folder."
     if data.get("runner") == "rpgmaker" and not os.path.isdir(data["path"]):
         return (
             "The rpgmaker runner needs the game folder, not a file.\n"

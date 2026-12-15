@@ -96,13 +96,16 @@ def capture(path, thread="", retry=True):
     before the game."""
     import websocket
     from hook_client import parse_thread, clean_ja, thread_match
+    from ws_bridge import authenticated_ws_url
     from cfg import load_config
     cfg = load_config()
     print(f"capture: waiting for {cfg['hook_url']} -> {path} (Ctrl-C to stop)",
           flush=True)
     while True:
         try:
-            ws = websocket.create_connection(cfg["hook_url"], timeout=None)
+            ws = websocket.create_connection(
+                authenticated_ws_url(cfg["hook_url"]), timeout=None,
+                suppress_origin=True)
             break
         except Exception:
             if not retry:
