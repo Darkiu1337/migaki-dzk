@@ -16,11 +16,13 @@ source "$SCRIPT_DIR/migaki-lib.sh"
 
 LIVE="auto"
 FROM_GUI=0
+JSON_MODE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --live) LIVE="yes"; shift ;;
     --no-live) LIVE="no"; shift ;;
     --from-gui) FROM_GUI=1; shift ;;
+    --json) JSON_MODE=1; shift ;;
     --help|-h) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "error: unknown option $1 (see --help)" >&2; exit 1 ;;
   esac
@@ -28,9 +30,52 @@ done
 
 pass=0
 fail=0
-ok() { echo "ok: $*"; pass=$((pass + 1)); }
-bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
-skip() { echo "skip: $*"; }
+_J_STATUS=()
+_J_MSG=()
+_j_record() { _J_STATUS+=("$1"); _J_MSG+=("$2"); }
+ok() { _j_record ok "$*"; echo "ok: $*"; pass=$((pass + 1)); }
+bad() { _j_record fail "$*"; echo "FAIL: $*"; fail=$((fail + 1)); }
+skip() { _j_record skip "$*"; echo "skip: $*"; }
+_j_finish() {
+  # Print structured checks and exit with the doctor status.
+  local rc=0
+  [ "$fail" = "0" ] || rc=1
+  if [ "$JSON_MODE" = "1" ]; then
+    {
+      local i=0
+      while [ $i -lt ${#_J_STATUS[@]} ]; do
+        printf '%s\t%s\n' "${_J_STATUS[$i]}" "${_J_MSG[$i]}"
+        i=$((i + 1))
+      done
+    } | python3 -c '
+import json, sys
+checks = []
+for n, line in enumerate(sys.stdin, 1):
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    status, _, msg = line.partition("\t")
+    checks.append({
+        "id": f"check-{n:03d}",
+        "ok": status == "ok",
+        "skipped": status == "skip",
+        "severity": "error" if status == "fail" else "info",
+        "message": msg,
+    })
+print(json.dumps({"ok": all(c["ok"] for c in checks), "checks": checks}, ensure_ascii=False))
+' >&3
+  fi
+  return $rc
+}
+if [ "$JSON_MODE" = "1" ]; then
+  exec 3>&1
+  exec 1>/dev/null
+fi
+_WORK=""
+if command -v mktemp >/dev/null 2>&1; then
+  _WORK="$(mktemp -d 2>/dev/null || true)"
+  [ -n "$_WORK" ] && trap 'rm -rf "$_WORK"' EXIT
+fi
 
 # 1. Layer manifest (same lookup the launchers use).
 MANIFEST=""
@@ -67,8 +112,14 @@ _PJSON="$MIGAKI_ROOT/shaders/presets.json"
 [ -f "$_PJSON" ] || _PJSON="$MIGAKI_SHADER_DIR/presets.json"
 if [ -f "$_PJSON" ]; then :; else bad "presets manifest missing (shaders/presets.json)"; _PRESETS_OK=0; fi
 if [ -f "$MIGAKI_SHADER_DIR/ClearColor.fx" ] || [ -f "$MIGAKI_ROOT/shaders/ClearColor.fx" ]; then :; else bad "ClearColor.fx missing (run install.sh)"; _PRESETS_OK=0; fi
-_TMPCONF="$(mktemp 2>/dev/null || echo /tmp/a4k-preset.conf)"
+_TMPCONF=""
+if [ -n "$_WORK" ]; then
+  _TMPCONF="$_WORK/a4k-preset.conf"
+else
+  bad "mktemp unavailable — cannot create an isolated temporary config file"
+fi
 for _p in Clear Clear_Vivid Clear_AA; do
+  [ -n "$_TMPCONF" ] || break
   if ! ak_is_preset "$_p"; then
     bad "preset '$_p' missing from the manifest"
     _PRESETS_OK=0
@@ -279,15 +330,25 @@ elif ! command -v timeout >/dev/null 2>&1; then
 elif [ -z "$MANIFEST" ] || [ -z "$LIB" ] || [ "$SHADERS_OK" = "0" ]; then
   skip "live vkcube test (chain above is broken)"
 else
-  ak_vkbasalt_env L
-  _out="$(timeout -s KILL 8 vkcube 2>&1 || true)"
-  if printf '%s' "$_out" | grep -q "vkBasalt info"; then
-    ok "live chain: vkcube presented through vkBasalt (effect: Anime4K_Restore_L)"
+  _VCONF=""
+  [ -n "$_WORK" ] && _VCONF="$_WORK/vkbasalt"
+  if [ -z "$_VCONF" ]; then
+    skip "live vkcube test (no isolated temp dir for vkBasalt config)"
   else
-    bad "live chain: vkcube ran but vkBasalt never engaged"
-    printf '%s' "$_out" | grep -i -m5 "vkbasalt error" || true
+    mkdir -p "$_VCONF"
+    _out="$(
+      export MIGAKI_VKBASALT_CONF_DIR="$_VCONF"
+      ak_vkbasalt_env L >/dev/null 2>&1 || exit 0
+      timeout -s KILL 8 vkcube 2>&1 || true
+    )"
+    if printf '%s' "$_out" | grep -q "vkBasalt info"; then
+      ok "live chain: vkcube presented through vkBasalt (effect: Anime4K_Restore_L)"
+    else
+      bad "live chain: vkcube ran but vkBasalt never engaged"
+      printf '%s' "$_out" | grep -i -m5 "vkbasalt error" || true
+    fi
+    unset _out _VCONF
   fi
-  unset _out
 fi
 
 # 6b. Packaged gamescope (CuNNy upscale filter). Informational: the filter is
@@ -340,13 +401,18 @@ for _ARCH in x86 x64; do
       bad "Textractor ($_ARCH) SavedExtensions.txt missing — re-run ./install.sh"
     fi
     _BX="$_TD/textractor_websocket_${_ARCH}.xdll"
-    if [ -f "$_TDIR/vendor/textractor_websocket_${_ARCH}.fixed.dll" ] \
-       && [ -f "$_BX" ] \
-       && cmp -s "$_TDIR/vendor/textractor_websocket_${_ARCH}.fixed.dll" "$_BX"; then
+    _FIXED=""
+    for _cand in "$_TDIR/vendor/textractor_websocket_${_ARCH}.fixed.dll" \
+                 "$_TDIR/vendor/bridge-fixed/textractor_websocket_${_ARCH}.dll" \
+                 "$MIGAKI_ROOT/translate/bridge-fixed/textractor_websocket_${_ARCH}.dll"; do
+      [ -f "$_cand" ] && { _FIXED="$_cand"; break; }
+    done
+    if [ -n "$_FIXED" ] && [ -f "$_BX" ] && cmp -s "$_FIXED" "$_BX"; then
       ok "v2 (tagged) bridge installed ($_ARCH)"
     else
       echo "note: stock $_ARCH bridge installed — the in-app Text Hooker picker needs the v2 build (docs/translate.md)"
     fi
+    unset _FIXED _cand
   elif [ -f "$_CD/Textractor.exe" ]; then
     ok "Textractor ($_ARCH) canonical install present ($_CD) but not linked into $_TX"
     _TANY=1
@@ -355,7 +421,7 @@ done
 [ "$_TANY" = "0" ] && skip "Textractor not installed (run install.sh translation step)"
 [ -L "$_TX/drive_c/Textractor" ] \
   && ok "Textractor dir is a symlink -> $(readlink "$_TX/drive_c/Textractor")"
-unset _TX _TD _CD _SE _BX _ARCH _TANY
+unset _TX _TD _CD _SE _BX _ARCH _TANY _FIXED _cand
 if [ -f "$_TDIR/tyrano_hook.py" ]; then
   ok "Tyrano/Electron CDP hook (tyrano_hook.py)"
 else
@@ -456,5 +522,62 @@ else
 fi
 unset _BR _b _p _TDIR
 
+# 8. Local state integrity (read-only): invalid JSON, corrupt backups, missing
+# game paths. Never rewrites or resets user files.
+_STATE_ISSUES="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - <<'PY' 2>/dev/null || true
+import os
+from core import paths, store
+issues = []
+for label, path in (("games.json", paths.GAMES_JSON),
+                    ("upscale.json", paths.UPSCALE_JSON),
+                    ("config.json", paths.CONFIG_JSON),
+                    ("tools_state.json", paths.TOOLS_STATE_JSON)):
+    _, err, bak_ok = store.read_json_state(path, None)
+    if err:
+        issues.append(f"{label}: {err}" + (" (valid .bak available)" if bak_ok else ""))
+try:
+    doc = store.load_json(paths.GAMES_JSON, {"games": {}})
+    games = doc.get("games") if isinstance(doc, dict) else {}
+    if isinstance(games, dict):
+        for gid, entry in games.items():
+            p = (entry or {}).get("path", "") if isinstance(entry, dict) else ""
+            if p and not os.path.exists(p):
+                issues.append(f"game '{gid}' path missing: {p}")
+except Exception as exc:
+    issues.append(f"games.json: {exc}")
+for issue in issues:
+    print(issue)
+PY
+)"
+if [ -n "$_STATE_ISSUES" ]; then
+  while IFS= read -r _issue; do
+    [ -n "$_issue" ] && bad "local state: $_issue"
+  done <<<"$_STATE_ISSUES"
+else
+  ok "local state files valid (games/config/upscale/tools_state)"
+fi
+unset _STATE_ISSUES _issue
+
+# Local service ports: occupied ports are informational (another session may be
+# running) but reported so stuck sessions are visible.
+_PORT_BUSY=""
+for _port in 6677 6678 9222; do
+  if command -v ss >/dev/null 2>&1; then
+    if ss -ltn 2>/dev/null | grep -qE "[:.]${_port}[[:space:]]"; then
+      _PORT_BUSY="${_PORT_BUSY:+$_PORT_BUSY }$_port"
+    fi
+  fi
+done
+if [ -n "$_PORT_BUSY" ]; then
+  echo "note: local service port(s) in use: $_PORT_BUSY"
+else
+  skip "local service ports 6677/6678/9222 free"
+fi
+unset _PORT_BUSY _port
+
 echo "doctor: $pass passed, $fail failed."
+if [ "$JSON_MODE" = "1" ]; then
+  _j_finish
+  exit $?
+fi
 [ "$fail" = "0" ]

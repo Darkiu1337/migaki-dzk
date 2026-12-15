@@ -20,6 +20,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SAFE_EXTRACT="$ROOT/scripts/safe_extract.py"
 RUNTIME_DIR="$ROOT/runtime"
 VENDOR_DIR_DEFAULT="$ROOT/translate/vendor"
 LOG_FILE="${MIGAKI_INSTALL_LOG:-$HOME/.cache/migaki/install.log}"
@@ -205,11 +206,29 @@ except (OSError, ValueError):
 if only_empty and d.get(k):
     sys.exit(0)
 d[k] = v
-os.makedirs(os.path.dirname(p), exist_ok=True)
-tmp = p + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(d, f, indent=2)
-os.replace(tmp, p)
+import fcntl, tempfile
+parent = os.path.dirname(os.path.abspath(p)) or "."
+os.makedirs(parent, exist_ok=True)
+lock_fd = os.open(p + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(p) + ".", suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+finally:
+    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    os.close(lock_fd)
 PY
 }
 
@@ -327,10 +346,20 @@ fetch_latest_asset() {
     | grep -oE "$re" | sort -u | tail -n1
 }
 download_asset() {
-  local repo="$1" asset="$2" dest="$3" tag
+  local repo="$1" asset="$2" dest="$3" sha="${4:-}" tag
+  if [ -z "$sha" ]; then
+    err "refusing unverified download of $asset (no pin; install manually or set its *_SHA256 variable)"
+    return 1
+  fi
   tag="$(gh_latest_tag "$repo")"
-  curl -L --retry 3 --retry-all-errors --max-time 300 \
-    -o "$dest/$asset" "https://github.com/$repo/releases/download/$tag/$asset"
+  [ -n "$tag" ] || return 1
+  curl -fL --retry 3 --retry-all-errors --max-time 300 \
+    -o "$dest/$asset" "https://github.com/$repo/releases/download/$tag/$asset" || return 1
+  if [ "$(sha256sum "$dest/$asset" 2>/dev/null | cut -d' ' -f1)" != "$sha" ]; then
+    err "checksum mismatch for $asset"
+    rm -f "$dest/$asset"
+    return 1
+  fi
 }
 
 GUI_BIN=""
@@ -393,7 +422,7 @@ chromium_smoke() {
   port=$((20000 + RANDOM % 20000))
   tmpd="$(mktemp -d)" || return 1
   "$bin" --headless --no-first-run --remote-debugging-port="$port" \
-    --remote-allow-origins="*" --user-data-dir="$tmpd" about:blank >/dev/null 2>&1 &
+    --remote-allow-origins="http://127.0.0.1:$port" --user-data-dir="$tmpd" about:blank >/dev/null 2>&1 &
   pid=$!
   for i in $(seq 1 20); do
     if curl -sf --max-time 2 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
@@ -420,16 +449,18 @@ pick_chromium() {
 # Textractor vendor fetch & provisioning (internal self-heal mode included)
 # ===========================================================================
 vendor_dl() {
-  local url="$1" sha="$2" dest="$3" tmp="$3.dl-tmp"
-  if [ -f "$dest" ] && { [ -z "$sha" ] || [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; }; then
+  local url="$1" sha="$2" dest="$3" tmp="$3.dl-tmp.$$"
+  if [ -z "$sha" ]; then
+    err "refusing unverified vendor download: $(basename "$dest")"
+    return 1
+  fi
+  if [ -f "$dest" ] && [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; then
     note "cached: $(basename "$dest")"; return 0
   fi
   note "fetching $(basename "$dest")..."
   curl -fL --retry 3 -o "$tmp" "$url" || { rm -f "$tmp"; return 1; }
-  if [ -n "$sha" ]; then
-    [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$sha" ] \
-      || { warn "checksum mismatch: $dest"; rm -f "$tmp"; return 1; }
-  fi
+  [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$sha" ] \
+    || { warn "checksum mismatch: $dest"; rm -f "$tmp"; return 1; }
   mv "$tmp" "$dest"
 }
 
@@ -455,23 +486,8 @@ install__fetch_vendor() {
   local WS64_SHA="16bbad511d0a43fa0e686144c4a507ec307745dba51f166fa822a094a26c75bf"
 
   if ! vendor_dl "$TRX_URL" "$TRX_SHA" "$vdir/$TRX_ZIP"; then
-    warn "pinned Textractor asset unavailable ($TRX_ZIP @ $TRX_TAG)"
-    local tag="" asset=""
-    tag="$(gh_latest_tag Chenx221/Textractor || true)"
-    if [ -n "$tag" ]; then
-      asset="$(curl -sL --max-time 30 \
-        "https://github.com/Chenx221/Textractor/releases/expanded_assets/${tag}" \
-        | grep -oE 'Textractor[^"'"'"'/ ]*\.zip' | sort -u | tail -n1)"
-    fi
-    if [ -n "$asset" ]; then
-      warn "falling back to latest asset: $asset (unverified)"
-      vendor_dl "https://github.com/Chenx221/Textractor/releases/download/${tag}/${asset}" "" "$vdir/$asset" \
-        || { err "Textractor download failed"; return 1; }
-      TRX_ZIP="$asset"
-    else
-      err "no Textractor release asset found"
-      return 1
-    fi
+    err "pinned Textractor asset unavailable or failed checksum ($TRX_ZIP @ $TRX_TAG); install it manually into $vdir"
+    return 1
   fi
   vendor_dl "$WS86_URL" "$WS86_SHA" "$vdir/textractor_websocket_x86.zip" || return 1
   vendor_dl "$WS64_URL" "$WS64_SHA" "$vdir/textractor_websocket_x64.zip" || return 1
@@ -496,22 +512,19 @@ install__fetch_vendor() {
     done
   fi
 
-  python3 - "$vdir" <<'PYEOF'
-import glob, os, sys, zipfile
-vdir = sys.argv[1]
-def unzip(path, dest):
-    if os.path.exists(dest):
-        return
-    with zipfile.ZipFile(path) as z:
-        z.extractall(dest)
-for trx in sorted(glob.glob(os.path.join(vdir, "Textractor*.zip"))):
-    unzip(trx, os.path.join(vdir, "textractor-full"))
+  local _zip _dest
+  for _zip in "$vdir"/Textractor*.zip; do
+    [ -f "$_zip" ] || continue
+    _dest="$vdir/textractor-full"
+    [ -d "$_dest" ] || python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest" || { err "unsafe or corrupt Textractor archive"; return 1; }
     break
-for name in ("textractor_websocket_x86.zip", "textractor_websocket_x64.zip"):
-    p = os.path.join(vdir, name)
-    if os.path.exists(p):
-        unzip(p, os.path.join(vdir, os.path.splitext(name)[0].replace("textractor_websocket_", "ws-")))
-PYEOF
+  done
+  for _zip in "$vdir/textractor_websocket_x86.zip" "$vdir/textractor_websocket_x64.zip"; do
+    [ -f "$_zip" ] || continue
+    _dest="$vdir/$(basename "${_zip%.zip}" | sed 's/^textractor_websocket_/ws-/')"
+    [ -d "$_dest" ] || python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest" || { err "unsafe or corrupt bridge archive"; return 1; }
+  done
+  unset _zip _dest
 }
 
 install__provision_textractor() {
@@ -787,7 +800,8 @@ step_runtime_deps() {
   if command -v umu-run >/dev/null 2>&1; then
     ok "umu-run"
   elif [ "$CHECK_ONLY" = "1" ]; then
-    note "umu-run not installed (needed for Proton runner)"
+    miss "umu-run (proton runner will not work; see requirements.md)"
+    missing=1
   else
     miss "umu-run"
     case "$PM" in
@@ -889,24 +903,33 @@ confirm_and_install_packages() {
   local tmp; tmp="$(mktemp -d)"
   command -v curl >/dev/null 2>&1 || pm_install_batch curl || true
   if [ -n "$WANT_GUM_DEB" ]; then
-    local a=""
-    if a="$(fetch_latest_asset charmbracelet/gum 'gum_[0-9.]+_amd64\.deb')" && download_asset charmbracelet/gum "$a" "$tmp"; then
+    local a="" sha="${GUM_DEB_SHA256:-}"
+    if [ -n "$sha" ] && a="$(fetch_latest_asset charmbracelet/gum 'gum_[0-9.]+_amd64\.deb')" \
+       && download_asset charmbracelet/gum "$a" "$tmp" "$sha"; then
       PKG_FILES+=("$tmp/$a")
     else
-      add_note "gum (.deb download failed)"
+      add_note "gum (.deb from release requires GUM_DEB_SHA256; install manually or via distro package)"
     fi
   fi
   if [ -n "$WANT_UMU_DEB" ]; then
-    local sfx re a; sfx="$(umu_deb_suffix)"
-    for re in "python3-umu-launcher_[^\"']*_amd64_${sfx}\.deb" "umu-launcher_[^\"']*_all_${sfx}\.deb"; do
-      a="$(fetch_latest_asset Open-Wine-Components/umu-launcher "$re")" || continue
-      download_asset Open-Wine-Components/umu-launcher "$a" "$tmp" && PKG_FILES+=("$tmp/$a")
-    done
+    local sfx re a sha="${UMU_DEB_SHA256:-}"; sfx="$(umu_deb_suffix)"
+    if [ -n "$sha" ]; then
+      for re in "python3-umu-launcher_[^\"']*_amd64_${sfx}\.deb" "umu-launcher_[^\"']*_all_${sfx}\.deb"; do
+        a="$(fetch_latest_asset Open-Wine-Components/umu-launcher "$re")" || continue
+        download_asset Open-Wine-Components/umu-launcher "$a" "$tmp" "$sha" && PKG_FILES+=("$tmp/$a")
+      done
+    else
+      add_note "umu-launcher (.deb from release requires UMU_DEB_SHA256; install manually or from your distro)"
+    fi
   fi
   if [ -n "$WANT_UMU_RPM" ]; then
-    local ver a; ver="$(fedora_major)"
-    a="$(fetch_latest_asset Open-Wine-Components/umu-launcher "umu-launcher-[^\"']*\.fc${ver}\.[^\"']*\.rpm")" || true
-    [ -n "$a" ] && download_asset Open-Wine-Components/umu-launcher "$a" "$tmp" && PKG_FILES+=("$tmp/$a")
+    local ver a sha="${UMU_RPM_SHA256:-}"; ver="$(fedora_major)"
+    if [ -n "$sha" ]; then
+      a="$(fetch_latest_asset Open-Wine-Components/umu-launcher "umu-launcher-[^\"']*\.fc${ver}\.[^\"']*\.rpm")" || true
+      [ -n "$a" ] && download_asset Open-Wine-Components/umu-launcher "$a" "$tmp" "$sha" && PKG_FILES+=("$tmp/$a")
+    else
+      add_note "umu-launcher (.rpm from release requires UMU_RPM_SHA256; install manually or from your distro)"
+    fi
   fi
 
   pm_update
@@ -1023,10 +1046,9 @@ install_cachyos_proton() {
   curl -L -C - --retry 5 --retry-all-errors --speed-limit 10240 --speed-time 30 \
     -o "$tmp/$asset" "$base/$asset" || { rm -rf "$tmp"; return 1; }
   sha="${asset%.tar.*}.sha512sum"
-  if curl -sL --max-time 60 -o "$tmp/$sha" "$base/$sha"; then
-    ( cd "$tmp" && sha512sum -c "$sha" ) || { rm -rf "$tmp"; return 1; }
-  fi
-  tar -xf "$tmp/$asset" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+  curl -fsSL --max-time 60 -o "$tmp/$sha" "$base/$sha" || { warn "proton checksum unavailable: $sha"; rm -rf "$tmp"; return 1; }
+  ( cd "$tmp" && sha512sum -c "$sha" ) || { rm -rf "$tmp"; return 1; }
+  python3 "$SAFE_EXTRACT" tar "$tmp/$asset" "$tmp" || { rm -rf "$tmp"; return 1; }
   src="$(find "$tmp" -maxdepth 2 -name proton -type f | head -n 1)"
   [ -n "$src" ] || { rm -rf "$tmp"; return 1; }
   mkdir -p "$(dirname "$dest")"
@@ -1069,28 +1091,35 @@ step_rpgmaker() {
   elif [ "$CHECK_ONLY" = "1" ] || [ "$DRY_RUN" = "1" ]; then
     note "rpgmaker-linux not installed (optional; installs to $rpg_base)"
   elif confirm "Install rpgmaker-linux into runtime/rpgmaker-linux (NW.js runtime for MV/MZ)?"; then
-    local arch ver tarball rurl rdir
+    local arch ver tarball rurl rdir sha
     arch="$(uname -m | sed -e 's/armv7l/armhf/g')"
     ver="${RPGMAKER_VERSION:-1.1.9}"
     tarball="rpgmakerlinux-${arch}-v${ver}.tar.gz"
     rurl="https://github.com/bakustarver/rpgmakermlinux-cicpoffs/releases/download/v${ver}/${tarball}"
-    rdir="$(mktemp -d)"
-    if run_logged "Installing rpgmaker-linux v${ver} into runtime/rpgmaker-linux" bash -c "
-      set -e
-      curl -fL --retry 3 -o '$rdir/$tarball' '$rurl'
-      tar -xf '$rdir/$tarball' -C '$rdir'
-      sub=\$(find '$rdir' -maxdepth 1 -mindepth 1 -type d | head -n 1)
-      rm -rf '$rpg_base/nwjs'
-      mkdir -p '$rpg_base/nwjs'
-      cp -a \"\$sub\"/. '$rpg_base/nwjs/'
-      sed -i 's|^default_dir=.*|default_dir=\"$rpg_base\"|' '$rpg_bin'
-      chmod +x '$rpg_bin'
-    "; then
-      :
+    sha="${RPGMAKER_SHA256:-}"
+    if [ -z "$sha" ]; then
+      warn "rpgmaker-linux needs a pinned SHA-256 (set RPGMAKER_SHA256 if you have verified the release); skipping"
+      add_note "rpgmaker-linux manual install: download $rurl, verify its checksum, extract into runtime/rpgmaker-linux"
     else
-      warn "rpgmaker-linux install failed"
+      rdir="$(mktemp -d)"
+      if run_logged "Installing rpgmaker-linux v${ver} into runtime/rpgmaker-linux" bash -c "
+        set -e
+        curl -fL --retry 3 -o '$rdir/$tarball' '$rurl'
+        [ \"\$(sha256sum '$rdir/$tarball' | cut -d' ' -f1)\" = '$sha' ] || { echo 'checksum mismatch' >&2; exit 1; }
+        python3 '$SAFE_EXTRACT' tar '$rdir/$tarball' '$rdir'
+        sub=\$(find '$rdir' -maxdepth 1 -mindepth 1 -type d | head -n 1)
+        rm -rf '$rpg_base/nwjs'
+        mkdir -p '$rpg_base/nwjs'
+        cp -a \"\$sub\"/. '$rpg_base/nwjs/'
+        sed -i 's|^default_dir=.*|default_dir=\"$rpg_base\"|' '$rpg_bin'
+        chmod +x '$rpg_bin'
+      "; then
+        :
+      else
+        warn "rpgmaker-linux install failed"
+      fi
+      rm -rf "$rdir"
     fi
-    rm -rf "$rdir"
   else
     note "skipped"
   fi

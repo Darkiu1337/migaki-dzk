@@ -440,3 +440,16 @@ the detected backend.
   them after testing (`pgrep -af 'C:\windows'`, then `kill`/`kill -9`) and
   remove the stale wine dirs once `pgrep -x wineserver` is empty, so the next
   launch starts clean.
+
+
+## Local bridge token and Live Editor authentication
+
+The Python WebSocket relays (`ws_bridge.py`, used by Tyrano and RPG Maker) and
+the Live Editor server (`ws://127.0.0.1:6678`) reject connections that do not
+present the per-user token stored in `~/.cache/migaki/bridge.token` and
+`~/.cache/migaki/live-editor.token` (0600, created on first launch; clients and
+the injected hooks read it automatically). Frame sizes, client counts and
+handshake buffers are bounded. The Textractor fork's `ws_bridge` DLL remains a
+prebuilt binary and still binds `0.0.0.0:6677` without token verification until
+rebuilt from `translate/bridge-fork.patch`; keep that port on trusted networks
+or rebuild the DLL for loopback-only operation.

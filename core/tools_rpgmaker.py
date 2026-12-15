@@ -15,11 +15,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, store as _store
 from .library import slugify
 
 # ---------------------------------------------------------------------------
@@ -776,11 +777,7 @@ def _load_state(state_path: str | Path | None) -> dict:
 
 def _save_state(state_path: str | Path | None, data: dict) -> None:
     path = _state_path(state_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _store.save_json(str(path), data, backup=True)
 
 
 def _state_game(state: dict, slug: str) -> dict:
@@ -1780,9 +1777,42 @@ def inspect_plugin(game_dir: str | Path, plugin_meta: dict) -> tuple[bool, list[
     return file_ok and reg_ok, problems
 
 
+def _live_editor_token():
+    """Shared local token for the Live Editor WebSocket (:6678)."""
+    env = os.environ.get("MIGAKI_LIVE_EDITOR_TOKEN", "")
+    if env:
+        return env
+    path = os.environ.get(
+        "MIGAKI_LIVE_EDITOR_TOKEN_FILE",
+        os.path.expanduser("~/.cache/migaki/live-editor.token"),
+    )
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(24)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tok)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return tok
+
+
 def _expected_plugin_bytes(plugin_key: str, *, include_user_lang: bool = True) -> bytes:
     spec = PLUGINS[plugin_key]
     plugin_source = spec.source
+    if plugin_key == LIVE_EDITOR:
+        plugin_source = plugin_source.replace(
+            "__MIGAKI_LIVE_EDITOR_TOKEN__", _live_editor_token()
+        )
     if plugin_key == LIVE_EDITOR and include_user_lang:
         try:
             cfg_data = json.loads(Path(paths.CONFIG_JSON).read_text(encoding="utf-8"))
@@ -2172,7 +2202,8 @@ def apply_package_fixes(
 ) -> dict:
     """Apply ``package.json`` fixes and remember that this game was repaired."""
     root = Path(game_dir)
-    result = fix_package_json(root, backup_dir=backup_dir)
+    backups = Path(backup_dir) if backup_dir is not None else Path(paths.BACKUPS_DIR)
+    result = fix_package_json(root, backup_dir=backups)
     if result.get("ok"):
         state = _load_state(state_path)
         slug = _game_key(root, game_id)

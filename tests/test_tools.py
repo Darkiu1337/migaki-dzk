@@ -7,6 +7,7 @@ performs a network request.
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import shutil
 import struct
@@ -15,6 +16,7 @@ import tempfile
 import types
 import unittest
 import zipfile
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -30,6 +32,10 @@ class TempDirTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="migaki-tools-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        old_tok = os.environ.get("MIGAKI_LIVE_EDITOR_TOKEN")
+        os.environ["MIGAKI_LIVE_EDITOR_TOKEN"] = "test-live-token"
+        self.addCleanup(lambda: os.environ.__setitem__("MIGAKI_LIVE_EDITOR_TOKEN", old_tok)
+                        if old_tok is not None else os.environ.pop("MIGAKI_LIVE_EDITOR_TOKEN", None))
         self.state_path = self.tmp / "state" / "tools_state.json"
         self.backup_dir = self.tmp / "backups"
         self.cache_dir = self.tmp / "cache" / "urm"
@@ -101,8 +107,8 @@ class RpgMakerTests(TempDirTestCase):
             self.assertTrue(result["active"])
             self.assertTrue((js / "plugins" / spec.filename).is_file())
             self.assertEqual(
-                (js / "plugins" / spec.filename).read_text(encoding="utf-8"),
-                spec.source,
+                (js / "plugins" / spec.filename).read_bytes(),
+                rpg_tools._expected_plugin_bytes(key, include_user_lang=False),
             )
 
         text = (js / "plugins.js").read_text(encoding="utf-8")
@@ -193,8 +199,8 @@ class RpgMakerTests(TempDirTestCase):
         )
         self.assertEqual(updated, ["live_editor"])
         self.assertEqual(
-            live_path.read_text(encoding="utf-8"),
-            rpg_tools.PLUGINS["live_editor"].source,
+            live_path.read_bytes(),
+            rpg_tools._expected_plugin_bytes("live_editor", include_user_lang=False),
         )
         self.assertEqual(custom_path.read_text(encoding="utf-8"), "// user custom script\n")
 
@@ -969,6 +975,77 @@ class UnRenTests(TempDirTestCase):
         json.dumps(full)
         self.assertTrue(full["ok"])
         self.assertEqual(unren_tools.status(root, state_path=self.state_path)["active_tweak_count"], 4)
+
+
+class UnRenHardeningTests(TempDirTestCase):
+    def test_malicious_rpa_index_pickle_never_executes(self) -> None:
+        root, game = self.make_renpy_game("unren-evil")
+        marker = self.tmp / "pwned-marker"
+
+        class Evil:
+            def __reduce__(self):
+                return (open, (str(marker), "w"))
+
+        raw_pickle = zlib.compress(pickle.dumps(Evil(), protocol=2))
+        header = b"RPA-3.0 %016x\n" % 0
+        offset = len(header)
+        header = b"RPA-3.0 %016x\n" % offset
+        (game / "evil.rpa").write_bytes(header + raw_pickle)
+        res = unren_tools.extract_rpa_archive(game / "evil.rpa", game)
+        self.assertFalse(res["ok"])
+        self.assertFalse(marker.exists())
+        self.assertTrue(res["errors"])
+        res_all = unren_tools.extract_all_rpas(root)
+        self.assertEqual(res_all["failed_archives"], 1)
+        self.assertFalse(marker.exists())
+
+    def test_tweak_backup_and_modified_file_preserved(self) -> None:
+        root, game = self.make_renpy_game("unren-backup")
+        spec = unren_tools.TWEAKS[unren_tools.TWEAK_DEV]
+        target = game / spec.filename
+        self.write(target, "# user edit\n")
+        on = unren_tools.toggle_tweak(
+            root, unren_tools.TWEAK_DEV, True,
+            state_path=self.state_path, backup_dir=self.backup_dir,
+        )
+        self.assertTrue(on["ok"], on)
+        backups = list(self.backup_dir.rglob(spec.filename + ".bak"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "# user edit\n")
+        # A user modification after install must not be deleted blindly.
+        self.write(target, "# changed by user\n")
+        off = unren_tools.toggle_tweak(
+            root, unren_tools.TWEAK_DEV, False,
+            state_path=self.state_path, backup_dir=self.backup_dir,
+        )
+        self.assertFalse(off["ok"])
+        self.assertTrue(target.is_file())
+        self.assertEqual(target.read_text(encoding="utf-8"), "# changed by user\n")
+
+    def test_decompile_timeout_returns_structured_error(self) -> None:
+        import subprocess as _sp
+        from unittest import mock
+        root, game = self.make_renpy_game("unren-timeout")
+        self.write_bytes(game / "story.rpyc", b"not-a-real-rpyc")
+        with mock.patch.object(unren_tools.subprocess, "run",
+                               side_effect=_sp.TimeoutExpired(cmd="unrpyc", timeout=300)):
+            res = unren_tools.decompile_rpyc_files(root, overwrite=True)
+        self.assertFalse(res["ok"])
+        self.assertIn("timed out", res["message"].lower())
+        self.assertTrue(res["logs"])
+        json.dumps(res)
+
+    def test_apply_package_fixes_defaults_to_backup_dir(self) -> None:
+        root, _js = self.make_mv_game("pkg-default-backup")
+        self.write(root / "package.json", json.dumps({"main": "www/index.html"}))
+        broken = root / "package.json"
+        before = broken.read_bytes()
+        with mock.patch.object(rpg_tools.paths, "BACKUPS_DIR", self.backup_dir):
+            res = rpg_tools.apply_package_fixes(root, state_path=self.state_path)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(list(self.backup_dir.rglob("package.json.bak")))
+        self.assertTrue(any(p.read_bytes() == before
+                            for p in self.backup_dir.rglob("package.json.bak")))
 
 
 class RpgMakerDecrypterTests(TempDirTestCase):

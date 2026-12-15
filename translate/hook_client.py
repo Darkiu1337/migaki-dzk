@@ -12,6 +12,8 @@ import time
 
 import websocket
 
+from ws_bridge import authenticated_ws_url
+
 
 def _ts():
     return time.strftime("%H:%M:%S")
@@ -69,7 +71,8 @@ def listen(url, hook_filter="", raw=False, pipe=False, on_message=None,
     selects which thread flows (see thread_match); it may be a string or a
     zero-arg callable re-evaluated per message (the textbox switches the
     followed hook live when the picker saves a new thread)."""
-    ws = websocket.create_connection(url, timeout=None)
+    url = authenticated_ws_url(url)
+    ws = websocket.create_connection(url, timeout=None, suppress_origin=True)
     print(f"hook [{_ts()}] connected to {url}", flush=True)
     last = ("", "")
     while True:

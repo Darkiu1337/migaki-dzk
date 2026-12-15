@@ -110,8 +110,8 @@ fi
 [ "${MIGAKI_DEBUG:-0}" = "1" ] && set -x
 # Relaunch means takeover: clear surviving processes of this same game first.
 # A Ren'Py .sh re-execs the same-stem engine binary, so match the stem too.
-ak_kill_strays "$(basename "$EXE")"
+ak_kill_strays "$EXE"
 case "$EXE" in
-  *.sh) ak_kill_strays "$(basename "${EXE%.sh}")" ;;
+  *.sh) ak_kill_strays "${EXE%.sh}" ;;
 esac
 exec "$EXE" "${ARGS[@]}"

@@ -16,6 +16,12 @@ import json
 import os
 import sys
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from core import paths as _paths  # noqa: E402
+from core import store as _store  # noqa: E402
+
 
 def wine_path(unix, prefix):
     p = os.path.abspath(unix)
@@ -46,7 +52,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
     ap.add_argument("--game", required=True)
-    ap.add_argument("--lib", default=os.path.expanduser("~/.config/migaki/games.json"))
+    ap.add_argument("--lib", default=_paths.GAMES_JSON)
     ap.add_argument("--prefix", default="")
     args = ap.parse_args()
 
@@ -100,34 +106,45 @@ def main():
     sel_code = select.split(":")[-1] if select else ""
     hook_code = next((c for c in ([sel_code] if sel_code else []) + codes if c), "")
 
+    result = {"found": False, "changed": False, "error": ""}
+
+    def _apply(lib):
+        if not isinstance(lib, dict):
+            result["error"] = "top-level JSON value must be an object"
+            return
+        games = lib.get("games")
+        if not isinstance(games, dict):
+            result["error"] = "'games' must be an object"
+            return
+        game = games.get(args.game)
+        if game is None:
+            result["error"] = f"unknown game id '{args.game}' in {args.lib}"
+            return
+        result["found"] = True
+        tr = game.setdefault("translate", {})
+        if hook_code and hook_code != tr.get("hook_code"):
+            tr["hook_code"] = hook_code
+            result["changed"] = True
+            print(f"harvest: hook_code = {hook_code}")
+        if len(codes) > 1 and sorted(codes) != sorted(tr.get("all_hooks", [])):
+            tr["all_hooks"] = codes
+            result["changed"] = True
+            print(f"harvest: all_hooks = {', '.join(codes)}")
+
     try:
-        with open(args.lib) as f:
-            lib = json.load(f)
-    except (OSError, ValueError) as e:
-        print(f"harvest: cannot read {args.lib}: {e}")
+        _store.mutate_json(args.lib, _apply, {"games": {}}, backup=True)
+    except (_store.StoreError, OSError, ValueError) as e:
+        print(f"harvest: cannot update {args.lib}: {e}")
         return 1
-    game = (lib.get("games") or {}).get(args.game)
-    if game is None:
+    if result["error"]:
+        print(f"harvest: {result['error']}")
+        return 1
+    if not result["found"]:
         print(f"harvest: unknown game id '{args.game}' in {args.lib}")
         return 1
-    tr = game.setdefault("translate", {})
-    changed = False
-    if hook_code and hook_code != tr.get("hook_code"):
-        tr["hook_code"] = hook_code
-        changed = True
-        print(f"harvest: hook_code = {hook_code}")
-    if len(codes) > 1 and sorted(codes) != sorted(tr.get("all_hooks", [])):
-        tr["all_hooks"] = codes
-        changed = True
-        print(f"harvest: all_hooks = {', '.join(codes)}")
-    if not changed:
+    if not result["changed"]:
         print("harvest: games.json already up to date")
         return 0
-    tmp = args.lib + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(lib, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, args.lib)
     print(f"harvest: recorded into {args.lib}")
     return 0
 

@@ -12,28 +12,97 @@ SCRIPT_DIR="$(cd "$(dirname "$_SRC")" && pwd)"
 unset _SRC
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/migaki-lib.sh"
-LIB="$HOME/.config/migaki/games.json"
+LIB="${MIGAKI_GAMES_JSON:-$HOME/.config/migaki/games.json}"
 MIGAKI_REPO="$(dirname "$SCRIPT_DIR")"
+JSON_MODE="${MIGAKI_JSON:-0}"
 
 # Write/launch paths run through the shared core (one store, backups,
 # validation) — see core/__main__.py.
 core_cmd() { env PYTHONPATH="$MIGAKI_REPO" python3 -m core "$@"; }
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "error: '$1' not found" >&2; exit 1; }; }
-need gum
-need jq
-need python3
+need_python() { need python3; }
+need_gum() { need_python; need gum; }
+need_jq() { need jq; }
 
-lib_init() {
-  mkdir -p "$(dirname "$LIB")"
-  [ -f "$LIB" ] || echo '{"games":{}}' > "$LIB"
-  jq -e '.games' "$LIB" >/dev/null 2>&1 || echo '{"games":{}}' > "$LIB"
+# Safe, read-only library accessors (never rewrite or reset games.json).
+lib_get() {
+  need_python
+  python3 - "$LIB" "$2" "$1" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    games = data.get("games") if isinstance(data, dict) else {}
+    val = (games.get(sys.argv[2]) or {}).get(sys.argv[3], "")
+    if val is not None:
+        print(val)
+except Exception:
+    pass
+PY
 }
-
-lib_get() { jq -r --arg id "$2" --arg f "$1" '.games[$id][$f] // empty' "$LIB" 2>/dev/null; }
+game_exists() {
+  need_python
+  python3 - "$LIB" "$1" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    games = data.get("games") if isinstance(data, dict) else {}
+    raise SystemExit(0 if sys.argv[2] in games else 1)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(1)
+PY
+}
+lib_count() {
+  need_python
+  python3 - "$LIB" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    games = data.get("games") if isinstance(data, dict) else {}
+    print(len(games))
+except FileNotFoundError:
+    print(0)
+except Exception:
+    print(0)
+PY
+}
 lib_names() {
   # "id — name (runner, variant)" lines for pickers; echoes id after selection
-  jq -r '.games | to_entries[] | "\(.key)\t\(.value.name) (\(.value.runner), \(.value.variant)\(if .value.translate.enabled == "1" then ", +translate" else "" end))"' "$LIB" 2>/dev/null
+  need_python
+  core_cmd list --json | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+games = data.get("games", {})
+for gid, g in games.items():
+    tr = g.get("translate") or {}
+    extra = ", +translate" if tr.get("enabled") == "1" else ""
+    print(f"{gid}\t{g.get("name", gid)} ({g.get("runner", "")}, {g.get("variant", "")}{extra})")
+'
+}
+json_get() {
+  # json_get <jq-path-like-dotted-key> < json
+  need_python
+  python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for key in sys.argv[1].split("."):
+    if not key:
+        continue
+    if isinstance(data, dict):
+        data = data.get(key)
+    else:
+        data = None
+    if data is None:
+        break
+if data is None:
+    print("")
+elif isinstance(data, bool):
+    print("true" if data else "false")
+else:
+    print(data)
+' "$1"
 }
 
 # Real Vulkan device names (plus "auto"), from the shared core. Names may
@@ -41,6 +110,48 @@ lib_names() {
 gpu_list() { core_cmd gpus; }
 
 cmd_add() {
+  local n_name="" n_path="" n_runner="" n_variant="L" n_gpu="auto (discrete GPU preferred)"
+  local n_fps="off" n_hud="0" n_prefix="shared" n_lang="" n_upscale="0" n_shaders="1"
+  local n_tr_enabled="0" n_tr_hook="" noninteractive=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) n_name="$2"; noninteractive=1; shift 2 ;;
+      --path) n_path="$2"; noninteractive=1; shift 2 ;;
+      --runner) n_runner="$2"; noninteractive=1; shift 2 ;;
+      --variant) n_variant="$2"; noninteractive=1; shift 2 ;;
+      --gpu) n_gpu="$2"; noninteractive=1; shift 2 ;;
+      --fps) n_fps="$2"; noninteractive=1; shift 2 ;;
+      --hud) n_hud="$2"; noninteractive=1; shift 2 ;;
+      --prefix-mode) n_prefix="$2"; noninteractive=1; shift 2 ;;
+      --lang) n_lang="$2"; noninteractive=1; shift 2 ;;
+      --upscale) n_upscale="$2"; noninteractive=1; shift 2 ;;
+      --shaders) n_shaders="$2"; noninteractive=1; shift 2 ;;
+      --tr-enabled) n_tr_enabled="$2"; noninteractive=1; shift 2 ;;
+      --tr-hook) n_tr_hook="$2"; noninteractive=1; shift 2 ;;
+      *) echo "error: unknown add option '$1'" >&2; exit 1 ;;
+    esac
+  done
+  if [ "$noninteractive" = "1" ]; then
+    need_python
+    [ -n "$n_path" ] || { echo "error: --path is required" >&2; exit 1; }
+    [ -n "$n_name" ] || n_name="$(basename "$n_path")"
+    if [ -z "$n_runner" ]; then
+      _det="$(ak_detect_engine "$n_path")"; _r="${_det#*|}"; n_runner="${_r%%|*}"
+      [ "$n_runner" = "ask" ] && n_runner="proton"
+    fi
+    local new_id
+    new_id="$(core_cmd add --name "$n_name" --runner "$n_runner" --path "$n_path" \
+      --variant "$n_variant" --gpu "$n_gpu" --fps "$n_fps" --hud "$n_hud" \
+      --prefix-mode "$n_prefix" --lang "$n_lang" --upscale "$n_upscale" \
+      --shaders "$n_shaders" --tr-enabled "$n_tr_enabled" --tr-hook "$n_tr_hook")"
+    if [ "$JSON_MODE" = "1" ]; then
+      python3 -c 'import json,sys; print(json.dumps({"ok": True, "id": sys.argv[1]}))' "$new_id"
+    else
+      echo "added '$n_name' as id '$new_id'."
+    fi
+    return 0
+  fi
+  need_gum
   local runner name path variant gpu fps hud
   runner="$(gum choose --header "Runner (limits shown)" \
     "proton — Windows games: D3D9-12/Vulkan get filtered, OpenGL titles run unfiltered" \
@@ -164,13 +275,19 @@ cmd_add() {
 }
 
 cmd_list() {
+  need_python
+  if [ "$JSON_MODE" = "1" ]; then
+    core_cmd list --json
+    return 0
+  fi
   local n
-  n="$(jq '.games | length' "$LIB")"
+  n="$(lib_count)"
   [ "$n" -gt 0 ] || { echo "library is empty — run: migaki add"; exit 0; }
   lib_names
 }
 
 pick_game() {
+  need_gum
   local sel
   sel="$(lib_names | gum filter --header "Pick a game" --placeholder "type to filter...")"
   [ -n "$sel" ] || exit 0
@@ -178,27 +295,51 @@ pick_game() {
 }
 
 cmd_launch() {
+  need_python
   local id="${1:-}"
   [ -n "$id" ] || id="$(pick_game)"
-  jq -e ".games[\"$id\"]" "$LIB" >/dev/null || { echo "error: unknown game id '$id'" >&2; exit 1; }
+  game_exists "$id" || { echo "error: unknown game id '$id'" >&2; exit 1; }
   exec env PYTHONPATH="$MIGAKI_REPO" python3 -m core launch "$id"
 }
 
 cmd_remove() {
+  need_python
   local id="${1:-}"
   [ -n "$id" ] || id="$(pick_game)"
-  jq -e ".games[\"$id\"]" "$LIB" >/dev/null || { echo "error: unknown game id '$id'" >&2; exit 1; }
-  gum confirm "Remove '$(lib_get name "$id")' from the library?" || exit 0
+  game_exists "$id" || { echo "error: unknown game id '$id'" >&2; exit 1; }
+  if [ "$JSON_MODE" != "1" ]; then
+    need_gum
+    gum confirm "Remove '$(lib_get name "$id")' from the library?" || exit 0
+  fi
   core_cmd remove "$id"
-  echo "removed '$id'."
+  if [ "$JSON_MODE" = "1" ]; then
+    echo '{"ok": true}'
+  else
+    echo "removed '$id'."
+  fi
 }
 
 cmd_edit() {
+  need_python
   local id="${1:-}"
   [ -n "$id" ] || id="$(pick_game)"
-  jq -e ".games[\"$id\"]" "$LIB" >/dev/null || { echo "error: unknown game id '$id'" >&2; exit 1; }
+  game_exists "$id" || { echo "error: unknown game id '$id'" >&2; exit 1; }
+  if [ $# -ge 3 ]; then
+    local nf="$2" nv="$3"
+    case "$nf" in
+      translate.*) core_cmd tset "$id" "${nf#translate.}" "$nv" ;;
+      *) core_cmd set "$id" "$nf" "$nv" ;;
+    esac
+    if [ "$JSON_MODE" = "1" ]; then
+      python3 -c 'import json,sys; print(json.dumps({"ok": True}))'
+    else
+      echo "updated '$id': $nf = $nv"
+    fi
+    return 0
+  fi
+  need_gum
   local field new
-  local fields="variant gpu fps hud"
+  local fields="variant gpu fps hud upscale shaders wayland wow64 renpy_renderer gl_mode prefix_mode lang gamescope_args"
   local _erunner
   _erunner="$(lib_get runner "$id")"
   [ "$_erunner" = "proton" ] && fields="$fields prefix_mode"
@@ -230,13 +371,29 @@ cmd_edit() {
       return 0
       ;;
     translate_hook)
-      new="$(gum input --header "Hook code (empty = auto-detect at setup)" --value "$(jq -r --arg id "$id" '.games[$id].translate.hook_code // empty' "$LIB")")"
+      new="$(gum input --header "Hook code (empty = auto-detect at setup)" --value "$(python3 - "$LIB" "$id" hook_code <<'PY'
+import json, sys
+try:
+    g = (json.load(open(sys.argv[1])).get("games") or {}).get(sys.argv[2]) or {}
+    print((g.get("translate") or {}).get(sys.argv[3], ""))
+except Exception:
+    pass
+PY
+)")"
       core_cmd tset "$id" hook_code "$new"
       echo "updated '$id': translate.hook_code = ${new:-<auto-detect>}"
       return 0
       ;;
     translate_thread)
-      cur="$(jq -r --arg id "$id" '.games[$id].translate.thread // "*"' "$LIB")"
+      cur="$(python3 - "$LIB" "$id" thread <<'PY'
+import json, sys
+try:
+    g = (json.load(open(sys.argv[1])).get("games") or {}).get(sys.argv[2]) or {}
+    print((g.get("translate") or {}).get(sys.argv[3], "*"))
+except Exception:
+    print("*")
+PY
+)"
       new="$(gum input --header "Thread name/number for the textbox (empty or * = follow Textractor's selection)" --value "$cur")"
       new="${new:-*}"
       core_cmd tset "$id" thread "$new"
@@ -275,22 +432,23 @@ cmd_menu() {
 }
 
 cmd_upscale() {
+  need_python
   local id="${1:-}"
   [ -n "$id" ] || id="$(pick_game)"
-  jq -e ".games[\"$id\"]" "$LIB" >/dev/null || { echo "error: unknown game id '$id'" >&2; exit 1; }
+  game_exists "$id" || { echo "error: unknown game id '$id'" >&2; exit 1; }
   local js state
   js="$(core_cmd upscale-show --gid "$id")" \
     || { echo "error: could not read the upscale profile for '$id'" >&2; exit 1; }
   state="$(lib_get upscale "$id")"
   [ "$state" = "1" ] || state="0"
   local render output obs_in obs_cnn verdict note engine
-  render="$(jq -r '.render // ""' <<<"$js")"
-  output="$(jq -r '.output // ""' <<<"$js")"
-  obs_in="$(jq -r '.observed_input // ""' <<<"$js")"
-  obs_cnn="$(jq -r '.observed_cnn // ""' <<<"$js")"
-  verdict="$(jq -r '.recommend.verdict // ""' <<<"$js")"
-  note="$(jq -r '.recommend.note // ""' <<<"$js")"
-  engine="$(jq -r '.engine // ""' <<<"$js")"
+  render="$(json_get render <<<"$js")"
+  output="$(json_get output <<<"$js")"
+  obs_in="$(json_get observed_input <<<"$js")"
+  obs_cnn="$(json_get observed_cnn <<<"$js")"
+  verdict="$(json_get recommend.verdict <<<"$js")"
+  note="$(json_get recommend.note <<<"$js")"
+  engine="$(json_get engine <<<"$js")"
   echo "upscale for '$id': $([ "$state" = "1" ] && echo on || echo off)"
   if [ -n "$engine" ]; then echo "  engine    $engine"; fi
   echo "  render    $render   (virtual mode: the game's ceiling)"
@@ -329,7 +487,13 @@ cmd_upscale() {
 }
 
 cmd_detect() {
-  [ -n "${1:-}" ] || { echo "usage: migaki detect <path>" >&2; exit 1; }
+  [ -n "${1:-}" ] || { echo "usage: migaki detect <path> [--json]" >&2; exit 1; }
+  if [ "${2:-}" = "--json" ] || [ "$JSON_MODE" = "1" ]; then
+    need_python
+    core_cmd detect --json "$1"
+    return 0
+  fi
+  need_python
   local out eng runner conf root detail
   out="$(ak_detect_engine "$1")"
   eng="${out%%|*}"; out="${out#*|}"
@@ -345,22 +509,39 @@ cmd_detect() {
 }
 
 usage() {
-  echo "Migaki — game launcher with Anime4K Restore filters"
-  echo "Usage: migaki [launch <id> | add | detect <path> | doctor | list | remove [id] | edit [id] | upscale [id] | help]"
-  echo "  No arguments opens the interactive menu."
+  cat <<'EOF'
+Migaki — game launcher with Anime4K Restore filters
+
+Usage: migaki [--json] <command> [options]
+  (no arguments)                 open the interactive menu (needs gum)
+  launch [id]                    launch a game (or pick interactively)
+  add [options]                  add interactively or non-interactively:
+      --name NAME --path PATH [--runner proton|rpgmaker|native]
+      [--variant V] [--gpu GPU] [--fps off|vsync|N] [--hud 0|1]
+      [--prefix-mode shared|game] [--lang LOCALE] [--upscale 0|1]
+      [--shaders 0|1] [--tr-enabled 0|1] [--tr-hook CODE]
+  detect <path> [--json]         detect engine/runner/root/launch target
+  list [--json]                  list library entries (JSON with --json)
+  edit [id] <field> <value>      edit non-interactively; translate.<key> for
+                                 translate fields (interactive without args)
+  remove [id]                    remove a game from the library
+  upscale [id]                   inspect/change the per-game upscaler
+  doctor [--live|--no-live|--from-gui|--json]
+  help, --help, -h              show this help
+EOF
 }
 
-lib_init
+if [ "${1:-}" = "--json" ]; then JSON_MODE=1; shift; fi
 case "${1:-menu}" in
   launch) shift; cmd_launch "${1:-}" ;;
-  add) cmd_add ;;
-  detect) shift; cmd_detect "${1:-}" ;;
+  add) shift; cmd_add "$@" ;;
+  detect) shift; cmd_detect "$@" ;;
   doctor) shift; exec "$SCRIPT_DIR/migaki-doctor.sh" "$@" ;;
-  list) cmd_list ;;
-  remove) shift; cmd_remove "${1:-}" ;;
-  edit) shift; cmd_edit "${1:-}" ;;
-  upscale) shift; cmd_upscale "${1:-}" ;;
+  list) [ "${2:-}" = "--json" ] && JSON_MODE=1; cmd_list ;;
+  remove) shift; cmd_remove "$@" ;;
+  edit) shift; cmd_edit "$@" ;;
+  upscale) shift; cmd_upscale "$@" ;;
   help|--help|-h) usage ;;
-  menu) cmd_menu ;;
+  menu) need_gum; cmd_menu ;;
   *) echo "error: unknown command '$1' (see: migaki help)" >&2; exit 1 ;;
 esac

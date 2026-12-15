@@ -144,14 +144,39 @@ rpg_install_gs_fullscreen() {
 JS
 }
 rpg_stop_bridge() {
-  pkill -f "[r]pgmaker_bridge.py" 2>/dev/null || true
+  # Without a game id we cannot safely identify which relay belongs to this
+  # session; leave other sessions' bridges alone.
+  [ -n "$GAMEID" ] || return 0
+  local pat
+  pat="$(python3 - "$GAMEID" <<'PY'
+import re, sys
+gid = re.escape(sys.argv[1] or "game")
+print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid)
+PY
+)"
+  pkill -f "$pat" 2>/dev/null || true
 }
 rpg_translate_start() {
   RPG_AUTOLOAD="$(rpg_autoload_dir)" || return 1
   RPG_HOOK_DST="$RPG_AUTOLOAD/migaki_hook.js"
   [ -f "$RPG_HOOK_SRC" ] || ak_die "translation hook missing: $RPG_HOOK_SRC"
   mkdir -p "$RPG_AUTOLOAD"
-  cp -f "$RPG_HOOK_SRC" "$RPG_HOOK_DST"
+  local _tok
+  _tok="$(env PYTHONPATH="$(dirname "$TRANSLATE_DIR")" python3 - "$TRANSLATE_DIR" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from ws_bridge import ensure_bridge_token
+print(ensure_bridge_token())
+PY
+)"
+  python3 - "$RPG_HOOK_SRC" "$RPG_HOOK_DST" "$_tok" <<'PY'
+import sys
+src, dst, tok = sys.argv[1], sys.argv[2], sys.argv[3]
+t = open(src, encoding="utf-8").read()
+t = t.replace("__MIGAKI_BRIDGE_TOKEN__", tok)
+open(dst, "w", encoding="utf-8").write(t)
+PY
+  unset _tok
   rpg_stop_bridge   # never two relays on :6677
   mkdir -p "$HOME/.cache/migaki"
   nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 --gameid "$GAMEID" \
@@ -166,7 +191,7 @@ rpg_translate_cleanup() {
 }
 
 if [ "$CMD_MODE" = "stop" ]; then
-  ak_kill_strays "nw --ozone-platform"
+  ak_kill_strays "$GAMEPATH"
   rpg_stop_bridge
   rpg_remove_hook
   ak_log "stop: rpgmaker session ended"
@@ -288,7 +313,7 @@ fi
 cd "$GAMEPATH"
 # No exec (EXIT trap restores the template); clear stale NW.js runtimes first
 # or a single-instance stale process would hijack this launch.
-ak_kill_strays "nw --ozone-platform"
+ak_kill_strays "$GAMEPATH"
 "${CMD[@]}"
 status=$?
 cleanup

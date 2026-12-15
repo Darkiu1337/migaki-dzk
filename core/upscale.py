@@ -79,7 +79,11 @@ def filter_for(gid):
 
 def load():
     """The stored profiles, keyed by game id."""
-    return store.load_json(paths.UPSCALE_JSON, {"games": {}}).get("games", {})
+    doc = store.load_json(paths.UPSCALE_JSON, {"games": {}}, strict=True)
+    if not isinstance(doc, dict):
+        raise store.StoreError(f"{paths.UPSCALE_JSON}: top-level JSON value must be an object")
+    games = doc.get("games", {})
+    return games if isinstance(games, dict) else {}
 
 
 def save(games):
@@ -493,46 +497,62 @@ def note(gid, input=None, cnn=None, out=None, render=None, output=None):
     rec = recommend(dict(prof, **entry))
     entry["verdict"] = rec["verdict"]
     entry["scale"] = rec["scale"]
-    games = load()
-    games[gid] = entry
-    save(games)
+    def _apply(doc):
+        if not isinstance(doc, dict):
+            raise store.StoreError(f"{paths.UPSCALE_JSON}: top-level JSON value must be an object")
+        games = doc.get("games")
+        if not isinstance(games, dict):
+            games = doc["games"] = {}
+        games[gid] = entry
+
+    store.mutate_json(paths.UPSCALE_JSON, _apply, {"games": {}})
     return rec
 
 
 def set_filter(gid, value):
     """Persist the upscaler for a game."""
     name = normalize_filter(value)
-    games = load()
-    entry = dict(games.get(gid) or {})
-    if name == DEFAULT_FILTER:
-        entry.pop("filter", None)
-    else:
-        entry["filter"] = name
-    if entry:
-        games[gid] = entry
-    else:
-        games.pop(gid, None)
-    save(games)
-    return entry
+    holder = {}
+
+    def _apply(doc):
+        games = doc.setdefault("games", {})
+        entry = dict(games.get(gid) or {})
+        if name == DEFAULT_FILTER:
+            entry.pop("filter", None)
+        else:
+            entry["filter"] = name
+        if entry:
+            games[gid] = entry
+        else:
+            games.pop(gid, None)
+        holder["entry"] = entry
+
+    store.mutate_json(paths.UPSCALE_JSON, _apply, {"games": {}})
+    return holder["entry"]
 
 
 def set_render(gid, value):
     """Persist ('WxH') or clear ('') the explicit render override."""
-    games = load()
-    entry = dict(games.get(gid) or {})
-    if value:
-        entry["render"] = value
-        entry["render_set"] = True
-        entry["updated"] = _now()
-    else:
-        entry.pop("render", None)
-        entry.pop("render_set", None)
-    if entry:
-        games[gid] = entry
-    else:
-        games.pop(gid, None)
-    save(games)
-    return entry
+    holder = {}
+
+    def _apply(doc):
+        games = doc.setdefault("games", {})
+        entry = dict(games.get(gid) or {})
+        if value:
+            entry["render"] = value
+            entry["render_set"] = True
+            entry["updated"] = _now()
+        else:
+            entry.pop("render", None)
+            entry.pop("render_set", None)
+        if entry:
+            games[gid] = entry
+        else:
+            games.pop(gid, None)
+        holder["entry"] = entry
+
+    store.mutate_json(paths.UPSCALE_JSON, _apply, {"games": {}})
+    return holder["entry"]
 
 
 def _now():

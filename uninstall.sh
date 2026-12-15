@@ -1,10 +1,46 @@
 #!/bin/bash
 # uninstall.sh — remove what install.sh deployed. Never touches your game
 # library (~/.config/migaki/games.json) or config.json.
-# Usage: ./uninstall.sh
+# Usage: ./uninstall.sh [--dry-run] [--remove-runtime]
+#   --dry-run        list what would be removed/kept without changing anything
+#   --remove-runtime also remove runtime/{gamescope,proton,rpgmaker-linux,textractor}
+#                    (never prefixes/ or backups/), default is to remove them
 set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --remove-runtime) shift ;; # kept as compatibility alias; runtime components are removed below
+    --help|-h) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "error: unknown option $1 (see --help)" >&2; exit 1 ;;
+  esac
+done
 SHADER_DST="$HOME/.local/share/gamescope/reshade/Shaders"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "dry-run: no files will be removed."
+  for f in "$HOME/.local/bin/migaki" "$HOME/.local/bin/migaki-gui" \
+           "$HOME/.local/bin/anime4k" "$HOME/.local/bin/anime4k-gui" \
+           "$HOME/.local/bin/vn-launch" "$HOME/.local/bin/vn-textbox" \
+           "$HOME/.local/bin/vn-translate" "$HOME/.local/bin/vn-textbox-qml" \
+           "$HOME/.local/bin/rpgmaker-linux"; do
+    [ -e "$f" ] || [ -L "$f" ] && echo "would remove: $f"
+  done
+  for c in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" "$ROOT/runtime/rpgmaker-linux" \
+           "$ROOT/runtime/textractor" "$HOME/.local/lib/migaki/gamescope"; do
+    [ -e "$c" ] && echo "would remove runtime component: $c"
+  done
+  for cache in "$HOME/.cache/migaki" "$HOME/.cache/anime4k" "$HOME/.cache/vn-translate"; do
+    [ -d "$cache" ] && echo "would remove cache: $cache"
+  done
+  for keep in "$HOME/.config/migaki/games.json" "$HOME/.config/migaki/config.json" \
+              "$HOME/.config/migaki/upscale.json" "$HOME/.config/migaki/glossary" \
+              "$ROOT/runtime/backups" "$ROOT/runtime/prefixes"; do
+    [ -e "$keep" ] && echo "would keep (user data): $keep"
+  done
+  echo "dry-run complete."
+  exit 0
+fi
 removed=0
 kept=0
 for v in S M L Soft_S Soft_M Soft_L VL UL Soft_VL Soft_UL; do
@@ -38,7 +74,8 @@ done
 for link in "$HOME/.local/bin/migaki" "$HOME/.local/bin/migaki-gui" \
             "$HOME/.local/bin/anime4k" "$HOME/.local/bin/anime4k-gui" \
             "$HOME/.local/bin/vn-launch" "$HOME/.local/bin/vn-textbox" \
-            "$HOME/.local/bin/vn-translate" "$HOME/.local/bin/vn-textbox-qml"; do
+            "$HOME/.local/bin/vn-translate" "$HOME/.local/bin/vn-textbox-qml" \
+            "$HOME/.local/bin/rpgmaker-linux"; do
   if [ -L "$link" ]; then
     rm -f "$link"
     echo "removed symlink $link"
@@ -104,8 +141,17 @@ if [ -f "$HOME/.local/share/vkBasalt/.migaki-installed" ] \
   rmdir "$HOME/.local/share/vkBasalt" 2>/dev/null || true
   echo "removed source-built vkBasalt (system packages it pulled in are left alone)."
 fi
-# The gamescope fork built by install.sh (upscale filter). ~/.config/migaki/
-# upscale.json is your data and stays; the cache loop below drops its logs.
+# Runtime components installed by install.sh live under <repo>/runtime/. Remove
+# the binaries/runtimes but always preserve prefixes/ and backups/ (user data).
+for _comp in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" \
+             "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor"; do
+  if [ -e "$_comp" ]; then
+    rm -rf "$_comp"
+    echo "removed runtime component $_comp"
+  fi
+done
+unset _comp
+# The legacy gamescope fork path (pre-runtime layout).
 if [ -d "$HOME/.local/lib/migaki/gamescope" ]; then
   rm -rf "$HOME/.local/lib/migaki/gamescope"
   echo "removed gamescope (cunny upscaler) build"
@@ -118,5 +164,5 @@ for cache in "$HOME/.cache/migaki" "$HOME/.cache/anime4k" "$HOME/.cache/vn-trans
     echo "removed cache $cache"
   fi
 done
-echo "done. Kept (your data): ~/.config/migaki/games.json and config.json."
+echo "done. Kept (your data): ~/.config/migaki/{games,config,upscale}.json, glossary, runtime/prefixes and runtime/backups."
 echo "System packages are never removed. Delete the repo directory itself to finish: $ROOT"

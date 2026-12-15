@@ -201,7 +201,14 @@ gs_cmd+=(-w "$RW" -h "$RH" -W "$OW" -H "$OH" -F "$FILTER" "${extra[@]}" -- "$inn
 
 # A run with a game id keeps a log to read the filter's observation from.
 if [ -z "$LOGFILE" ] && [ -n "$GAMEID" ]; then
-  LOGFILE="${UPSCALE_LOG_DIR:-$HOME/.cache/migaki/upscale}/$GAMEID.log"
+  _SAFE_GID="$(env PYTHONPATH="$REPO" python3 - "$GAMEID" <<'PY'
+import sys
+from core.library import sanitize_id
+print(sanitize_id(sys.argv[1], "game"))
+PY
+)"
+  LOGFILE="${UPSCALE_LOG_DIR:-$HOME/.cache/migaki/upscale}/$_SAFE_GID.log"
+  unset _SAFE_GID
 fi
 if [ -n "$LOGFILE" ]; then
   mkdir -p "$(dirname "$LOGFILE")"

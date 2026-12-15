@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, store as _store
 from .library import slugify
 
 # ---------------------------------------------------------------------------
@@ -215,11 +215,7 @@ def _load_state(state_path: str | Path | None) -> dict:
 
 def _save_state(state_path: str | Path | None, data: dict) -> None:
     path = _state_path(state_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _store.save_json(str(path), data, backup=True)
 
 
 def _state_game(state: dict, slug: str) -> dict:

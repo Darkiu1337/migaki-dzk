@@ -8,11 +8,80 @@ extra Python dependency (websocket-client is client-only).
 """
 import base64
 import hashlib
+import hmac
+import os
+import secrets
 import socket
 import struct
 import threading
+import urllib.parse
 
 _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_FRAME_BYTES = 1024 * 1024
+MAX_CLIENTS = 32
+HANDSHAKE_TIMEOUT = 5.0
+SEND_TIMEOUT = 5.0
+
+
+def bridge_token_path() -> str:
+    return os.environ.get(
+        "MIGAKI_BRIDGE_TOKEN_FILE",
+        os.path.expanduser("~/.cache/migaki/bridge.token"),
+    )
+
+
+def get_bridge_token(create: bool = False) -> str:
+    env = os.environ.get("MIGAKI_BRIDGE_TOKEN", "")
+    if env:
+        return env
+    path = bridge_token_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    if not create:
+        return ""
+    tok = secrets.token_hex(24)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tok)
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return tok
+
+
+def ensure_bridge_token() -> str:
+    return get_bridge_token(create=True)
+
+
+def authenticated_ws_url(url: str, token: str | None = None) -> str:
+    """Add the local bridge token as a query parameter for loopback URLs."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return url
+        if "token=" in parsed.query:
+            return url
+        tok = token if token is not None else get_bridge_token(create=False)
+        if not tok:
+            return url
+        q = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        q.append(("token", tok))
+        return urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(q)))
+    except Exception:
+        return url
 
 
 def _accept_key(key):
@@ -40,6 +109,7 @@ class _Client:
         frame = bytes([0x81]) + _len_bytes(len(data)) + data
         with self.lock:
             try:
+                self.conn.settimeout(SEND_TIMEOUT)
                 self.conn.sendall(frame)
             except OSError:
                 self.alive = False
@@ -67,6 +137,8 @@ class _Client:
                     ln = struct.unpack(">H", self._recv_exact(2))[0]
                 elif ln == 127:
                     ln = struct.unpack(">Q", self._recv_exact(8))[0]
+                if ln > MAX_FRAME_BYTES:
+                    raise ValueError("frame exceeds size limit")
                 mask = self._recv_exact(4) if masked else b""
                 payload = self._recv_exact(ln) if ln else b""
                 if masked and payload:
@@ -82,7 +154,7 @@ class _Client:
                         self.server._on_client_text(self, payload.decode("utf-8", "replace"))
                     except Exception:
                         pass
-        except (OSError, ValueError):
+        except (OSError, ValueError, TimeoutError):
             pass
         self.alive = False
         try:
@@ -96,10 +168,14 @@ class WSBridgeServer:
     received from a client are relayed to the other clients when relay=True
     (the injected RPGMaker hook sends its tagged lines this way)."""
 
-    def __init__(self, host="127.0.0.1", port=6677, relay=True, on_text=None):
+    def __init__(self, host="127.0.0.1", port=6677, relay=True, on_text=None,
+                 token=None, allow_unauthenticated=False):
         self.host, self.port = host, port
         self.relay = relay
         self.on_text = on_text
+        self._explicit_token = token is not None
+        self.token = token if token is not None else ("" if allow_unauthenticated else ensure_bridge_token())
+        self.allow_unauthenticated = bool(allow_unauthenticated)
         self.clients = set()
         self.lock = threading.Lock()
         self._sock = None
@@ -108,6 +184,7 @@ class WSBridgeServer:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((self.host, self.port))
+        self.port = s.getsockname()[1]
         s.listen(16)
         self._sock = s
         threading.Thread(target=self._accept_loop, daemon=True).start()
@@ -122,9 +199,21 @@ class WSBridgeServer:
             threading.Thread(target=self._handshake, args=(conn,),
                              daemon=True).start()
 
+    def _origin_allowed(self, origin: str) -> bool:
+        if not origin:
+            return True  # non-browser local clients (Python/Textractor)
+        o = origin.strip().lower()
+        if o in ("file://", "file:///", "null", "app://", "file://."):
+            return True
+        for prefix in ("http://127.0.0.1", "http://localhost", "https://127.0.0.1",
+                       "https://localhost", "file://", "app://"):
+            if o.startswith(prefix):
+                return True
+        return False
+
     def _handshake(self, conn):
         try:
-            conn.settimeout(5)
+            conn.settimeout(HANDSHAKE_TIMEOUT)
             req = b""
             while b"\r\n\r\n" not in req and len(req) < 65536:
                 chunk = conn.recv(4096)
@@ -132,13 +221,45 @@ class WSBridgeServer:
                     conn.close()
                     return
                 req += chunk
+            if b"\r\n\r\n" not in req:
+                conn.close()
+                return
+            lines = req.decode("latin-1").split("\r\n")
+            request_line = lines[0] if lines else ""
+            try:
+                _method, target, _ver = request_line.split(" ", 2)
+            except ValueError:
+                conn.close()
+                return
+            parsed = urllib.parse.urlsplit(target)
             headers = {}
-            for line in req.decode("latin-1").split("\r\n")[1:]:
+            for line in lines[1:]:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
             key = headers.get("sec-websocket-key")
             if not key:
+                conn.close()
+                return
+            if not self._origin_allowed(headers.get("origin", "")):
+                conn.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                conn.close()
+                return
+            supplied = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
+            header_tok = headers.get("x-migaki-token", "")
+            supplied = supplied or header_tok
+            if not self.allow_unauthenticated:
+                if not self.token or not hmac.compare_digest(supplied, self.token):
+                    conn.sendall(b"HTTP/1.1 401 Unauthorized\r\n\r\n")
+                    conn.close()
+                    return
+            with self.lock:
+                if len(self.clients) >= MAX_CLIENTS:
+                    full = True
+                else:
+                    full = False
+            if full:
+                conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
                 conn.close()
                 return
             resp = ("HTTP/1.1 101 Switching Protocols\r\n"
@@ -147,7 +268,7 @@ class WSBridgeServer:
                     "Sec-WebSocket-Accept: " + _accept_key(key) + "\r\n\r\n")
             conn.sendall(resp.encode())
             conn.settimeout(None)
-        except OSError:
+        except (OSError, TimeoutError):
             try:
                 conn.close()
             except OSError:
@@ -155,6 +276,12 @@ class WSBridgeServer:
             return
         c = _Client(conn, self)
         with self.lock:
+            if len(self.clients) >= MAX_CLIENTS:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                return
             self.clients.add(c)
         c.reader()
         with self.lock:

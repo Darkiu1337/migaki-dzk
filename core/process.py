@@ -3,31 +3,60 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 
 from . import paths, store, system
 
 
 def stray_token(game):
-    """pgrep token identifying this game's processes (bracketed by caller)."""
-    if game.get("runner") == "rpgmaker":
-        return "nw --ozone-platform"
-    return os.path.basename(game.get("path", ""))
+    """Token identifying this game's processes: the full path when available
+    (distinguishes same-basename games); callers may also pass a basename."""
+    path = str(game.get("path", "") or "").strip()
+    if path:
+        return path
+    return ""
+
+
+def stray_pattern(token):
+    """Regex matching *token* in argv, escaping regex metas and matching both
+    Unix and Wine path separators."""
+    if not token:
+        return ""
+    if "/" in token or "\\" in token:
+        parts = [p for p in re.split(r"[\\/]+", token) if p]
+        pat = r"[\\/]".join(re.escape(p) for p in parts)
+    elif re.search(r"\s", token):
+        pat = re.escape(token)
+    else:
+        pat = r"[\\/]" + re.escape(token) + r"(?:$|[\s'\"])"
+    if pat and pat[0].isalnum():
+        pat = "[" + pat[0] + "]" + pat[1:]
+    return pat
+
+
+def _ancestor_pids():
+    spared = {os.getpid()}
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                data = f.read()
+            ppid = int(data.rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        if ppid <= 1 or ppid in spared:
+            break
+        spared.add(ppid)
+        pid = ppid
+    return spared
 
 
 def find_strays(token):
     """PIDs matching token, self-excluding via bracket pattern. Never raises."""
-    if not token:
+    pat = stray_pattern(token)
+    if not pat:
         return []
-    if re.search(r"\s", token):
-        # Multi-word token (the rpgmaker NW.js argv): plain substring match,
-        # self-excluded by bracket-wrapping the first char.
-        pat = f"[{token[0]}]{token[1:]}"
-    else:
-        # Plain game basename: require a path separator before it. Without the
-        # anchor, Textractor's own argv ("Textractor.exe /p<game>.exe") matches
-        # and the GUI mistakes the lingering hooker for a running game.
-        pat = r"[\\/]" + re.escape(token)
     try:
         out = subprocess.run(["pgrep", "-f", pat], capture_output=True,
                              text=True, timeout=10).stdout
@@ -38,8 +67,10 @@ def find_strays(token):
 
 
 def kill_strays(token):
-    """TERM, grace wait, then KILL leftovers. Returns True if anything was found."""
-    pids = find_strays(token)
+    """TERM, grace wait, then KILL leftovers. Never kills ancestors. Returns
+    True if anything was found."""
+    spared = _ancestor_pids()
+    pids = [p for p in find_strays(token) if p not in spared]
     if not pids:
         return False
     for pid in pids:
@@ -60,13 +91,24 @@ def kill_strays(token):
     return True
 
 
-def translate_bridge_ok():
-    """True when something answers :6677 with a real ws handshake.
+def bridge_ws_url(url="ws://127.0.0.1:6677"):
+    """Local bridge URL with the shared token query when available."""
+    try:
+        if paths.TRANSLATE_DIR not in sys.path:
+            sys.path.insert(0, paths.TRANSLATE_DIR)
+        from ws_bridge import authenticated_ws_url
+        return authenticated_ws_url(url)
+    except Exception:
+        return url
+
+
+def translate_bridge_ok(url="ws://127.0.0.1:6677"):
+    """True when something answers :6677 with an authenticated ws handshake.
     Never probe with bare TCP: the stock bridge panics on non-handshakes
     (see docs/translate.md)."""
     try:
         import websocket
-        ws = websocket.create_connection("ws://127.0.0.1:6677", timeout=3)
+        ws = websocket.create_connection(bridge_ws_url(url), timeout=3, suppress_origin=True)
         ws.close()
         return True
     except Exception:
@@ -282,15 +324,18 @@ def translate_wedge_pids(game_base=""):
     return []
 
 
-def stop_session(game_path, timeout=90, runner="proton"):
+def stop_session(game_path, timeout=90, runner="proton", gid=""):
     """End a translation session: game hooks, textbox backend and its browser
     (a backend left running keeps translating and re-shows). The rpgmaker
     runner also drops the injected page hook and the :6677 relay."""
     try:
         if runner == "rpgmaker":
             gamedir = game_path if os.path.isdir(game_path) else os.path.dirname(game_path)
-            subprocess.run([os.path.join(paths.SCRIPTS_DIR, "rpgmaker-migaki.sh"),
-                            "--stop", "--gamepath", gamedir], timeout=timeout,
+            cmd = [os.path.join(paths.SCRIPTS_DIR, "rpgmaker-migaki.sh"),
+                   "--stop", "--gamepath", gamedir]
+            if gid:
+                cmd += ["--gameid", gid]
+            subprocess.run(cmd, timeout=timeout,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             subprocess.run([os.path.join(paths.TRANSLATE_DIR, "vn-launch.sh"),
