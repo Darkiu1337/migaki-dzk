@@ -124,8 +124,14 @@ def main():
         if game is None:
             result["error"] = f"unknown game id '{args.game}' in {args.lib}"
             return
-        result["found"] = True
+        if not isinstance(game, dict):
+            result["error"] = f"game '{args.game}' must be an object"
+            return
         tr = game.setdefault("translate", {})
+        if not isinstance(tr, dict):
+            result["error"] = f"game '{args.game}' translate field must be an object"
+            return
+        result["found"] = True
         if hook_code and hook_code != tr.get("hook_code"):
             tr["hook_code"] = hook_code
             result["changed"] = True

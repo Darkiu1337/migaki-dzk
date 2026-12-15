@@ -13,7 +13,9 @@ import os
 import secrets
 import select
 import socket
+import stat
 import struct
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -32,32 +34,70 @@ def bridge_token_path() -> str:
     )
 
 
+def _read_secure_token(path: str) -> str:
+    """Read a token file only if it is a safe regular file owned by this user;
+    tighten permissive permissions to 0600 (symlinks/other owners rejected)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return ""
+        if st.st_mode & 0o077:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                return ""
+        raw = b""
+        while len(raw) < 4096:
+            chunk = os.read(fd, 512)
+            if not chunk:
+                break
+            raw += chunk
+        return raw.decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def _write_secure_token(path: str, token: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
+                               suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(token)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def get_bridge_token(create: bool = False) -> str:
     env = os.environ.get("MIGAKI_BRIDGE_TOKEN", "")
     if env:
         return env
     path = bridge_token_path()
-    try:
-        with open(path, encoding="utf-8") as f:
-            tok = f.read().strip()
-        if tok:
-            return tok
-    except OSError:
-        pass
+    tok = _read_secure_token(path)
+    if tok:
+        return tok
     if not create:
         return ""
     tok = secrets.token_hex(24)
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(tok)
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        _write_secure_token(path, tok)
     except OSError:
         pass
     return tok
@@ -276,7 +316,12 @@ class WSBridgeServer:
             return False
         if parsed.username or parsed.password or parsed.path not in ("", "/"):
             return False
-        return (parsed.hostname or "") in ("127.0.0.1", "localhost", "::1")
+        try:
+            port = parsed.port
+        except ValueError:
+            return False
+        return ((parsed.hostname or "") in ("127.0.0.1", "localhost", "::1")
+                and port == self.port)
 
     def _handshake(self, conn):
         try:

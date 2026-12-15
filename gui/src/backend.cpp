@@ -20,6 +20,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -735,6 +736,7 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
         return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
                                   .arg(fileName));
     }
+    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
     if (QFileInfo::exists(path)) {
         QJsonObject probe;
         QString probeErr;
@@ -746,6 +748,10 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
             return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
                                       .arg(fileName));
         }
+        // Identical saves must not rewrite the file or rotate backup history.
+        QFile existing(path);
+        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == payload)
+            return true;
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
         return showStoreError(tr("Could not save %1: %2")
@@ -753,7 +759,6 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     }
     if (backup && QFileInfo::exists(path))
         rotateJsonBackup(path);
-    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
     QSaveFile out(path);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly))
@@ -2708,10 +2713,12 @@ void Backend::stopGame() {
             }
         });
     }
-    QProcess *target = m_gameProc;
+    QPointer<QProcess> target(m_gameProc);
     QTimer::singleShot(3000, this, [this, target, gid] {
-        if (m_gameProc == target && target->state() != QProcess::NotRunning) {
-            killProcessGroup(target, SIGKILL);
+        if (!target)
+            return;
+        if (m_gameProc == target.data() && target->state() != QProcess::NotRunning) {
+            killProcessGroup(target.data(), SIGKILL);
             if (!gid.isEmpty())
                 runCoreJson({"kill-strays", gid}, nullptr);
         }

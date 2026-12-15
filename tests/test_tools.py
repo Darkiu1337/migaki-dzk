@@ -978,6 +978,32 @@ class UnRenTests(TempDirTestCase):
 
 
 class UnRenHardeningTests(TempDirTestCase):
+    def test_non_object_tools_state_rejected_before_side_effects(self) -> None:
+        from core import store
+        state = self.tmp / "bad-tools-state.json"
+        state.write_text("[]", encoding="utf-8")
+        # UnRen toggle must not write the tweak when state is a valid non-object.
+        root, game = self.make_renpy_game("bad-state-unren")
+        spec = unren_tools.TWEAKS[unren_tools.TWEAK_DEV]
+        with self.assertRaises(store.StoreError):
+            unren_tools.toggle_tweak(
+                root, unren_tools.TWEAK_DEV, True, state_path=state)
+        self.assertFalse((game / spec.filename).exists())
+        # Ren'Py URM toggle must fail before touching the game tree.
+        with self.assertRaises(store.StoreError):
+            renpy_tools.toggle_urm(root, False, state_path=state)
+        # RPG Maker toggle/package fix must not touch files either.
+        rroot, js = self.make_mv_game("bad-state-rpg")
+        with self.assertRaises(store.StoreError):
+            rpg_tools.toggle_plugin(
+                rroot, "hide_textbox", True, state_path=state,
+                backup_dir=self.backup_dir)
+        self.assertFalse(
+            (js / "plugins" / rpg_tools.PLUGINS["hide_textbox"].filename).exists())
+        with self.assertRaises(store.StoreError):
+            rpg_tools.apply_package_fixes(rroot, state_path=state)
+        self.assertEqual(state.read_text(encoding="utf-8"), "[]")
+
     def test_malicious_rpa_index_pickle_never_executes(self) -> None:
         root, game = self.make_renpy_game("unren-evil")
         marker = self.tmp / "pwned-marker"

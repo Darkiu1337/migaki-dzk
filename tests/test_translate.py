@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -434,6 +435,35 @@ class TranslateHardeningTests(unittest.TestCase):
         self.assertTrue(self._dead(bridge_a, timeout=3.0))
         self.assertIsNone(bridge_b.poll())
 
+    def test_token_files_are_secured_and_symlink_safe(self):
+        import ws_bridge
+        home = self.tmp / "token-home"
+        home.mkdir()
+        token_path = home / "bridge.token"
+        token_path.write_text("existing-token-1234567890\n", encoding="utf-8")
+        token_path.chmod(0o644)
+        with mock.patch.dict(os.environ, {
+            "HOME": str(home),
+            "MIGAKI_BRIDGE_TOKEN_FILE": str(token_path),
+        }):
+            os.environ.pop("MIGAKI_BRIDGE_TOKEN", None)
+            self.assertEqual(ws_bridge.get_bridge_token(), "existing-token-1234567890")
+            self.assertEqual(stat.S_IMODE(token_path.stat().st_mode), 0o600)
+            # A symlink token path is not read; generation replaces it safely.
+            target = home / "target.token"
+            target.write_text("target-token-1234567890\n", encoding="utf-8")
+            link = home / "link.token"
+            link.symlink_to(target)
+            with mock.patch.dict(os.environ, {
+                "MIGAKI_BRIDGE_TOKEN_FILE": str(link)}):
+                os.environ.pop("MIGAKI_BRIDGE_TOKEN", None)
+                tok = ws_bridge.get_bridge_token(create=True)
+                self.assertTrue(tok)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(stat.S_IMODE(link.stat().st_mode), 0o600)
+                self.assertEqual(target.read_text(encoding="utf-8"),
+                                 "target-token-1234567890\n")
+
     def test_ws_bridge_handshake_deadline_stops_slowloris(self):
         import ws_bridge
         with mock.patch.object(ws_bridge, "HANDSHAKE_TIMEOUT", 0.3), \
@@ -532,10 +562,14 @@ class TranslateHardeningTests(unittest.TestCase):
         for bad in ("http://127.0.0.1.evil.example",
                     "http://localhost.evil.example",
                     "http://127.0.0.1@evil.example",
-                    "https://evil.example/127.0.0.1"):
+                    "https://evil.example/127.0.0.1",
+                    f"http://127.0.0.1:{server.port + 1}",
+                    f"http://localhost:{server.port + 1}"):
             self.assertTrue(raw_handshake(bad).startswith(b"HTTP/1.1 403"), bad)
         self.assertIn(b"101 Switching Protocols",
-                      raw_handshake("http://127.0.0.1:6677"))
+                      raw_handshake(f"http://127.0.0.1:{server.port}"))
+        self.assertIn(b"101 Switching Protocols",
+                      raw_handshake(f"http://localhost:{server.port}"))
 
         with mock.patch.object(ws_bridge, "MAX_CLIENTS", 2), \
              mock.patch.object(ws_bridge, "HANDSHAKE_TIMEOUT", 1.0):

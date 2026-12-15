@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import commands, detect, library, upscale
+from core import commands, detect, library, store, upscale
 
 
 def _write_fake_pe(path: Path, machine: int) -> None:
@@ -20,6 +20,19 @@ def _write_fake_pe(path: Path, machine: int) -> None:
     buf[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<H", buf, 0x84, machine)
     path.write_bytes(bytes(buf))
+
+
+class UpscaleStateValidationTests(unittest.TestCase):
+    def test_set_filter_and_render_reject_non_object_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "upscale.json"
+            path.write_text("[]", encoding="utf-8")
+            with mock.patch("core.paths.UPSCALE_JSON", str(path)):
+                with self.assertRaises(store.StoreError):
+                    upscale.set_filter("game", "fsr")
+                with self.assertRaises(store.StoreError):
+                    upscale.set_render("game", "960x540")
+            self.assertEqual(path.read_text(encoding="utf-8"), "[]")
 
 
 class DetectTests(unittest.TestCase):

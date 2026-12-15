@@ -194,7 +194,13 @@ def _save_state(state_path: str | Path | None, data: dict) -> None:
 
 
 def _mutate_state(state_path: str | Path | None, mutator) -> dict:
-    return _store.mutate_json(str(_state_path(state_path)), mutator, {}, backup=True)
+    path = str(_state_path(state_path))
+
+    def _apply(data):
+        _store.require_object(data, path)
+        mutator(data)
+
+    return _store.mutate_json(path, _apply, {}, backup=True)
 
 
 def _state_unren(state: dict, slug: str) -> dict:
@@ -702,6 +708,7 @@ def toggle_tweak(
         }
 
     target = renpy_game / spec.filename
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(renpy_game.parent, game_id)
     unren_state = _state_unren(state, slug)

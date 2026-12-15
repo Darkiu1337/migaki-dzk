@@ -29,6 +29,22 @@ class StoreError(RuntimeError):
     """Raised when a state file exists but cannot be parsed safely."""
 
 
+def require_object(data, path: str):
+    """Raise StoreError unless *data* is a top-level JSON object."""
+    if not isinstance(data, dict):
+        raise StoreError(f"{path}: top-level JSON value must be an object")
+    return data
+
+
+def ensure_object_state(path: str) -> None:
+    """Preflight a state file before side effects: valid JSON object or absent."""
+    raw, err, _ = _read_raw(path)
+    if err is not None:
+        raise StoreError(f"{err} — restore {path}.bak or fix the file before continuing")
+    if raw is not None:
+        require_object(json.loads(raw.decode("utf-8")), path)
+
+
 def _path_lock(path: str) -> threading.RLock:
     key = os.path.abspath(path)
     with _LOCKS_GUARD:

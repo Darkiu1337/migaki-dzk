@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -781,7 +782,13 @@ def _save_state(state_path: str | Path | None, data: dict) -> None:
 
 
 def _mutate_state(state_path: str | Path | None, mutator) -> dict:
-    return _store.mutate_json(str(_state_path(state_path)), mutator, {}, backup=True)
+    path = str(_state_path(state_path))
+
+    def _apply(data):
+        _store.require_object(data, path)
+        mutator(data)
+
+    return _store.mutate_json(path, _apply, {}, backup=True)
 
 
 def _state_game(state: dict, slug: str) -> dict:
@@ -1781,6 +1788,55 @@ def inspect_plugin(game_dir: str | Path, plugin_meta: dict) -> tuple[bool, list[
     return file_ok and reg_ok, problems
 
 
+def _read_secure_token(path: str) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return ""
+        if st.st_mode & 0o077:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                return ""
+        raw = b""
+        while len(raw) < 4096:
+            chunk = os.read(fd, 512)
+            if not chunk:
+                break
+            raw += chunk
+        return raw.decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def _write_secure_token(path: str, token: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
+                               suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(token)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _live_editor_token():
     """Shared local token for the Live Editor WebSocket (:6678)."""
     env = os.environ.get("MIGAKI_LIVE_EDITOR_TOKEN", "")
@@ -1790,21 +1846,12 @@ def _live_editor_token():
         "MIGAKI_LIVE_EDITOR_TOKEN_FILE",
         os.path.expanduser("~/.cache/migaki/live-editor.token"),
     )
-    try:
-        with open(path, encoding="utf-8") as f:
-            tok = f.read().strip()
-        if tok:
-            return tok
-    except OSError:
-        pass
+    tok = _read_secure_token(path)
+    if tok:
+        return tok
     tok = secrets.token_hex(24)
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(tok)
-        os.replace(tmp, path)
+        _write_secure_token(path, tok)
     except OSError:
         pass
     return tok
@@ -1864,6 +1911,7 @@ def sync_installed_plugins(
     except OSError:
         return []
 
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(root, game_id)
     rpg_map = state.get("rpgmaker") if isinstance(state.get("rpgmaker"), dict) else {}
@@ -2213,6 +2261,7 @@ def apply_package_fixes(
 ) -> dict:
     """Apply ``package.json`` fixes and remember that this game was repaired."""
     root = Path(game_dir)
+    _store.ensure_object_state(str(_state_path(state_path)))
     backups = Path(backup_dir) if backup_dir is not None else Path(paths.BACKUPS_DIR)
     result = fix_package_json(root, backup_dir=backups)
     if result.get("ok"):

@@ -515,7 +515,11 @@ def set_filter(gid, value):
     holder = {}
 
     def _apply(doc):
-        games = doc.setdefault("games", {})
+        if not isinstance(doc, dict):
+            raise store.StoreError(f"{paths.UPSCALE_JSON}: top-level JSON value must be an object")
+        games = doc.get("games")
+        if not isinstance(games, dict):
+            games = doc["games"] = {}
         entry = dict(games.get(gid) or {})
         if name == DEFAULT_FILTER:
             entry.pop("filter", None)
@@ -536,7 +540,11 @@ def set_render(gid, value):
     holder = {}
 
     def _apply(doc):
-        games = doc.setdefault("games", {})
+        if not isinstance(doc, dict):
+            raise store.StoreError(f"{paths.UPSCALE_JSON}: top-level JSON value must be an object")
+        games = doc.get("games")
+        if not isinstance(games, dict):
+            games = doc["games"] = {}
         entry = dict(games.get(gid) or {})
         if value:
             entry["render"] = value
