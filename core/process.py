@@ -320,7 +320,7 @@ def session_stray_pids(exe_path="", vbs_id="", gameid="", prefix="",
         if gid and "tyrano_hook.py" in bases \
                 and _argv_option(argv, "--gameid") == gid:
             matched.add(pid)
-        if "textractor.exe" in bases or "textractorcli.exe" in bases:
+        if prefix and ("textractor.exe" in bases or "textractorcli.exe" in bases):
             state = _pid_prefix_state(pid, prefix, argv)
             # Unknown (no WINEPREFIX env and no prefix in argv) still belongs
             # to the single active session; an explicit different prefix does not.

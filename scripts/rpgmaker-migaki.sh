@@ -101,7 +101,10 @@ rpg_autoload_dir() {
 rpg_remove_hook() {
   local d
   d="$(rpg_autoload_dir 2>/dev/null || true)"
-  [ -n "$d" ] && rm -f "$d/migaki_hook.js" "$d/migaki_gs_fullscreen.js"
+  if [ -n "$d" ]; then
+    rm -f "$d/migaki_hook.js" "$d/migaki_gs_fullscreen.js"
+  fi
+  return 0
 }
 rpg_install_gs_fullscreen() {
   [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ] || return 0
@@ -141,7 +144,7 @@ rpg_stop_bridge() {
   pat="$(python3 - "$GAMEID" <<'PY'
 import re, sys
 gid = re.escape(sys.argv[1] or "game")
-print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid + r"(?:$|[\s'\"])")
+print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid + r"""($|[[:space:]"'])""")
 PY
 )"
   pkill -f "$pat" 2>/dev/null || true
@@ -150,7 +153,14 @@ PY
     pkill -9 -f "$pat" 2>/dev/null || true
     sleep 0.2
   fi
-  ! pgrep -f "$pat" >/dev/null 2>&1
+  local rc
+  if pgrep -f "$pat" >/dev/null 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || return 1
+  return 0
 }
 rpg_translate_start() {
   RPG_AUTOLOAD="$(rpg_autoload_dir)" || return 1
