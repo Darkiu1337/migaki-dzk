@@ -145,9 +145,9 @@ Item {
         modal: true
         focus: true
         padding: 22
-        readonly property real maxContentHeight: Math.max(140, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding)
+        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - addHeader.implicitHeight - 10)
         implicitWidth: width
-        implicitHeight: addFlick.height + topPadding + bottomPadding
+        implicitHeight: addHeader.implicitHeight + 10 + addFlick.height + topPadding + bottomPadding
         height: implicitHeight
         Material.roundedScale: theme.radiusLg
         Overlay.modal: Rectangle { color: theme.scrim }
@@ -163,9 +163,22 @@ Item {
 
         onOpened: pathField.forceActiveFocus()
 
+        Label {
+            id: addHeader
+            objectName: "addHeader"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            text: qsTr("Add Game")
+            font.pixelSize: theme.textSize + 4
+            font.weight: Font.DemiBold
+            color: theme.foreground
+        }
+
         Flickable {
             id: addFlick
             objectName: "addFlick"
+            anchors.top: addHeader.bottom
+            anchors.topMargin: 10
             width: addDialog.availableWidth
             implicitWidth: width
             height: Math.min(addCol.implicitHeight, addDialog.maxContentHeight)
@@ -174,7 +187,7 @@ Item {
             contentHeight: addCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: addSb }
             Connections {
                 target: addFlick.Window.window
                 function onActiveFocusItemChanged() {
@@ -184,17 +197,10 @@ Item {
             }
             ColumnLayout {
                 id: addCol
-                width: addFlick.width
+                width: Math.max(0, parent.width - addSb.gutter)
                 spacing: 14
                 LayoutMirroring.enabled: dialogs.rightToLeft
                 LayoutMirroring.childrenInherit: true
-
-            Label {
-                text: qsTr("Add Game")
-                font.pixelSize: theme.textSize + 4
-                font.weight: Font.DemiBold
-                color: theme.foreground
-            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -388,9 +394,9 @@ Item {
         modal: true
         focus: true
         padding: 22
-        readonly property real maxContentHeight: Math.max(140, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding)
+        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - settingsHeader.implicitHeight - 10)
         implicitWidth: width
-        implicitHeight: settingsFlick.height + topPadding + bottomPadding
+        implicitHeight: settingsHeader.implicitHeight + 10 + settingsFlick.height + topPadding + bottomPadding
         height: implicitHeight
         Material.roundedScale: theme.radiusLg
         Overlay.modal: Rectangle { color: theme.scrim }
@@ -405,9 +411,22 @@ Item {
         }
         onOpened: Qt.callLater(function() { themeCombo.forceActiveFocus() })
 
+        Label {
+            id: settingsHeader
+            objectName: "settingsHeader"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            text: qsTr("Settings")
+            font.pixelSize: theme.textSize + 4
+            font.weight: Font.DemiBold
+            color: theme.foreground
+        }
+
         Flickable {
             id: settingsFlick
             objectName: "settingsFlick"
+            anchors.top: settingsHeader.bottom
+            anchors.topMargin: 10
             width: settingsDialog.availableWidth
             implicitWidth: width
             height: Math.min(settingsCol.implicitHeight, settingsDialog.maxContentHeight)
@@ -416,7 +435,7 @@ Item {
             contentHeight: settingsCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: settingsSb }
             Connections {
                 target: settingsFlick.Window.window
                 function onActiveFocusItemChanged() {
@@ -426,17 +445,10 @@ Item {
             }
             ColumnLayout {
                 id: settingsCol
-                width: settingsFlick.width
+                width: Math.max(0, parent.width - settingsSb.gutter)
                 spacing: 15
                 LayoutMirroring.enabled: dialogs.rightToLeft
                 LayoutMirroring.childrenInherit: true
-
-            Label {
-                text: qsTr("Settings")
-                font.pixelSize: theme.textSize + 4
-                font.weight: Font.DemiBold
-                color: theme.foreground
-            }
 
             ColumnLayout {
                 Layout.fillWidth: true
@@ -1429,9 +1441,9 @@ Item {
         modal: true
         focus: true
         padding: 22
-        readonly property real maxContentHeight: Math.max(140, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding)
+        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - helpHeader.implicitHeight - 10)
         implicitWidth: width
-        implicitHeight: helpFlick.height + topPadding + bottomPadding
+        implicitHeight: helpHeader.implicitHeight + 10 + helpFlick.height + topPadding + bottomPadding
         height: implicitHeight
         Material.roundedScale: theme.radiusLg
         Overlay.modal: Rectangle { color: theme.scrim }
@@ -1446,9 +1458,22 @@ Item {
         }
         onOpened: Qt.callLater(function() { helpCloseButton.forceActiveFocus() })
 
+        Label {
+            id: helpHeader
+            objectName: "helpHeader"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            text: qsTr("Keyboard Shortcuts")
+            font.pixelSize: theme.textSize + 3
+            font.bold: true
+            color: theme.foreground
+        }
+
         Flickable {
             id: helpFlick
             objectName: "helpFlick"
+            anchors.top: helpHeader.bottom
+            anchors.topMargin: 10
             width: helpDialog.availableWidth
             implicitWidth: width
             height: Math.min(helpCol.implicitHeight, helpDialog.maxContentHeight)
@@ -1457,7 +1482,7 @@ Item {
             contentHeight: helpCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.vertical: AppScrollBar { id: helpSb }
             Connections {
                 target: helpFlick.Window.window
                 function onActiveFocusItemChanged() {
@@ -1467,18 +1492,10 @@ Item {
             }
             ColumnLayout {
                 id: helpCol
-                width: helpFlick.width
+                width: Math.max(0, parent.width - helpSb.gutter)
                 spacing: 8
                 LayoutMirroring.enabled: dialogs.rightToLeft
                 LayoutMirroring.childrenInherit: true
-
-            Label {
-                text: qsTr("Keyboard Shortcuts")
-                font.pixelSize: theme.textSize + 3
-                font.bold: true
-                color: theme.foreground
-                Layout.bottomMargin: 4
-            }
 
             Repeater {
                 model: [
