@@ -192,6 +192,157 @@ private slots:
         QCOMPARE(reloaded.totalGameCount(), 0);
     }
 
+    void backendValidationSettingsAndBackup() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString fakeExe = gameDir.path() + "/Game.exe";
+        {
+            QFile f(fakeExe);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MZ");
+        }
+        const QString otherExe = gameDir.path() + "/Other.exe";
+        {
+            QFile f(otherExe);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MZ");
+        }
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        backend.resetAddDraft();
+        backend.setAddDraftField("name", "Validation Game");
+        backend.setAddDraftField("path", fakeExe);
+        backend.setAddDraftField("runner", "proton");
+        QVERIFY(backend.commitAddGame());
+        const QString gid = backend.selectedGid();
+
+        // Duplicate normalized path is rejected; native MZ executable rejected.
+        backend.resetAddDraft();
+        backend.setAddDraftField("name", "Duplicate");
+        backend.setAddDraftField("path", fakeExe);
+        backend.setAddDraftField("runner", "proton");
+        QVERIFY(!backend.commitAddGame());
+        QCOMPARE(backend.totalGameCount(), 1);
+        backend.resetAddDraft();
+        backend.setAddDraftField("name", "NativeWindows");
+        backend.setAddDraftField("path", otherExe);
+        backend.setAddDraftField("runner", "native");
+        QVERIFY(!backend.commitAddGame());
+        QCOMPARE(backend.totalGameCount(), 1);
+
+        // Invalid path edit is not persisted.
+        backend.updateField("path", gameDir.path() + "/missing.exe");
+        QCOMPARE(backend.selectedGame().value("path").toString(), fakeExe);
+
+        // Missing path is surfaced in the selected game map.
+        QVERIFY(QFile::remove(fakeExe));
+        backend.reloadFromDisk();
+        QCOMPARE(backend.selectedGid(), gid);
+        QCOMPARE(backend.selectedGame().value("pathMissing").toBool(), true);
+
+        // Runtime path validation rejects nonexistent dirs and preserves unknown config keys.
+        backend.saveSetting("prefix", gameDir.path() + "/nope");
+        QVERIFY(backend.settings().value("prefix").toString().isEmpty());
+        {
+            QFile cf(cfg.path() + "/config.json");
+            QVERIFY(cf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            cf.write("{\"unknown_future_key\": \"keep-me\"}");
+        }
+        backend.setThemeMode("omarchy");
+        {
+            QFile cf(cfg.path() + "/config.json");
+            QVERIFY(cf.open(QIODevice::ReadOnly));
+            const QJsonObject root = QJsonDocument::fromJson(cf.readAll()).object();
+            QCOMPARE(root.value("unknown_future_key").toString(), QString("keep-me"));
+            QCOMPARE(root.value("theme_mode").toString(), QString("omarchy"));
+        }
+        backend.saveSetting("prefix", gameDir.path());
+        QCOMPARE(backend.settings().value("prefix").toString(), gameDir.path());
+
+        // Restore from a valid .bak when the primary file is corrupt.
+        QFile gamesFile(cfg.path() + "/games.json");
+        QVERIFY(gamesFile.open(QIODevice::ReadOnly));
+        const QByteArray goodGames = gamesFile.readAll();
+        gamesFile.close();
+        QFile bak(cfg.path() + "/games.json.bak");
+        QVERIFY(bak.open(QIODevice::WriteOnly));
+        bak.write(goodGames);
+        bak.close();
+        QVERIFY(gamesFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        gamesFile.write("{broken");
+        gamesFile.close();
+        backend.restoreBackup("games");
+        QVERIFY(backend.totalGameCount() >= 1);
+    }
+
+    void backendReloadsExternalChangesPreservingSelection() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exe = gameDir.path() + "/Game.exe";
+        {
+            QFile f(exe);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("MZ");
+        }
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QCOMPARE(backend.totalGameCount(), 0);
+        const QString gamesPath = backend.gamesJsonPath();
+        QJsonObject root;
+        QJsonObject external;
+        external.insert("name", "External Game");
+        external.insert("runner", "proton");
+        external.insert("path", exe);
+        root.insert("games", QJsonObject{{"external-game", external}});
+        {
+            QFile f(gamesPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(QJsonDocument(root).toJson());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalGameCount(), 1, 2500);
+        QCOMPARE(backend.selectedGid(), QString("external-game"));
+    }
+
+    void accessibilityMetadataAndDialogFit() {
+        QTemporaryDir dir;
+        const QString langFile = dir.path() + "/language";
+        {
+            QFile f(langFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("en\n");
+        }
+        Theme theme(dir.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend("", dir.path() + "/cfg", &picker);
+        backend.loadDemoData();
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        QTest::qWait(80);
+        auto *play = win->findChild<QQuickItem *>("playButton");
+        QVERIFY(play != nullptr);
+        QVERIFY(play->property("activeFocusOnTab").toBool());
+        QObject *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
+        QObject *settingsDlg = win->findChild<QObject *>("settingsDialog");
+        QVERIFY(settingsDlg != nullptr);
+        QTRY_VERIFY(settingsDlg->property("visible").toBool());
+        QTest::qWait(60);
+        QVERIFY2(settingsDlg->property("width").toDouble() <= 680.0 - 20.0,
+                 "settings dialog wider than minimum window");
+        QVERIFY2(settingsDlg->property("height").toDouble() <= 500.0 - 20.0,
+                 "settings dialog taller than minimum window");
+        QVERIFY(QMetaObject::invokeMethod(settingsDlg, "close"));
+    }
+
     void mainWindowLoadsWithoutQmlWarnings() {
         QTemporaryDir dir;
         const QString langFile = dir.path() + "/language";
@@ -315,6 +466,7 @@ private slots:
     }
 
     void rpgEditorWebSocketHandshakeAndSnapshot() {
+        qputenv("MIGAKI_LIVE_EDITOR_TOKEN", "test-token-123");
         RpgEditorServer server;
         QVERIFY(server.start(0));
         QVERIFY(server.listening());
@@ -326,7 +478,7 @@ private slots:
 
         const QByteArray key = "dGhlIHNhbXBsZSBub25jZQ==";
         client.write(
-            "GET / HTTP/1.1\r\n"
+            "GET /?token=test-token-123 HTTP/1.1\r\n"
             "Host: 127.0.0.1\r\n"
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"

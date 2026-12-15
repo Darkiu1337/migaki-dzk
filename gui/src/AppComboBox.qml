@@ -51,6 +51,10 @@ Item {
     implicitHeight: 34
     opacity: enabled ? 1.0 : 0.45
     focus: true
+    activeFocusOnTab: true
+    Accessible.role: Accessible.ComboBox
+    Accessible.name: root.effectiveDisplayText
+    Accessible.focusable: true
 
     function togglePopup() {
         if (!enabled || count === 0)
@@ -73,24 +77,28 @@ Item {
         }
     }
 
-    Keys.onSpacePressed: togglePopup()
-    Keys.onReturnPressed: togglePopup()
-    Keys.onDownPressed: {
+    Keys.onSpacePressed: function(event) { togglePopup(); event.accepted = true }
+    Keys.onReturnPressed: function(event) { togglePopup(); event.accepted = true }
+    Keys.onEnterPressed: function(event) { togglePopup(); event.accepted = true }
+    Keys.onEscapePressed: function(event) { if (menuPopup.opened) { menuPopup.close(); event.accepted = true } }
+    Keys.onDownPressed: function(event) {
         if (!menuPopup.opened && count > 0) {
             const next = Math.min(count - 1, currentIndex + 1)
             if (next !== currentIndex) {
                 currentIndex = next
                 activated(next)
             }
+            event.accepted = true
         }
     }
-    Keys.onUpPressed: {
+    Keys.onUpPressed: function(event) {
         if (!menuPopup.opened && count > 0) {
             const prev = Math.max(0, currentIndex - 1)
             if (prev !== currentIndex) {
                 currentIndex = prev
                 activated(prev)
             }
+            event.accepted = true
         }
     }
 
@@ -194,11 +202,47 @@ Item {
         contentItem: ListView {
             id: listView
             clip: true
+            focus: true
+            activeFocusOnTab: false
             model: root.model
             currentIndex: root.currentIndex
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: AppScrollBar { id: popupSb }
+
+            function moveCurrent(delta) {
+                if (root.count <= 0) return
+                const base = currentIndex >= 0 ? currentIndex : (root.currentIndex >= 0 ? root.currentIndex : 0)
+                const next = Math.max(0, Math.min(root.count - 1, base + delta))
+                currentIndex = next
+                root.currentIndex = next
+                positionViewAtIndex(next, ListView.Contain)
+            }
+
+            Keys.onDownPressed: function(event) { moveCurrent(1); event.accepted = true }
+            Keys.onUpPressed: function(event) { moveCurrent(-1); event.accepted = true }
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Home && root.count > 0) {
+                    currentIndex = 0; root.currentIndex = 0; positionViewAtIndex(0, ListView.Beginning); event.accepted = true
+                } else if (event.key === Qt.Key_End && root.count > 0) {
+                    const last = root.count - 1; currentIndex = last; root.currentIndex = last; positionViewAtIndex(last, ListView.End); event.accepted = true
+                }
+            }
+            Keys.onReturnPressed: function(event) {
+                if (root.count > 0) {
+                    const idx = currentIndex >= 0 ? currentIndex : root.currentIndex
+                    if (idx >= 0) { root.currentIndex = idx; root.activated(idx) }
+                }
+                menuPopup.close(); event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                if (root.count > 0) {
+                    const idx = currentIndex >= 0 ? currentIndex : root.currentIndex
+                    if (idx >= 0) { root.currentIndex = idx; root.activated(idx) }
+                }
+                menuPopup.close(); event.accepted = true
+            }
+            Keys.onEscapePressed: function(event) { menuPopup.close(); event.accepted = true }
 
             delegate: Item {
                 id: optRow
@@ -262,6 +306,11 @@ Item {
         onOpened: {
             if (root.currentIndex >= 0 && root.currentIndex < root.count)
                 listView.positionViewAtIndex(root.currentIndex, ListView.Contain)
+            else if (root.count > 0) {
+                listView.currentIndex = 0
+            }
+            listView.forceActiveFocus()
         }
+        onClosed: root.forceActiveFocus()
     }
 }

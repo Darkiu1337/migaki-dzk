@@ -17,6 +17,7 @@
 
 class FilePicker;
 class GameListModel;
+class QFileSystemWatcher;
 class RpgEditorServer;
 class Theme;
 class Translator;
@@ -50,7 +51,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString runningGid READ runningGid NOTIFY runningChanged)
     Q_PROPERTY(bool bridgeUp READ bridgeUp NOTIFY bridgeChanged)
+    Q_PROPERTY(QString runningName READ runningName NOTIFY runningChanged)
+    Q_PROPERTY(QString runningModeLabel READ runningModeLabel NOTIFY runningChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap translationStatus READ translationStatus NOTIFY translationStatusChanged)
+    Q_PROPERTY(QVariantMap translateConfig READ translateConfig NOTIFY translateConfigChanged)
+    Q_PROPERTY(QVariantList glossaryEntries READ glossaryEntries NOTIFY glossaryChanged)
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY previewChanged)
     Q_PROPERTY(bool previewActive READ previewActive WRITE setPreviewActive NOTIFY previewActiveChanged)
@@ -102,7 +108,12 @@ public:
     bool gamescopeInstalled() const { return m_gamescopeInstalled; }
     bool running() const { return m_gameProc != nullptr; }
     QString runningGid() const { return m_runningGid; }
+    QString runningName() const { return m_runningName; }
+    QString runningModeLabel() const { return m_runningModeLabel; }
     bool bridgeUp() const { return m_bridgeUp; }
+    QVariantMap translationStatus() const { return m_translationStatus; }
+    QVariantMap translateConfig() const { return m_translateConfig; }
+    QVariantList glossaryEntries() const { return m_glossaryEntries; }
     QString statusText() const { return m_statusText; }
     QString logText() const { return m_logText; }
     QString commandPreview() const { return m_commandPreview; }
@@ -163,6 +174,22 @@ public:
     Q_INVOKABLE void openPrefixFolder();
     Q_INVOKABLE void openTextbox();
 
+    Q_INVOKABLE void relocateSelected();
+    Q_INVOKABLE void fixRpgPackage();
+    Q_INVOKABLE void restoreBackup(const QString &name = "games");
+    Q_INVOKABLE void refreshTranslationStatus();
+    Q_INVOKABLE void clearSavedThread();
+    Q_INVOKABLE void retryThreadPicker();
+    Q_INVOKABLE void copyLog();
+    Q_INVOKABLE void openLogFolder();
+    Q_INVOKABLE void refreshTranslateConfig();
+    Q_INVOKABLE void updateTranslateConfig(const QString &key, const QVariant &value);
+    Q_INVOKABLE void refreshGlossary();
+    Q_INVOKABLE void saveGlossary(const QString &json);
+    Q_INVOKABLE void openConfigFolder();
+    Q_INVOKABLE void openCacheFolder();
+    Q_INVOKABLE void browseSettingDir(const QString &key);
+
     Q_INVOKABLE void refreshGpus();
     Q_INVOKABLE void saveSetting(const QString &key, const QVariant &value);
     Q_INVOKABLE void setLanguage(const QString &lang);
@@ -195,6 +222,9 @@ signals:
     void themeModeChanged();
     void runningChanged();
     void bridgeChanged();
+    void translationStatusChanged();
+    void translateConfigChanged();
+    void glossaryChanged();
     void statusChanged();
     void logChanged();
     void previewChanged();
@@ -216,6 +246,18 @@ private:
     bool saveGamesStore(bool forceBackup = false);
     bool saveConfigStore();
     bool saveUpscaleStore();
+    bool writeConfigValue(const QString &key, const QVariant &value, bool removeIfEmpty = false);
+    void setupWatcher();
+    void refetchGamesFromDisk();
+    void refetchUpscaleFromDisk();
+    bool readJsonObjectChecked(const QString &path, QJsonObject &out, QString &err) const;
+    bool isWindowsPeFile(const QString &path) const;
+    static QString normalizedFilePath(const QString &path);
+    void validateGameEntryShot(const QJsonObject &entry, QString &err, QString skipGid = {}) const;
+    QString logDirectory() const;
+    QString logPathFor(const QString &gid) const;
+    QString readLogFor(const QString &gid) const;
+    void writeLogFor(const QString &gid, const QString &text, bool append);
     QString uniqueId(const QString &base) const;
     void rebuildIconCache();
     QString cachedIconFor(const QString &gid) const;
@@ -225,6 +267,7 @@ private:
     QString lastBrowseDir() const;
     void rememberBrowseDir(const QString &path);
     void showToast(const QString &message, bool isError = false);
+    static QString localizedCoreMessage(const QString &message);
 
     QProcessEnvironment coreEnv() const;
     bool ensureCoreWorker();
@@ -240,7 +283,7 @@ private:
     void refreshSelectedToolsInternal(bool force);
     void refreshUpscaleProfile(const QString &gid, bool force = false);
     void startLaunchProcess(const QString &gid, const QString &mode);
-    void appendLog(const QString &text, bool immediate = false);
+    void appendLog(const QString &text, bool immediate = false, const QString &logGid = QString());
     void setStatus(const QString &text);
     void killProcessGroup(QProcess *proc, int sig);
 
@@ -250,7 +293,16 @@ private:
     FilePicker *m_picker = nullptr;
     GameListModel *m_gamesModel = nullptr;
     bool m_demoMode = false;
-    bool m_gamesBackedUp = false;
+    QFileSystemWatcher *m_watcher = nullptr;
+    QTimer m_reloadDebounce;
+    qint64 m_saveGuardUntil = 0;
+    QSet<QString> m_corruptPaths;
+    QString m_runningName;
+    QString m_runningModeLabel;
+    QVariantMap m_translationStatus;
+    QVariantMap m_translateConfig;
+    QVariantList m_glossaryEntries;
+    QString m_logDir;
 
     QJsonObject m_games;
     QJsonObject m_upscale;

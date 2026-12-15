@@ -22,9 +22,38 @@ ApplicationWindow {
     // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs
     property int activeTab: 0
     property bool preloadTabs: false
+    property string logSearch: ""
 
-    onActiveTabChanged: backend.previewActive = (activeTab === 3)
-    Component.onCompleted: backend.previewActive = (activeTab === 3)
+    function filteredLogText() {
+        const raw = backend.logText || ""
+        if (logSearch.trim().length === 0)
+            return raw.length > 0 ? raw : qsTr("No logs yet.")
+        const q = logSearch.trim().toLowerCase()
+        const kept = raw.split("\n").filter(function(line) { return line.toLowerCase().indexOf(q) !== -1 })
+        return kept.length > 0 ? kept.join("\n") : qsTr("No logs yet.")
+    }
+
+    onActiveTabChanged: {
+        backend.previewActive = (activeTab === 3)
+        if (activeTab === 2) {
+            backend.refreshTranslationStatus()
+            backend.refreshTranslateConfig()
+            backend.refreshGlossary()
+        }
+    }
+    Component.onCompleted: {
+        backend.previewActive = (activeTab === 3)
+        backend.refreshTranslationStatus()
+        backend.refreshTranslateConfig()
+        backend.refreshGlossary()
+    }
+
+    Timer {
+        interval: 5000
+        repeat: true
+        running: win.activeTab === 2 && !win.typing
+        onTriggered: backend.refreshTranslationStatus()
+    }
 
     // Preload secondary tabs asynchronously after first frame so tab switching
     // is instant while startup stays light.
@@ -67,8 +96,9 @@ ApplicationWindow {
     Shortcut { sequence: "4"; enabled: !win.typing; onActivated: win.activeTab = 3 }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && win.hasSelection
-        onActivated: backend.running ? backend.stopGame() : backend.launchSelected("normal")
+        enabled: !win.typing && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
+        onActivated: (backend.running && backend.runningGid === backend.selectedGid)
+                     ? backend.stopGame() : backend.launchSelected("normal")
     }
     Shortcut {
         sequence: "U"
@@ -144,6 +174,8 @@ ApplicationWindow {
                                     required property bool shadersOn
                                     required property bool upscaleOn
                                     required property bool running
+                                    required property bool translateOn
+                                    required property bool missing
                                     readonly property bool isSelected: gid === backend.selectedGid
 
                                     width: ListView.view.width - gameListSb.gutter
@@ -271,12 +303,16 @@ ApplicationWindow {
                                                     anchors.rightMargin: rowRunDot.visible ? 5 : 0
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     text: rowDelegate.modeTag
+                                                          + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
+                                                          + (rowDelegate.translateOn ? " · TR" : "")
                                                     elide: Text.ElideRight
                                                     font.pixelSize: Math.max(10, theme.textSize - 3)
                                                     font.weight: Font.Medium
-                                                    color: rowDelegate.upscaleOn
-                                                           ? theme.accentSecondary
-                                                           : (rowDelegate.shadersOn ? theme.accent : theme.muted)
+                                                    color: rowDelegate.missing
+                                                           ? theme.danger
+                                                           : (rowDelegate.upscaleOn
+                                                              ? theme.accentSecondary
+                                                              : (rowDelegate.shadersOn ? theme.accent : theme.muted))
                                                 }
 
                                                 Rectangle {
@@ -352,6 +388,24 @@ ApplicationWindow {
                             spacing: win.width < 840 ? 6 : 10
 
                             Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
+
+                            Label {
+                                objectName: "sessionIndicator"
+                                visible: backend.running
+                                text: backend.running ? qsTr("Running: %1").arg(backend.runningName || backend.runningGid) : ""
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                font.pixelSize: theme.textSize - 2
+                                font.weight: Font.DemiBold
+                                color: theme.success
+                            }
+
+                            AppButton {
+                                visible: backend.running
+                                danger: true
+                                text: qsTr("Stop")
+                                onClicked: backend.stopGame()
+                            }
 
                             AppButton {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
@@ -583,10 +637,13 @@ ApplicationWindow {
 
                                         AppButton {
                                             objectName: "playButton"
-                                            primary: !backend.running
-                                            danger: backend.running
-                                            text: backend.running ? qsTr("Stop") : qsTr("Play")
-                                            onClicked: backend.running ? backend.stopGame() : backend.launchSelected("normal")
+                                            readonly property bool thisRunning: backend.running && backend.runningGid === win.curGame.gid
+                                            primary: !thisRunning
+                                            danger: thisRunning
+                                            enabled: !backend.running || thisRunning
+                                            text: thisRunning ? qsTr("Stop") : qsTr("Play")
+                                            tooltip: backend.running && !thisRunning ? qsTr("Another game is running.") : ""
+                                            onClicked: thisRunning ? backend.stopGame() : backend.launchSelected("normal")
                                         }
 
                                         AppButton {
@@ -615,6 +672,38 @@ ApplicationWindow {
                                             text: qsTr("Remove")
                                             onClicked: dialogs.openDeleteConfirm()
                                         }
+                                    }
+                                }
+
+                                // Missing path warning with repair actions
+                                Rectangle {
+                                    visible: Boolean(win.curGame.pathMissing)
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.rightMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.bottomMargin: 8
+                                    implicitHeight: missRow.implicitHeight + 16
+                                    radius: theme.radius
+                                    color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.45)
+
+                                    RowLayout {
+                                        id: missRow
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 8
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Path not found.")
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: theme.textSize - 2
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                        }
+                                        AppButton { text: qsTr("Relocate…"); onClicked: backend.relocateSelected() }
+                                        AppButton { text: qsTr("Re-detect"); onClicked: backend.redetectSelected() }
+                                        AppButton { text: qsTr("Remove"); onClicked: dialogs.openDeleteConfirm() }
                                     }
                                 }
 
@@ -1996,7 +2085,61 @@ ApplicationWindow {
                                                             }
                                                             AppButton {
                                                                 text: qsTr("Open Textbox")
+                                                                enabled: !backend.running || backend.runningGid === win.curGame.gid
                                                                 onClicked: backend.openTextbox()
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Translation session status
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        implicitHeight: trStatusRow.implicitHeight + 14
+                                                        radius: theme.radiusSm
+                                                        color: theme.background
+                                                        border.width: 1
+                                                        border.color: theme.border
+                                                        visible: trCol.trOn
+
+                                                        RowLayout {
+                                                            id: trStatusRow
+                                                            anchors.fill: parent
+                                                            anchors.margins: 7
+                                                            spacing: 10
+                                                            Label {
+                                                                text: qsTr("Translation status")
+                                                                font.pixelSize: theme.textSize - 2
+                                                                font.weight: Font.DemiBold
+                                                                color: theme.foreground
+                                                            }
+                                                            Label {
+                                                                text: qsTr("Bridge: %1").arg(backend.translationStatus && backend.translationStatus.bridge_up ? qsTr("online") : qsTr("offline"))
+                                                                font.pixelSize: theme.textSize - 2
+                                                                color: backend.translationStatus && backend.translationStatus.bridge_up ? theme.success : theme.muted
+                                                            }
+                                                            Label {
+                                                                text: qsTr("Textbox: %1").arg(backend.translationStatus && backend.translationStatus.textbox_running ? qsTr("running") : qsTr("stopped"))
+                                                                font.pixelSize: theme.textSize - 2
+                                                                color: theme.muted
+                                                            }
+                                                            Label {
+                                                                text: qsTr("Hook: %1").arg(backend.translationStatus && backend.translationStatus.hook_saved ? qsTr("saved") : qsTr("auto"))
+                                                                font.pixelSize: theme.textSize - 2
+                                                                color: theme.muted
+                                                            }
+                                                            Item { Layout.fillWidth: true }
+                                                            AppButton {
+                                                                text: qsTr("Refresh")
+                                                                onClicked: backend.refreshTranslationStatus()
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Clear saved thread")
+                                                                enabled: Boolean(win.curGame.translate && win.curGame.translate.thread)
+                                                                onClicked: backend.clearSavedThread()
+                                                            }
+                                                            AppButton {
+                                                                text: qsTr("Glossary")
+                                                                onClicked: dialogs.openGlossary()
                                                             }
                                                         }
                                                     }
@@ -2077,7 +2220,16 @@ ApplicationWindow {
                                                     font.pixelSize: theme.textSize - 1
                                                     color: theme.foreground
                                                 }
+                                                AppTextField {
+                                                    Layout.preferredWidth: 190
+                                                    implicitHeight: 30
+                                                    placeholderText: qsTr("Search log…")
+                                                    text: win.logSearch
+                                                    onTextEdited: win.logSearch = text
+                                                }
                                                 Item { Layout.fillWidth: true }
+                                                AppButton { text: qsTr("Copy log"); onClicked: backend.copyLog() }
+                                                AppButton { text: qsTr("Open log folder"); onClicked: backend.openLogFolder() }
                                                 AppButton {
                                                     text: qsTr("Clear")
                                                     onClicked: backend.clearLog()
@@ -2105,7 +2257,7 @@ ApplicationWindow {
                                                         color: theme.foreground
                                                         background: null
                                                         text: win.activeTab === 3
-                                                              ? (backend.logText || qsTr("No logs yet."))
+                                                              ? win.filteredLogText()
                                                               : ""
                                                     }
                                                 }

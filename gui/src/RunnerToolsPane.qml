@@ -19,6 +19,7 @@ ColumnLayout {
 
     readonly property var rpg: (tools && tools.rpgmaker) ? tools.rpgmaker : ({})
     readonly property var rpgDec: (rpg && rpg.decrypter) ? rpg.decrypter : ({})
+    readonly property var packageIssues: (rpg && rpg.package_issues) ? rpg.package_issues : []
     readonly property var renpy: (tools && tools.renpy) ? tools.renpy : ({})
     readonly property var unren: (renpy && renpy.unren) ? renpy.unren : ({})
     readonly property bool rpgSupported: Boolean(rpg.supported)
@@ -34,6 +35,45 @@ ColumnLayout {
     })
     readonly property bool forceGrabCursor: Boolean(game &&
         String(game.gamescope_args || "").split(/\s+/).indexOf("--force-grab-cursor") !== -1)
+
+    // Package manifest health (RPG Maker)
+    Rectangle {
+        Layout.fillWidth: true
+        visible: root.rpgSupported && root.packageIssues.length > 0
+        implicitHeight: pkgRow.implicitHeight + 16
+        radius: theme.radius
+        color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.12)
+        border.width: 1
+        border.color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.45)
+
+        RowLayout {
+            id: pkgRow
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 8
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                RowLayout {
+                    spacing: 6
+                    Label { text: "package.json"; font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                    Label { text: qsTr("Needs repair"); font.pixelSize: theme.textSize - 2; font.weight: Font.DemiBold; color: theme.warning }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: root.packageIssues.length > 0 ? String(root.packageIssues[0]) : ""
+                    elide: Text.ElideRight
+                    font.pixelSize: theme.textSize - 2
+                    color: theme.muted
+                }
+            }
+            AppButton {
+                text: qsTr("Fix package.json")
+                enabled: !backend.toolsBusy
+                onClicked: backend.fixRpgPackage()
+            }
+        }
+    }
 
     // --- MangoHud helpers (flags mirror core/commands.py defaults) ---
     function hudFlag(key, fallback) {

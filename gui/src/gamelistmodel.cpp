@@ -26,6 +26,7 @@ QVariant GameListModel::data(const QModelIndex &index, int role) const {
     case UpscaleOnRole: return r.upscaleOn;
     case TranslateOnRole: return r.translateOn;
     case RunningRole: return r.running;
+    case MissingRole: return r.missing;
     default: return {};
     }
 }
@@ -44,6 +45,7 @@ QHash<int, QByteArray> GameListModel::roleNames() const {
         {UpscaleOnRole, "upscaleOn"},
         {TranslateOnRole, "translateOn"},
         {RunningRole, "running"},
+        {MissingRole, "missing"},
     };
 }
 
@@ -78,6 +80,7 @@ QVariantList GameListModel::toVariantList() const {
         m.insert("upscaleOn", r.upscaleOn);
         m.insert("translateOn", r.translateOn);
         m.insert("running", r.running);
+        m.insert("missing", r.missing);
         out.append(m);
     }
     return out;

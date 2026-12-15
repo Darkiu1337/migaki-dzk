@@ -16,6 +16,21 @@ Item {
     implicitWidth: Math.max(ghost ? 30 : 62, label.implicitWidth + (ghost ? 18 : 24))
     implicitHeight: 30
     opacity: enabled ? 1.0 : 0.42
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: btn.text
+    Accessible.description: btn.tooltip
+    Accessible.focusable: true
+
+    Keys.onReturnPressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
+    Keys.onEnterPressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
+    Keys.onSpacePressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -33,8 +48,8 @@ Item {
             return tap.pressed ? theme.surface
                                : (hover.hovered ? theme.surfaceHover : theme.surfaceRaised)
         }
-        border.width: (btn.primary || btn.danger || btn.ghost) ? 0 : 1
-        border.color: hover.hovered ? theme.borderStrong : theme.border
+        border.width: btn.activeFocus ? 2 : ((btn.primary || btn.danger || btn.ghost) ? 0 : 1)
+        border.color: btn.activeFocus ? theme.accent : (hover.hovered ? theme.borderStrong : theme.border)
     }
 
     Label {

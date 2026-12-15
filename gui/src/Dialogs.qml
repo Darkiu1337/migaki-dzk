@@ -19,6 +19,7 @@ Item {
     property var unrenDialog: null
     property var rpgLiveEditorDialog: null
     property var rpgDecrypterDialog: null
+    property var glossaryDialog: null
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
                                     || Boolean(settingsDialog && settingsDialog.visible)
@@ -30,6 +31,7 @@ Item {
                                     || Boolean(unrenDialog && unrenDialog.visible)
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
+                                    || Boolean(glossaryDialog && glossaryDialog.visible)
 
     function ensureInlineDialog(propName, comp) {
         if (!dialogs[propName])
@@ -52,7 +54,13 @@ Item {
         if (d) d.open()
     }
     function openSettings() {
+        backend.refreshTranslateConfig()
         const d = ensureInlineDialog("settingsDialog", settingsComponent)
+        if (d) d.open()
+    }
+    function openGlossary() {
+        backend.refreshGlossary()
+        const d = ensureInlineDialog("glossaryDialog", glossaryComponent)
         if (d) d.open()
     }
     function openDoctor() {
@@ -94,6 +102,7 @@ Item {
         if (unrenDialog && unrenDialog.visible) { unrenDialog.close(); return }
         if (threadDialog && threadDialog.visible) { threadDialog.close(); return }
         if (doctorDialog && doctorDialog.visible) { doctorDialog.close(); return }
+        if (glossaryDialog && glossaryDialog.visible) { glossaryDialog.close(); return }
         if (settingsDialog && settingsDialog.visible) { settingsDialog.close(); return }
         if (addDialog && addDialog.visible) { addDialog.close(); return }
         if (helpDialog && helpDialog.visible) { helpDialog.close(); return }
@@ -117,7 +126,7 @@ Item {
         Dialog {
         id: addDialog
         objectName: "addDialog"
-        width: 560
+        width: Math.min(560, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -136,11 +145,20 @@ Item {
 
         onOpened: pathField.forceActiveFocus()
 
-        ColumnLayout {
+        Flickable {
+            id: addFlick
             width: addDialog.availableWidth
-            spacing: 14
-            LayoutMirroring.enabled: dialogs.rightToLeft
-            LayoutMirroring.childrenInherit: true
+            height: Math.min(addCol.implicitHeight, Math.max(180, (Overlay.overlay ? Overlay.overlay.height : 620) - 84))
+            contentWidth: width
+            contentHeight: addCol.implicitHeight
+            clip: true
+            ScrollBar.vertical: AppScrollBar {}
+            ColumnLayout {
+                id: addCol
+                width: addFlick.width
+                spacing: 14
+                LayoutMirroring.enabled: dialogs.rightToLeft
+                LayoutMirroring.childrenInherit: true
 
             Label {
                 text: qsTr("Add Game")
@@ -321,6 +339,7 @@ Item {
                     onClicked: if (backend.commitAddGame()) addDialog.close()
                 }
             }
+            }
         }
         }
     }
@@ -331,7 +350,7 @@ Item {
         Dialog {
         id: settingsDialog
         objectName: "settingsDialog"
-        width: 500
+        width: Math.min(500, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -348,11 +367,20 @@ Item {
             clip: true
         }
 
-        ColumnLayout {
+        Flickable {
+            id: settingsFlick
             width: settingsDialog.availableWidth
-            spacing: 15
-            LayoutMirroring.enabled: dialogs.rightToLeft
-            LayoutMirroring.childrenInherit: true
+            height: Math.min(settingsCol.implicitHeight, Math.max(180, (Overlay.overlay ? Overlay.overlay.height : 620) - 84))
+            contentWidth: width
+            contentHeight: settingsCol.implicitHeight
+            clip: true
+            ScrollBar.vertical: AppScrollBar {}
+            ColumnLayout {
+                id: settingsCol
+                width: settingsFlick.width
+                spacing: 15
+                LayoutMirroring.enabled: dialogs.rightToLeft
+                LayoutMirroring.childrenInherit: true
 
             Label {
                 text: qsTr("Settings")
@@ -489,6 +517,109 @@ Item {
                 }
             }
 
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            Label { text: qsTr("Translation"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 10
+                rowSpacing: 8
+                Label { text: qsTr("Target language"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                AppTextField {
+                    Layout.fillWidth: true; implicitHeight: 32
+                    text: backend.translateConfig.tgtlang || ""
+                    onEditingFinished: backend.updateTranslateConfig("tgtlang", text.trim())
+                }
+                Label { text: qsTr("Source language"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                AppTextField {
+                    Layout.fillWidth: true; implicitHeight: 32
+                    text: backend.translateConfig.srclang || ""
+                    onEditingFinished: backend.updateTranslateConfig("srclang", text.trim())
+                }
+                Label { text: qsTr("Context lines"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                AppTextField {
+                    Layout.fillWidth: true; implicitHeight: 32
+                    text: backend.translateConfig.context_lines !== undefined ? String(backend.translateConfig.context_lines) : ""
+                    onEditingFinished: backend.updateTranslateConfig("context_lines", text.trim())
+                }
+                Label { text: qsTr("Default DeepL browser"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                AppTextField {
+                    Layout.fillWidth: true; implicitHeight: 32
+                    placeholderText: qsTr("Auto-detect")
+                    text: backend.translateConfig.brave_bin || ""
+                    onEditingFinished: backend.updateTranslateConfig("brave_bin", text.trim())
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                CheckBox {
+                    text: qsTr("Show DeepL browser by default")
+                    font.pixelSize: theme.textSize - 2
+                    checked: backend.translateConfig.browser_hidden === false
+                    onToggled: backend.updateTranslateConfig("browser_hidden", checked ? "0" : "1")
+                }
+                Item { Layout.fillWidth: true }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            Label { text: qsTr("Runtime paths"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 10
+                rowSpacing: 8
+                Label { text: qsTr("Shared prefix"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    AppTextField {
+                        Layout.fillWidth: true; implicitHeight: 32
+                        text: backend.settings.prefix || ""
+                        onEditingFinished: backend.saveSetting("prefix", text.trim())
+                    }
+                    AppButton { text: qsTr("Browse…"); onClicked: backend.browseSettingDir("prefix") }
+                    AppButton { text: qsTr("Clear"); onClicked: backend.saveSetting("prefix", "") }
+                }
+                Label { text: qsTr("Shader directory"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    AppTextField {
+                        Layout.fillWidth: true; implicitHeight: 32
+                        text: backend.settings.shader_dir || ""
+                        onEditingFinished: backend.saveSetting("shader_dir", text.trim())
+                    }
+                    AppButton { text: qsTr("Browse…"); onClicked: backend.browseSettingDir("shader_dir") }
+                    AppButton { text: qsTr("Clear"); onClicked: backend.saveSetting("shader_dir", "") }
+                }
+                Label { text: qsTr("Layer directory"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    AppTextField {
+                        Layout.fillWidth: true; implicitHeight: 32
+                        text: backend.settings.layer_dir || ""
+                        onEditingFinished: backend.saveSetting("layer_dir", text.trim())
+                    }
+                    AppButton { text: qsTr("Browse…"); onClicked: backend.browseSettingDir("layer_dir") }
+                    AppButton { text: qsTr("Clear"); onClicked: backend.saveSetting("layer_dir", "") }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Applies on next launch.")
+                font.pixelSize: Math.max(10, theme.textSize - 3)
+                color: theme.muted
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                AppButton { text: qsTr("Open config folder"); onClicked: backend.openConfigFolder() }
+                AppButton { text: qsTr("Open cache folder"); onClicked: backend.openCacheFolder() }
+                AppButton { text: qsTr("Restore backup"); onClicked: backend.restoreBackup("games") }
+                Item { Layout.fillWidth: true }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
@@ -496,6 +627,119 @@ Item {
                 AppButton {
                     text: qsTr("Close")
                     onClicked: settingsDialog.close()
+                }
+            }
+            }
+        }
+        }
+    }
+
+    // --- Name Glossary ---
+    Component {
+        id: glossaryComponent
+        Dialog {
+        id: glossaryDialog
+        objectName: "glossaryDialog"
+        width: Math.min(520, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 22
+        Material.roundedScale: theme.radiusLg
+        Overlay.modal: Rectangle { color: theme.scrim }
+        background: Rectangle { color: theme.surface; border.width: 1; border.color: theme.borderStrong; radius: theme.radiusLg; clip: true }
+        property var draft: []
+        property string newJa: ""
+        property string newEn: ""
+        onOpened: draft = JSON.parse(JSON.stringify(backend.glossaryEntries || []))
+        onClosed: backend.refreshGlossary()
+
+        function rebuildJson() {
+            return JSON.stringify(glossaryDialog.draft)
+        }
+
+        ColumnLayout {
+            width: glossaryDialog.availableWidth
+            spacing: 12
+            Label { text: qsTr("Name glossary"); font.pixelSize: theme.textSize + 4; font.weight: Font.DemiBold; color: theme.foreground }
+            Rectangle {
+                Layout.fillWidth: true; Layout.preferredHeight: 220; Layout.minimumHeight: 160
+                radius: theme.radius; color: theme.background; border.width: 1; border.color: theme.border
+                ListView {
+                    id: glossList
+                    anchors.fill: parent; anchors.margins: 6; clip: true; spacing: 4
+                    model: glossaryDialog.draft
+                    delegate: RowLayout {
+                        required property int index
+                        required property var modelData
+                        width: glossList.width - glossList.ScrollBar.vertical.gutter
+                        spacing: 6
+                        Label { Layout.preferredWidth: 130; text: modelData.ja || ""; elide: Text.ElideRight; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                        AppTextField {
+                            Layout.fillWidth: true; implicitHeight: 30
+                            text: modelData.en || ""
+                            onEditingFinished: {
+                                const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
+                                next[index].en = text.trim()
+                                glossaryDialog.draft = next
+                            }
+                        }
+                        AppButton {
+                            text: qsTr("Delete")
+                            onClicked: {
+                                const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
+                                next.splice(index, 1)
+                                glossaryDialog.draft = next
+                            }
+                        }
+                    }
+                    ScrollBar.vertical: AppScrollBar {}
+                }
+                Label {
+                    anchors.centerIn: parent
+                    visible: glossaryDialog.draft.length === 0
+                    text: qsTr("No names learned yet.")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.muted
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 6
+                AppTextField {
+                    Layout.preferredWidth: 150; implicitHeight: 32
+                    placeholderText: qsTr("Japanese name")
+                    text: glossaryDialog.newJa
+                    onTextEdited: glossaryDialog.newJa = text
+                }
+                AppTextField {
+                    Layout.fillWidth: true; implicitHeight: 32
+                    placeholderText: qsTr("English rendering")
+                    text: glossaryDialog.newEn
+                    onTextEdited: glossaryDialog.newEn = text
+                }
+                AppButton {
+                    text: qsTr("Add entry")
+                    enabled: glossaryDialog.newJa.trim().length > 0
+                    onClicked: {
+                        const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
+                        next.push({ ja: glossaryDialog.newJa.trim(), en: glossaryDialog.newEn.trim(), source: "user" })
+                        glossaryDialog.draft = next
+                        glossaryDialog.newJa = ""
+                        glossaryDialog.newEn = ""
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 6
+                Item { Layout.fillWidth: true }
+                AppButton { text: qsTr("Close"); onClicked: glossaryDialog.close() }
+                AppButton {
+                    primary: true
+                    text: qsTr("Save")
+                    onClicked: {
+                        backend.saveGlossary(glossaryDialog.rebuildJson())
+                        glossaryDialog.close()
+                    }
                 }
             }
         }
@@ -508,7 +752,7 @@ Item {
         Dialog {
         id: doctorDialog
         objectName: "doctorDialog"
-        width: 580
+        width: Math.min(580, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -616,7 +860,7 @@ Item {
         Dialog {
         id: threadDialog
         objectName: "threadDialog"
-        width: 520
+        width: Math.min(520, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -647,13 +891,28 @@ Item {
                 color: theme.foreground
             }
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                visible: Boolean(backend.threadsError)
-                text: backend.threadsError
-                wrapMode: Text.Wrap
-                font.pixelSize: theme.textSize - 1
-                color: theme.warning
+                spacing: 8
+                BusyIndicator {
+                    visible: backend.threadsLoading
+                    running: backend.threadsLoading
+                    Layout.preferredWidth: 18
+                    Layout.preferredHeight: 18
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: Boolean(backend.threadsError)
+                    text: backend.threadsError
+                    wrapMode: Text.Wrap
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.warning
+                }
+                AppButton {
+                    visible: Boolean(backend.threadsError)
+                    text: qsTr("Retry")
+                    onClicked: backend.retryThreadPicker()
+                }
             }
 
             Rectangle {
@@ -740,7 +999,7 @@ Item {
         Dialog {
         id: promptDialog
         objectName: "promptDialog"
-        width: 460
+        width: Math.min(460, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -804,7 +1063,7 @@ Item {
         Dialog {
         id: deleteDialog
         objectName: "deleteDialog"
-        width: 440
+        width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -872,7 +1131,7 @@ Item {
         Dialog {
         id: helpDialog
         objectName: "helpDialog"
-        width: 420
+        width: Math.min(420, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -889,11 +1148,20 @@ Item {
             clip: true
         }
 
-        ColumnLayout {
+        Flickable {
+            id: helpFlick
             width: helpDialog.availableWidth
-            spacing: 8
-            LayoutMirroring.enabled: dialogs.rightToLeft
-            LayoutMirroring.childrenInherit: true
+            height: Math.min(helpCol.implicitHeight, Math.max(150, (Overlay.overlay ? Overlay.overlay.height : 620) - 84))
+            contentWidth: width
+            contentHeight: helpCol.implicitHeight
+            clip: true
+            ScrollBar.vertical: AppScrollBar {}
+            ColumnLayout {
+                id: helpCol
+                width: helpFlick.width
+                spacing: 8
+                LayoutMirroring.enabled: dialogs.rightToLeft
+                LayoutMirroring.childrenInherit: true
 
             Label {
                 text: qsTr("Keyboard Shortcuts")
@@ -952,6 +1220,7 @@ Item {
                     text: qsTr("Close")
                     onClicked: helpDialog.close()
                 }
+            }
             }
         }
         }

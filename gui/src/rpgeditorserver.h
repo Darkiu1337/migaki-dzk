@@ -120,6 +120,8 @@ private:
     void onReadyRead();
     void onDisconnected();
     bool tryCompleteHandshake();
+    void rejectAndClose(QTcpSocket *sock, const QByteArray &status);
+    QString loadOrCreateToken();
     void drainFrames();
     void handleTextMessage(const QByteArray &utf8);
     void sendJson(const QJsonObject &obj);
@@ -132,6 +134,7 @@ private:
     QByteArray m_recvBuf;
     QByteArray m_fragBuf;
     quint8 m_fragOpcode = 0;
+    QString m_token;
 
     bool m_demoConnected = false;
     bool m_ready = false;

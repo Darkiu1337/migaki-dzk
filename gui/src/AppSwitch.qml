@@ -6,19 +6,34 @@ Item {
 
     property bool checked: false
     property color accentColor: theme.accent
+    property string label: ""
 
     signal toggled(bool checked)
 
     implicitWidth: 36
     implicitHeight: 20
     opacity: enabled ? 1.0 : 0.45
+    activeFocusOnTab: true
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: sw.label.length > 0 ? sw.label : (sw.checked ? qsTr("On") : qsTr("Off"))
+    Accessible.description: sw.checked ? qsTr("On") : qsTr("Off")
+    Accessible.focusable: true
+    Keys.onSpacePressed: function(event) {
+        if (sw.enabled) { sw.toggled(!sw.checked); event.accepted = true }
+    }
+    Keys.onReturnPressed: function(event) {
+        if (sw.enabled) { sw.toggled(!sw.checked); event.accepted = true }
+    }
+    Keys.onEnterPressed: function(event) {
+        if (sw.enabled) { sw.toggled(!sw.checked); event.accepted = true }
+    }
 
     Rectangle {
         anchors.fill: parent
         radius: 10
         color: sw.checked ? sw.accentColor : theme.surfaceRaised
-        border.width: 1
-        border.color: sw.checked ? sw.accentColor : (swHover.hovered ? theme.borderStrong : theme.border)
+        border.width: sw.activeFocus ? 2 : 1
+        border.color: sw.activeFocus ? theme.accent : (sw.checked ? sw.accentColor : (swHover.hovered ? theme.borderStrong : theme.border))
 
         Behavior on color { ColorAnimation { duration: 85 } }
         Behavior on border.color { ColorAnimation { duration: 85 } }

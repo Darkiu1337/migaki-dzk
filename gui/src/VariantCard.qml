@@ -15,16 +15,28 @@ Rectangle {
     required property bool selected
 
     signal clicked()
+    property string accessibleName: variantId
+
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: accessibleName
+    Accessible.description: note
+    Accessible.focusable: true
+    Keys.onReturnPressed: function(event) { card.clicked(); event.accepted = true }
+    Keys.onEnterPressed: function(event) { card.clicked(); event.accepted = true }
+    Keys.onSpacePressed: function(event) { card.clicked(); event.accepted = true }
 
     implicitHeight: contentCol.implicitHeight + 16
     radius: theme.radiusSm
     color: selected
            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.14)
            : (cardHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
-    border.width: 1
-    border.color: selected
-                  ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.65)
-                  : (cardHover.hovered ? theme.borderStrong : theme.border)
+    border.width: card.activeFocus ? 2 : 1
+    border.color: card.activeFocus
+                  ? theme.accent
+                  : (selected
+                     ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.65)
+                     : (cardHover.hovered ? theme.borderStrong : theme.border))
 
     HoverHandler {
         id: cardHover
