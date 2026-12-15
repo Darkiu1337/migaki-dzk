@@ -27,15 +27,23 @@ import os
 import re
 import sys
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from core.library import sanitize_id  # noqa: E402
+from core import store as _store  # noqa: E402
+
 
 def glossary_path(gameid):
     """Per-game glossary file (auto-built, user-editable)."""
-    d = os.path.expanduser("~/.config/migaki/glossary")
+    d = os.environ.get("MIGAKI_GLOSSARY_DIR") or os.path.expanduser(
+        "~/.config/migaki/glossary")
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:
         pass
-    return os.path.join(d, f"{gameid or 'default'}.json")
+    safe = sanitize_id(gameid, default="default")
+    return os.path.join(d, f"{safe}.json")
 
 # --------------------------------------------------------------------------- #
 # kana -> Hepburn romaji
@@ -275,17 +283,20 @@ class NameGlossary:
     def load(self, path):
         try:
             with open(path, encoding="utf-8") as f:
-                self.entries = json.load(f).get("entries", {})
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+                self.entries = data["entries"]
         except (OSError, ValueError):
             pass
         return self
 
     def save(self, path):
+        """Atomically persist the glossary; returns True on success."""
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.to_dict(), f, ensure_ascii=False, indent=2)
-        except OSError:
-            pass
+            _store.save_json(path, self.to_dict(), backup=True)
+            return True
+        except (OSError, _store.StoreError):
+            return False
 
 
 # --------------------------------------------------------------------------- #

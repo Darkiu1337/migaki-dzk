@@ -247,11 +247,20 @@ The Restore/Clear presets never change resolution. A separate path does: with
   `kdialog`, else `zenity`), falling back to Qt Quick Dialogs when neither is
   installed; the TUI uses `zenity`. The last-used folder is remembered. Paths
   can always be pasted into the wizard instead.
-* **Logs** belong to the selected game: switching games clears the log view.
-  Expected NW.js/Chromium chatter is hidden (the wrapper's "wayland not
-  detected" note, signin/push-messaging and Ozone "Binding to … version"
-  warnings) so real errors stand out; the full stream still reaches the
-  terminal when a launcher is run by hand.
+* **Logs** are persisted per game under `~/.cache/migaki/logs/` (rotated to
+  two files of at most 1 MiB each) and loaded when you select that game or
+  reopen the app; *Clear* truncates the selected game's saved log. Expected
+  NW.js/Chromium chatter is hidden (the wrapper's "wayland not detected"
+  note, signin/push-messaging and Ozone "Binding to … version" warnings) so
+  real errors stand out; the full stream still reaches the terminal when a
+  launcher is run by hand.
+* **Local translation/editor sockets** — the Python bridges and Live Editor
+  bind loopback and require a per-user token stored under `~/.cache/migaki/`
+  (written mode 0600; clients read it automatically). The prebuilt Textractor
+  fork DLL is an exception (E5 partial/blocked): it still binds `0.0.0.0:6677`
+  without token verification until the Rust bridge is patched and both DLLs are
+  rebuilt; keep that port on trusted networks. `migaki doctor --json` reports
+  local service ports and validates state files without modifying them.
 * **Mouse in fullscreen**: fixed-resolution titles may mis-map clicks under
   compositor fullscreen (they keep stale input geometry when scaled).
   Prefer the game's own fullscreen option; a Wine virtual desktop at

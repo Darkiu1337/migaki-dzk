@@ -42,24 +42,52 @@ class BraveCDP:
         self.ws = self._connect()
 
     def _profile_dir(self):
-        d = os.path.abspath(self.config["brave_profile"])
+        raw = self.config["brave_profile"]
+        d = os.path.realpath(os.path.abspath(os.path.expanduser(os.path.expandvars(raw))))
+        if not _proc.is_safe_automation_profile(d):
+            raise RuntimeError(
+                f"refusing to use a personal browser profile for automation: {d}"
+            )
         os.makedirs(d, exist_ok=True)
         return d
+
+    def _endpoint_is_ours(self):
+        return _proc._browser_is_ours(self._profile_dir(), self.port)
+
+    def _port_owned_by_other(self):
+        try:
+            requests.get(f"http://127.0.0.1:{self.port}/json/version", timeout=2)
+            return True
+        except Exception:
+            return False
 
     def _ensure_browser(self):
         try:
             requests.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
+            if not self._endpoint_is_ours():
+                raise RuntimeError(
+                    f"port {self.port} belongs to another browser/process; "
+                    "refusing to reuse or close its tabs"
+                )
             return
+        except RuntimeError:
+            raise
         except Exception:
             pass
+        if self._port_owned_by_other():
+            raise RuntimeError(
+                f"port {self.port} is already in use by another process; "
+                "close it or change debugport before launching DeepL automation"
+            )
         # No session restore: drop stale session state so a fresh launch never
         # reopens a pile of DeepL tabs (guarded, isolated profile only).
-        _proc.purge_browser_session(self._profile_dir())
+        profile = self._profile_dir()
+        _proc.purge_browser_session(profile)
         cmd = [self.config["brave_bin"], "--no-first-run",
                "--hide-crash-restore-bubble",
                f"--remote-debugging-port={self.port}",
-               "--remote-allow-origins=*",
-               f"--user-data-dir={self._profile_dir()}"]
+               f"--remote-allow-origins=http://127.0.0.1:{self.port}",
+               f"--user-data-dir={profile}"]
         if self.config.get("browser_hidden", True):
             # Hidden from the user, but must not look headless or DeepL shows
             # its clearance widget and refuses to translate.
@@ -81,7 +109,13 @@ class BraveCDP:
         for _ in range(100):
             try:
                 requests.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
+                if not self._endpoint_is_ours():
+                    raise RuntimeError(
+                        f"port {self.port} is owned by an unexpected process"
+                    )
                 return
+            except RuntimeError:
+                raise
             except Exception:
                 time.sleep(0.3)
         raise RuntimeError("brave CDP endpoint never came up")
@@ -94,12 +128,18 @@ class BraveCDP:
                  if i.get("type") == "page" and i.get("webSocketDebuggerUrl")]
         use = next((i for i in pages
                     if (i.get("url") or "").startswith(target)), None)
+        if not self._endpoint_is_ours():
+            raise RuntimeError(
+                f"port {self.port} belongs to another browser/process; refusing to attach"
+            )
         if use is not None:
-            ws = websocket.create_connection(use["webSocketDebuggerUrl"], timeout=10)
+            ws = websocket.create_connection(use["webSocketDebuggerUrl"], timeout=10,
+                                             suppress_origin=True)
         elif pages:
             # Reuse an existing tab instead of stacking a new one.
             use = pages[0]
-            ws = websocket.create_connection(use["webSocketDebuggerUrl"], timeout=10)
+            ws = websocket.create_connection(use["webSocketDebuggerUrl"], timeout=10,
+                                             suppress_origin=True)
         else:
             ws = self._new_tab(base)
             use = {"id": None}
@@ -119,7 +159,8 @@ class BraveCDP:
 
     def _new_tab(self, base):
         ver = requests.get(f"{base}/json/version", timeout=5).json()
-        bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=10)
+        bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=10,
+                                          suppress_origin=True)
         self._id += 1
         bws.send(json.dumps({"id": self._id, "method": "Target.createTarget",
                              "params": {"url": self.config["deepl_url"]}}))
@@ -127,7 +168,7 @@ class BraveCDP:
         bws.close()
         return websocket.create_connection(
             f"ws://127.0.0.1:{self.port}/devtools/page/" + res["result"]["targetId"],
-            timeout=10)
+            timeout=10, suppress_origin=True)
 
     def _close_other_pages(self, base, keep_id):
         """Keep exactly one DeepL tab (docs/translate.md). Never raises."""
@@ -138,7 +179,8 @@ class BraveCDP:
             if not extra:
                 return
             ver = requests.get(f"{base}/json/version", timeout=3).json()
-            bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=3)
+            bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=3,
+                                              suppress_origin=True)
             for t in extra:
                 self._id += 1
                 bws.send(json.dumps({"id": self._id, "method": "Target.closeTarget",

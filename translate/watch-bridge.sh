@@ -7,14 +7,29 @@
 # Usage: watch-bridge.sh [--once]
 #   --once  single check, prints status, exits 0 (up) / 1 (bridge down, game up) / 2 (all down)
 set -e
-GAME_PAT="[m]love.exe"
-HOOK_PAT="[T]extractor.exe"
 PORT=6677
 DOWN_SINCE=0
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$HERE")"
+
+bridge_ok() {
+  PYTHONPATH="$REPO" python3 - <<'PY' >/dev/null 2>&1
+import sys
+from core import process
+raise SystemExit(0 if process.translate_bridge_ok() else 1)
+PY
+}
+game_alive() {
+  # Any translation host process for the current session: Textractor (Wine
+  # hooker), wscript running a hook .vbs, or the Tyrano CDP hook.
+  pgrep -f "[T]extractor.exe|[w]script.exe .*hook|[t]yrano_hook.py" >/dev/null 2>&1
+}
 
 status() {
-  if pgrep -f "$GAME_PAT" >/dev/null; then
-    if ss -tlnp 2>/dev/null | grep -q ":$PORT "; then echo up; else echo hooker-down; fi
+  if bridge_ok; then
+    echo up
+  elif game_alive; then
+    echo hooker-down
   else
     echo session-over
   fi
@@ -22,13 +37,12 @@ status() {
 
 if [ "${1:-}" = "--once" ]; then
   case "$(status)" in
-    up) echo "session healthy (game + bridge)"; exit 0 ;;
+    up) echo "session healthy (game + authenticated bridge)"; exit 0 ;;
     hooker-down) echo "BRIDGE DOWN, game alive"; exit 1 ;;
     *) echo "session over"; exit 2 ;;
   esac
 fi
 
-# Singleton: a second watcher just exits.
 if pgrep -f "[w]atch-bridge.sh" | grep -qv "^$$"; then
   echo "watcher already running"
   exit 0

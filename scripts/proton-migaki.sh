@@ -236,11 +236,7 @@ if [ "$DRYRUN" = "1" ]; then
 fi
 
 # Takeover: clear surviving processes of this game before relaunch.
-_ak_base="$(basename "$EXE")"
-_ak_base="${_ak_base%.exe}"
-_ak_base="${_ak_base%.EXE}"
-ak_kill_strays "$_ak_base"
-unset _ak_base
+ak_kill_strays "$EXE"
 
 [ "${MIGAKI_DEBUG:-0}" = "1" ] && set -x
 exec "$UMU" "$EXE" "${GAME_ARGS[@]}"

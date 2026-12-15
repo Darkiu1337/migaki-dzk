@@ -12,6 +12,10 @@ import time
 
 import websocket
 
+from urllib.parse import parse_qsl, urlsplit
+
+from ws_bridge import authenticated_ws_url, redact_ws_url
+
 
 def _ts():
     return time.strftime("%H:%M:%S")
@@ -69,8 +73,11 @@ def listen(url, hook_filter="", raw=False, pipe=False, on_message=None,
     selects which thread flows (see thread_match); it may be a string or a
     zero-arg callable re-evaluated per message (the textbox switches the
     followed hook live when the picker saves a new thread)."""
-    ws = websocket.create_connection(url, timeout=None)
-    print(f"hook [{_ts()}] connected to {url}", flush=True)
+    url = authenticated_ws_url(url)
+    display_url = redact_ws_url(url)
+    token = dict(parse_qsl(urlsplit(url).query)).get("token", "")
+    ws = websocket.create_connection(url, timeout=None, suppress_origin=True)
+    print(f"hook [{_ts()}] connected to {display_url}", flush=True)
     last = ("", "")
     while True:
         try:
@@ -78,7 +85,8 @@ def listen(url, hook_filter="", raw=False, pipe=False, on_message=None,
         except Exception as e:
             # Timestamped: drop timing is the first clue when diagnosing
             # silent textboxes (transport flap vs no sentences).
-            print(f"hook [{_ts()}] connection closed: {e}", flush=True)
+            err = str(e).replace(token, "***") if token else str(e)
+            print(f"hook [{_ts()}] connection closed: {err}", flush=True)
             return
         if raw:
             print(f"RAW: {msg}", flush=True)

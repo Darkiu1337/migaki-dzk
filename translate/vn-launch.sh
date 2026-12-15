@@ -69,8 +69,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-jget() { python3 -c "import json; print(json.load(open('$REG'))$1)" 2>/dev/null; }
-
 need_reg() { # need_reg <cmd>: the games registry only ships as a sample
   if [ ! -f "$REG" ]; then
     echo "$1: no games registry at $REG" >&2
@@ -81,14 +79,34 @@ need_reg() { # need_reg <cmd>: the games registry only ships as a sample
 
 if [ "$CMD" = "list" ]; then
   need_reg "list"
-  python3 -c "import json; [print(g['id']+' — '+g.get('name',g['id'])) for g in json.load(open('$REG'))['games']]"
+  python3 - "$REG" <<'PY'
+import json, sys
+for g in json.load(open(sys.argv[1], encoding="utf-8"))["games"]:
+    print(g["id"] + " — " + g.get("name", g["id"]))
+PY
   exit 0
 fi
 
-PREFIX="$(python3 -c "import json; print(json.load(open('$HOME/.config/migaki/config.json')).get('prefix', ''))" 2>/dev/null || true)"
+PREFIX="$(python3 - "$HOME/.config/migaki/config.json" prefix <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get(sys.argv[2], "") if isinstance(d, dict) else "")
+except Exception:
+    pass
+PY
+)"
 [ -n "$PREFIX" ] || PREFIX="${MIGAKI_RUNTIME_DIR:-$HERE/../runtime}/prefixes/default"
 [ -n "${PREFIX_OVERRIDE:-}" ] && PREFIX="$PREFIX_OVERRIDE"
-PROTON="$(python3 -c "import json; print(json.load(open('$HOME/.config/migaki/config.json')).get('proton', ''))" 2>/dev/null || true)"
+PROTON="$(python3 - "$HOME/.config/migaki/config.json" proton <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get(sys.argv[2], "") if isinstance(d, dict) else "")
+except Exception:
+    pass
+PY
+)"
 # Resolve a path or bare build name to an absolute dir; otherwise fall back to
 # umu-managed. A bare label would otherwise be exported as PROTONPATH and umu
 # would fail to find Proton (game never boots, bridge stays down).
@@ -126,8 +144,6 @@ if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] \
   PROTON=""
   unset PROTONPATH
 fi
-UMU="$(command -v umu-run)" || { echo "umu-run not found" >&2; exit 1; }
-
 if [ "$CMD" = "status" ]; then
   "$HERE/watch-bridge.sh" --once
   exit $?
@@ -141,11 +157,42 @@ if [ -n "$EXE_FLAG" ]; then
   [ -n "$GAME" ] || GAME="$GAMEID"
 else
   need_reg "--game"
-  EXE="$(python3 -c "import json; print([g for g in json.load(open('$REG'))['games'] if g['id']=='$GAME'][0]['exe'])")"
-  GAMEID="$(python3 -c "import json; print([g for g in json.load(open('$REG'))['games'] if g['id']=='$GAME'][0].get('gameid','$GAME'))")"
-  LANG_SET="$(python3 -c "import json; print([g for g in json.load(open('$REG'))['games'] if g['id']=='$GAME'][0].get('lang','ja_JP.UTF-8'))")"
-  [ -n "$HOOKCODE_FLAG" ] || HOOKCODE_FLAG="$(python3 -c "import json; print([g for g in json.load(open('$REG'))['games'] if g['id']=='$GAME'][0].get('hook_code',''))")"
+  _reg_out="$(python3 - "$REG" "$GAME" <<'PY'
+import json, shlex, sys
+try:
+    games = json.load(open(sys.argv[1], encoding="utf-8"))["games"]
+except Exception:
+    raise SystemExit(1)
+g = next((x for x in games if x.get("id") == sys.argv[2]), None)
+if g is None:
+    raise SystemExit(1)
+vals = {
+    "EXE": g.get("exe", ""),
+    "GAMEID": g.get("gameid") or sys.argv[2],
+    "LANG_SET": g.get("lang") or "ja_JP.UTF-8",
+    "HOOKCODE_REG": g.get("hook_code", ""),
+}
+for k, v in vals.items():
+    print(f"{k}=" + shlex.quote(str(v)))
+PY
+)" || { echo "error: unknown game id '$GAME' (or unreadable registry)" >&2; exit 1; }
+  eval "$_reg_out"
+  unset _reg_out
+  [ -n "$HOOKCODE_FLAG" ] || HOOKCODE_FLAG="$HOOKCODE_REG"
 fi
+# Reject path-hostile IDs before they reach filenames or hook argv.
+for _rawid in "$GAME" "$GAMEID"; do
+  case "$_rawid" in
+    */*|*\\*|*..*|*$'\n'*|*$'\r'*) echo "error: unsafe game id '$_rawid' (no '/', '\\', control chars or '..')" >&2; exit 1 ;;
+  esac
+done
+GAME_FILE_ID="$(env PYTHONPATH="$(dirname "$HERE")" python3 - "$GAME" <<'PY'
+import sys
+from core.library import sanitize_id
+print(sanitize_id(sys.argv[1], "game"))
+PY
+)"
+unset _rawid
 BASE="$(basename "$EXE")"
 BASE_NOEXT="${BASE%.exe}"; BASE_NOEXT="${BASE_NOEXT%.EXE}"
 
@@ -184,39 +231,54 @@ if [ "$ENGINE" = "textractor" ]; then
   fi
 fi
 
-stop_session() { # stop_session <label>: kill game exes, wscript, stale wineserver
-  # Match the Wine-side argv form (X:\dir\game.exe); a backslash-anchored
-  # pattern can never match a unix path, so it cannot kill our own shell.
-  local label="$1"
-  local esc="${BASE//./\\.}" pat1
-  pat1="[\\\\]${esc:1}"
-  pkill -f "$pat1" 2>/dev/null || true
-  sleep 3
-  pkill -9 -f "$pat1" 2>/dev/null || true
-  pkill -f "[w]script.exe C" 2>/dev/null || true
-  # The hook transports outlive the game otherwise: Textractor (Windows-side)
-  # and tyrano_hook.py (CDP DOM hook). Kill both so the next launch is clean.
-  pkill -f "[T]extractor.exe" 2>/dev/null || true
-  pkill -f "[t]yrano_hook.py" 2>/dev/null || true
-  sleep 5
-  if pgrep -f "$pat1" >/dev/null 2>&1; then echo "stop: processes remain"; exit 1; fi
-  # Drop lingering wineserver or the next launch wedges (docs/translate.md).
-  # Use the configured Proton's wineserver, else any installed build, else PATH.
+stop_session() { # stop_session <label>: kill only this game's processes/session
+  local label="$1" _rc=0 _ws=""
+  # Session-scoped cleanup in Python: full EXE path (Unix + Wine separators or
+  # cwd), <GAME_FILE_ID>.vbs hook, Tyrano --gameid, Textractor in this prefix;
+  # never by basename/global process name, never self or ancestors.
+  env PYTHONPATH="$(dirname "$HERE")" python3 - "$EXE" "$GAME_FILE_ID" "$GAMEID" "$PREFIX" <<'PY' || _rc=$?
+import sys
+from core import process
+exe, vbs_id, gid, prefix = sys.argv[1:5]
+res = process.kill_session_strays(
+    exe, vbs_id=vbs_id, gameid=gid, prefix=prefix, grace=2.0)
+if res["found"]:
+    print("stop: ended {} session process(es)".format(len(res["found"])))
+if res["remaining"]:
+    print("stop: processes remain: " + " ".join(str(p) for p in res["remaining"]),
+          file=sys.stderr)
+    sys.exit(1)
+PY
+  if [ "$_rc" != "0" ]; then
+    echo "stop: processes remain" >&2
+    exit "$_rc"
+  fi
+  # Drop lingering wineserver in this prefix so the next launch doesn't wedge,
+  # unless another (non-Wine-infrastructure) session is still using the same
+  # prefix (shared-prefix launches must not kill someone else's game).
   _ws="$(ak_wineserver_bin "${PROTON:-}" || true)"
-  if [ -n "$_ws" ]; then
+  if env PYTHONPATH="$(dirname "$HERE")" python3 - "$PREFIX" <<'PY'
+import sys
+from core import process
+raise SystemExit(0 if process.prefix_has_other_session(sys.argv[1]) else 1)
+PY
+  then
+    echo "note: WINEPREFIX is still used by another session; not stopping wineserver" >&2
+  elif [ -n "$_ws" ]; then
     WINEPREFIX="$PREFIX" "$_ws" -k 2>/dev/null || true
   else
     echo "note: no wineserver found to drop; if the next launch stalls, run: wineserver -k" >&2
   fi
-  unset _ws
+  unset _ws _rc
   echo "stop: $label session ended"
 }
 
 if [ "$CMD" = "stop" ] || [ "$CMD" = "stop-exe" ]; then
-  # Kill this game's processes only (bracketed patterns never match self).
   stop_session "$GAME"
   exit 0
 fi
+
+UMU="$(command -v umu-run)" || { echo "umu-run not found" >&2; exit 1; }
 
 # --- launch ---
 [ -f "$EXE" ] || { echo "game not found: $EXE" >&2; exit 1; }
@@ -279,25 +341,10 @@ GBASE="${VGAME##*\\}"
 # --dry-run stays side-effect free: no SavedHooks seeding, no .vbs written.
 if [ "$ENGINE" = "textractor" ] && [ "$DRYRUN" != "1" ]; then
   seed_saved_hooks "$VGAME" "$HOOKCODE_FLAG"
-  python3 - "$HERE/launch.vbs.template" "$PREFIX/drive_c/hook/$GAME.vbs" <<EOF
-import re, sys
-t = open(sys.argv[1], 'rb').read().decode('utf-8')
-t = t.replace('@HOOKER_DIR@', r'C:\Textractor\$ARCH')
-t = t.replace('@HOOKER_EXE@', r'C:\Textractor\$ARCH\Textractor.exe')
-t = t.replace('@HOOKER_STYLE@', '$HSTYLE')
-t = t.replace('@GAME_BASE@', r'$GBASE')
-t = t.replace('@GAME_DIR@', r'$VGDIR')
-t = t.replace('@GAME_EXE@', r'$VGAME')
-# Wine's wscript only reads ASCII/ANSI .vbs (not UTF-16), so keep the file
-# ASCII and emit non-ASCII path characters as ChrW() concatenations instead
-# (handles e.g. Z:\home\dd\Área de trabalho\... ). docs/translate.md
-def esc(m):
-    return '" & ' + ' & '.join('ChrW(&h%04X)' % ord(c) for c in m.group(0)) + ' & "'
-t = re.sub(r'[^\x00-\x7f]+', esc, t)
-t = t.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\r\n')
-open(sys.argv[2], 'wb').write(t.encode('ascii'))
-print('rendered $GAME.vbs (hooker style $HSTYLE)')
-EOF
+  python3 "$HERE/render_vbs.py" "$HERE/launch.vbs.template" \
+    "$PREFIX/drive_c/hook/$GAME_FILE_ID.vbs" \
+    --style "$HSTYLE" --base "$GBASE" --dir "$VGDIR" --exe "$VGAME" \
+    --arch "$ARCH" --gameid "$GAMEID"
 fi
 export WINEPREFIX="$PREFIX"
 [ -n "$PROTON" ] && export PROTONPATH="$PROTON"
@@ -326,10 +373,10 @@ if [ "$DRYRUN" = "1" ]; then
   echo "vkbasalt=${VKBASALT_CONFIG_FILE:-off} layer=${VK_INSTANCE_LAYERS:-off}"
   if [ "$ENGINE" = "tyrano" ]; then
     printf 'tyrano_hook.py --cdp-port %s --bridge-port 6677 --gameid %q\n' "$CDP_PORT" "$GAMEID"
-    printf 'umu-run %q --remote-debugging-port=%s --remote-allow-origins=*\n' "$EXE" "$CDP_PORT"
+    printf 'umu-run %q --remote-debugging-port=%s --remote-allow-origins=http://127.0.0.1:%s\n' "$EXE" "$CDP_PORT" "$CDP_PORT"
   else
     printf 'umu-run %q %q\n' \
-      "$PREFIX/drive_c/windows/system32/wscript.exe" "C:\\hook\\$GAME.vbs"
+      "$PREFIX/drive_c/windows/system32/wscript.exe" "C:\\hook\\$GAME_FILE_ID.vbs"
   fi
   exit 0
 fi
@@ -348,7 +395,7 @@ if [ "$ENGINE" = "tyrano" ]; then
   nohup python3 "$HERE/tyrano_hook.py" --cdp-port "$CDP_PORT" \
        --bridge-port 6677 --gameid "$GAMEID" >>"$HOOKLOG/tyrano-hook.log" 2>&1 &
   # exec so the GUI's Stop terminates the container (no orphaned wineserver).
-  exec "$UMU" "$EXE" --remote-debugging-port="$CDP_PORT" --remote-allow-origins=*
+  exec "$UMU" "$EXE" --remote-debugging-port="$CDP_PORT" --remote-allow-origins=http://127.0.0.1:$CDP_PORT
 fi
 # exec so the GUI's Stop terminates the container (no orphaned wineserver).
-exec "$UMU" "$PREFIX/drive_c/windows/system32/wscript.exe" "C:\\hook\\$GAME.vbs"
+exec "$UMU" "$PREFIX/drive_c/windows/system32/wscript.exe" "C:\\hook\\$GAME_FILE_ID.vbs"

@@ -13,6 +13,10 @@
     "use strict";
 
     var WS_URL = "ws://127.0.0.1:6677";
+    var WS_TOKEN = "__MIGAKI_BRIDGE_TOKEN__";
+    if (WS_TOKEN && WS_TOKEN.indexOf("__MIGAKI") !== 0) {
+        WS_URL += "?token=" + encodeURIComponent(WS_TOKEN);
+    }
     var ADDR = "5250474D"; // "RPGM"
     var NAME = "RPGMaker";
     var last = "";

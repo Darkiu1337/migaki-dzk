@@ -24,6 +24,10 @@
     window.__MigakiLiveEditorLoaded = true;
 
     var WS_URL = "ws://127.0.0.1:6678";
+    var WS_TOKEN = "__MIGAKI_LIVE_EDITOR_TOKEN__";
+    if (WS_TOKEN && WS_TOKEN.indexOf("__MIGAKI") !== 0) {
+        WS_URL += "?token=" + encodeURIComponent(WS_TOKEN);
+    }
     var DEFAULT_LANG = "en";
     var currentLang = DEFAULT_LANG;
     try {

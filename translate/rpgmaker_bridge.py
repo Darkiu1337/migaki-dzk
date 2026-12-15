@@ -22,6 +22,7 @@ def main():
     ap = argparse.ArgumentParser(description="RPGMaker text-hook relay")
     ap.add_argument("--port", type=int, default=6677)
     ap.add_argument("--gameid", default="")
+    ap.add_argument("--gamepath", default="")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 

@@ -120,6 +120,8 @@ def run_mode(game, gid=None, unfiltered=False):
 def build_command(game, gid=None):
     """Argv for a library entry (mirrors the bash runners)."""
     runner = game["runner"]
+    if runner not in paths.RUNNERS:
+        raise ValueError(f"Unknown runner '{runner}' (expected proton, rpgmaker or native).")
     variant = game.get("variant", "L")
     fps = game.get("fps", "off")
     gpu = game.get("gpu", "auto (discrete GPU preferred)")
@@ -163,7 +165,7 @@ def build_command(game, gid=None):
         ]
         argv += hud_args(game)
         argv += ["--gamepath", path]
-    else:
+    elif runner == "native":
         argv = [
             os.path.join(paths.SCRIPTS_DIR, "native-migaki.sh"),
             "--variant", variant,
@@ -175,6 +177,8 @@ def build_command(game, gid=None):
         if lang:
             argv += ["--lang", lang]
         argv.append(path)
+    else:
+        raise ValueError(f"Unknown runner '{runner}' (expected proton, rpgmaker or native).")
 
     return _with_upscale(game, gid, argv)
 

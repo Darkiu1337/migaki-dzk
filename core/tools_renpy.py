@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, store as _store
 from .library import slugify
 
 # ---------------------------------------------------------------------------
@@ -215,11 +215,17 @@ def _load_state(state_path: str | Path | None) -> dict:
 
 def _save_state(state_path: str | Path | None, data: dict) -> None:
     path = _state_path(state_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _store.save_json(str(path), data, backup=True)
+
+
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    path = str(_state_path(state_path))
+
+    def _apply(data):
+        _store.require_object(data, path)
+        mutator(data)
+
+    return _store.mutate_json(path, _apply, {}, backup=True)
 
 
 def _state_game(state: dict, slug: str) -> dict:
@@ -1497,6 +1503,7 @@ def toggle_urm(
         }
 
     root = renpy_game.parent
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(root, game_id)
     game_state = _state_game(state, slug)
@@ -1525,18 +1532,29 @@ def toggle_urm(
             existing_meta=manifest,
         )
         if result.installed:
-            game_state["urm"] = result.to_manifest()
+            manifest_new = result.to_manifest()
+
+            def _apply_install(st: dict) -> None:
+                gs = _state_game(st, slug)
+                gs["game_dir"] = str(root)
+                gs["urm"] = manifest_new
+
+            _mutate_state(state_path, _apply_install)
             message = f"Universal Ren'Py Mod {cached.version} installed."
             version = cached.version
         else:
             message = result.warning or "Universal Ren'Py Mod could not be installed."
             version = cached.version
-        _save_state(state_path, state)
     else:
         was_active = (renpy_game / URM_FILENAME).is_file()
         uninstall_urm(root, manifest, backup_fn=backup_fn)
-        game_state.pop("urm", None)
-        _save_state(state_path, state)
+
+        def _apply_remove(st: dict) -> None:
+            gs = _state_game(st, slug)
+            gs["game_dir"] = str(root)
+            gs.pop("urm", None)
+
+        _mutate_state(state_path, _apply_remove)
         message = (
             "Universal Ren'Py Mod removed."
             if was_active
@@ -1570,6 +1588,7 @@ def toggle_textbox(
         }
 
     root = renpy_game.parent
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(root, game_id)
     game_state = _state_game(state, slug)
@@ -1586,16 +1605,27 @@ def toggle_textbox(
             existing_meta=manifest,
         )
         if result.installed:
-            game_state["textbox"] = result.to_manifest()
+            manifest_new = result.to_manifest()
+
+            def _apply_install_tb(st: dict) -> None:
+                gs = _state_game(st, slug)
+                gs["game_dir"] = str(root)
+                gs["textbox"] = manifest_new
+
+            _mutate_state(state_path, _apply_install_tb)
             message = "Live Textbox Editor installed."
         else:
             message = result.warning or "The Live Textbox Editor could not be installed."
-        _save_state(state_path, state)
     else:
         was_active = is_textbox_active(renpy_game)
         uninstall_textbox_plugin(root, manifest, backup_fn=backup_fn)
-        game_state.pop("textbox", None)
-        _save_state(state_path, state)
+
+        def _apply_remove_tb(st: dict) -> None:
+            gs = _state_game(st, slug)
+            gs["game_dir"] = str(root)
+            gs.pop("textbox", None)
+
+        _mutate_state(state_path, _apply_remove_tb)
         message = (
             "Live Textbox Editor removed."
             if was_active

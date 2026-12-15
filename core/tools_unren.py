@@ -19,6 +19,7 @@ installed tweaks in ``tools_state.json`` for clean removal.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import pickle
@@ -29,12 +30,14 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths
+from . import paths, store as _store
 from .library import slugify
 from .tools_renpy import (
     LEGACY_TEXTBOX_PLUGIN_NAME,
     TEXTBOX_PLUGIN_NAME,
     URM_FILENAME,
+    _SafeDataUnpickler,
+    _backup_file,
     find_game_dir,
 )
 
@@ -187,11 +190,17 @@ def _load_state(state_path: str | Path | None) -> dict:
 
 def _save_state(state_path: str | Path | None, data: dict) -> None:
     path = _state_path(state_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _store.save_json(str(path), data, backup=True)
+
+
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    path = str(_state_path(state_path))
+
+    def _apply(data):
+        _store.require_object(data, path)
+        mutator(data)
+
+    return _store.mutate_json(path, _apply, {}, backup=True)
 
 
 def _state_unren(state: dict, slug: str) -> dict:
@@ -234,23 +243,35 @@ def _safe_dest_path(dest_root: Path, rel_name: str) -> Path | None:
 # RPA Archive Extraction (RPA-1.0 / 2.0 / 3.0 / 3.2)
 # ---------------------------------------------------------------------------
 
-def _decompress_stream(handle, chunk_size: int = 1024 * 1024) -> bytes:
+_MAX_INDEX_BYTES = 64 * 1024 * 1024
+
+
+def _decompress_stream(handle, chunk_size: int = 1024 * 1024,
+                       limit: int = _MAX_INDEX_BYTES) -> bytes:
     decomp = zlib.decompressobj()
     out = bytearray()
     while not decomp.eof:
         chunk = handle.read(chunk_size)
         if not chunk:
             break
-        out.extend(decomp.decompress(chunk))
-    out.extend(decomp.flush())
+        out.extend(decomp.decompress(chunk, max(0, limit - len(out)) + 1))
+        if len(out) > limit:
+            raise ValueError(f"Archive index exceeds {limit} bytes.")
+    tail = decomp.flush()
+    if len(out) + len(tail) > limit:
+        raise ValueError(f"Archive index exceeds {limit} bytes.")
+    out.extend(tail)
     return bytes(out)
 
 
 def _unpickle_index(raw: bytes) -> dict:
+    """Data-only unpickling for RPA indexes; never executes globals."""
+    if len(raw) > _MAX_INDEX_BYTES:
+        raise ValueError(f"Archive index exceeds {_MAX_INDEX_BYTES} bytes.")
     try:
-        data = pickle.loads(raw, encoding="latin1")
-    except TypeError:
-        data = pickle.loads(raw)
+        data = _SafeDataUnpickler(io.BytesIO(raw), encoding="latin1").load()
+    except Exception as exc:
+        raise ValueError(f"Unsafe or malformed RPA index: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("Archive index is not a dictionary.")
     return data
@@ -316,7 +337,14 @@ def _read_rpa_index(rpa_path: Path) -> tuple[str, dict[str, list[tuple[int, int,
                     prefix = raw_prefix.encode("latin1")
                 else:
                     prefix = b""
-            spans.append((int(off) ^ key, int(length) ^ key, prefix))
+            try:
+                clean_off = int(off) ^ key
+                clean_len = int(length) ^ key
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid span for archive member '{name}'.") from exc
+            if clean_off < 0 or clean_len < 0 or len(prefix) > clean_len:
+                raise ValueError(f"Invalid span bounds for archive member '{name}'.")
+            spans.append((clean_off, clean_len, prefix))
         normalized[name] = spans
     return version, normalized
 
@@ -358,6 +386,8 @@ def extract_rpa_archive(
         }
 
     with open(src, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        archive_size = handle.tell()
         for member, spans in index.items():
             target = _safe_dest_path(dest, member)
             if target is None:
@@ -365,6 +395,15 @@ def extract_rpa_archive(
                 continue
             if target.exists() and not overwrite:
                 skipped += 1
+                continue
+            bad_span = False
+            for off, length, prefix in spans:
+                remaining_len = max(0, length - len(prefix))
+                if off < 0 or off + remaining_len > archive_size:
+                    errors.append(f"{src.name}/{member}: span escapes archive bounds")
+                    bad_span = True
+                    break
+            if bad_span:
                 continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -568,14 +607,35 @@ def decompile_rpyc_files(
     prev_py = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{unrpyc_root}:{prev_py}" if prev_py else unrpyc_root
 
-    proc = subprocess.run(
-        cmd,
-        cwd=str(renpy_game),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(renpy_game),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "ok": False,
+            "message": "unrpyc timed out after 300 seconds.",
+            "total": len(rpyc_files),
+            "decompiled": 0,
+            "skipped": skipped,
+            "failed": len(to_process),
+            "logs": [f"unrpyc timed out after 300s: {exc}"],
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "message": f"Could not run unrpyc: {exc}",
+            "total": len(rpyc_files),
+            "decompiled": 0,
+            "skipped": skipped,
+            "failed": len(to_process),
+            "logs": [f"unrpyc failed to start: {exc}"],
+        }
 
     decompiled = 0
     failed = 0
@@ -632,6 +692,7 @@ def toggle_tweak(
     enabled: bool,
     game_id: str = "",
     state_path: str | Path | None = None,
+    backup_dir: str | Path | None = None,
 ) -> dict:
     """Install or remove one reversible UnRen ``.rpy`` tweak in ``game/``."""
     spec = TWEAKS.get(tweak_key)
@@ -647,6 +708,7 @@ def toggle_tweak(
         }
 
     target = renpy_game / spec.filename
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(renpy_game.parent, game_id)
     unren_state = _state_unren(state, slug)
@@ -654,6 +716,17 @@ def toggle_tweak(
 
     if enabled:
         payload = spec.source.encode("utf-8")
+        # Preserve a pre-existing user/mod file before replacing it.
+        if target.is_file():
+            backups = Path(backup_dir) if backup_dir else Path(paths.BACKUPS_DIR)
+            try:
+                _backup_file(target, backups, slug, spec.filename)
+            except OSError as exc:
+                return {
+                    "ok": False,
+                    "active": is_tweak_active(renpy_game, tweak_key),
+                    "message": f"Could not back up {spec.filename}: {exc}",
+                }
         _atomic_write(target, payload)
         # Clear stale compiled bytecode so Ren'Py recompiles the fresh script.
         for ext in (".rpyc", ".rpyb"):
@@ -663,27 +736,70 @@ def toggle_tweak(
                     compiled.unlink()
                 except OSError:
                     pass
-        tweaks_state[tweak_key] = {
+        record = {
             "filename": spec.filename,
             "sha256": _sha256_bytes(payload),
         }
-        _save_state(state_path, state)
+
+        def _apply_on(st: dict) -> None:
+            gs = _state_unren(st, slug)
+            gs.setdefault("tweaks", {})[tweak_key] = record
+
+        _mutate_state(state_path, _apply_on)
         return {
             "ok": True,
             "active": True,
             "message": f"Enabled {spec.label}.",
         }
 
-    # Remove .rpy + compiled artifacts (.rpyc, .rpyb)
-    for ext in (".rpy", ".rpyc", ".rpyb"):
+    recorded = tweaks_state.get(tweak_key) or {}
+    recorded_sha = recorded.get("sha256") if isinstance(recorded, dict) else ""
+    managed_sha = _sha256_bytes(spec.source.encode("utf-8"))
+    allowed = {h for h in (recorded_sha, managed_sha) if h}
+    if target.is_file():
+        try:
+            actual_sha = _sha256_bytes(target.read_bytes())
+        except OSError as exc:
+            return {
+                "ok": False,
+                "active": True,
+                "message": f"Could not read {spec.filename}: {exc}",
+            }
+        if actual_sha not in allowed:
+            return {
+                "ok": False,
+                "active": True,
+                "message": (
+                    f"Kept modified {spec.filename}: its contents no longer match "
+                    "the file Migaki installed."
+                ),
+            }
+    # Remove stale compiled artifacts for the managed tweak even if the .rpy
+    # is already gone (e.g. after a partial cleanup); a modified .rpy returns
+    # above and keeps its bytecode untouched.
+    for ext in (".rpyc", ".rpyb"):
         candidate = renpy_game / f"{spec.stem}{ext}"
         if candidate.is_file():
             try:
                 candidate.unlink()
             except OSError:
                 pass
-    tweaks_state.pop(tweak_key, None)
-    _save_state(state_path, state)
+    try:
+        if target.is_file():
+            target.unlink()
+    except OSError as exc:
+        return {
+            "ok": False,
+            "active": True,
+            "message": f"Could not remove {spec.filename}: {exc}",
+        }
+    def _apply_off(st: dict) -> None:
+        gs = _state_unren(st, slug)
+        tweaks = gs.get("tweaks")
+        if isinstance(tweaks, dict):
+            tweaks.pop(tweak_key, None)
+
+    _mutate_state(state_path, _apply_off)
     return {
         "ok": True,
         "active": False,

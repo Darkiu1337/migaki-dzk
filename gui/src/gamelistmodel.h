@@ -19,6 +19,7 @@ struct GameRow {
     bool upscaleOn = false;
     bool translateOn = false;
     bool running = false;
+    bool missing = false;
 
     bool operator==(const GameRow &o) const {
         return gid == o.gid
@@ -32,7 +33,8 @@ struct GameRow {
             && shadersOn == o.shadersOn
             && upscaleOn == o.upscaleOn
             && translateOn == o.translateOn
-            && running == o.running;
+            && running == o.running
+            && missing == o.missing;
     }
 };
 
@@ -57,6 +59,7 @@ public:
         UpscaleOnRole,
         TranslateOnRole,
         RunningRole,
+        MissingRole,
     };
 
     explicit GameListModel(QObject *parent = nullptr);

@@ -22,9 +22,40 @@ ApplicationWindow {
     // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs
     property int activeTab: 0
     property bool preloadTabs: false
+    property string logSearch: ""
+    property bool comboPopupOpen: false
+    property var comboPopupOwner: null
 
-    onActiveTabChanged: backend.previewActive = (activeTab === 3)
-    Component.onCompleted: backend.previewActive = (activeTab === 3)
+    function filteredLogText() {
+        const raw = backend.logText || ""
+        if (logSearch.trim().length === 0)
+            return raw.length > 0 ? raw : qsTr("No logs yet.")
+        const q = logSearch.trim().toLowerCase()
+        const kept = raw.split("\n").filter(function(line) { return line.toLowerCase().indexOf(q) !== -1 })
+        return kept.length > 0 ? kept.join("\n") : qsTr("No matching lines.")
+    }
+
+    onActiveTabChanged: {
+        backend.previewActive = (activeTab === 3)
+        if (activeTab === 2) {
+            backend.refreshTranslationStatus()
+            backend.refreshTranslateConfig()
+            backend.refreshGlossary()
+        }
+    }
+    Component.onCompleted: {
+        backend.previewActive = (activeTab === 3)
+        backend.refreshTranslationStatus()
+        backend.refreshTranslateConfig()
+        backend.refreshGlossary()
+    }
+
+    Timer {
+        interval: 5000
+        repeat: true
+        running: win.activeTab === 2 && !win.typing
+        onTriggered: backend.refreshTranslationStatus()
+    }
 
     // Preload secondary tabs asynchronously after first frame so tab switching
     // is instant while startup stays light.
@@ -39,7 +70,21 @@ ApplicationWindow {
         const item = win.activeFocusItem
         return Boolean(item && (item instanceof TextInput || item instanceof TextEdit))
     }
-    readonly property bool typing: dialogs.anyOpen || textInputFocused
+    readonly property Item focusedControl: {
+        let item = win.activeFocusItem
+        while (item) {
+            if (item.activeFocusOnTab === true)
+                return item
+            item = item.parent
+        }
+        return null
+    }
+    readonly property bool focusedInteractive: focusedControl !== null
+    // Single-letter shortcuts stay available after focusing a control (unless
+    // typing in a field/dialog); activation keys yield to the focused control.
+    readonly property bool shortcutsEnabled: !win.typing
+    readonly property bool activationShortcutsEnabled: shortcutsEnabled && !win.focusedInteractive
+    readonly property bool typing: dialogs.anyOpen || textInputFocused || win.comboPopupOpen
     readonly property var curGame: backend.selectedGame
     readonly property bool hasSelection: Boolean(backend.selectedGid && curGame && curGame.gid)
 
@@ -52,27 +97,30 @@ ApplicationWindow {
         }
     }
 
-    // Keyboard-first shortcuts (Omarchy standard)
-    Shortcut { sequence: "?"; enabled: !win.textInputFocused; onActivated: dialogs.toggleHelp() }
-    Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
-    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: dialogs.openAdd() }
-    Shortcut { sequence: "D"; enabled: !win.typing; onActivated: dialogs.openDoctor() }
-    Shortcut { sequence: ","; enabled: !win.typing; onActivated: dialogs.openSettings() }
-    Shortcut { sequence: "/"; enabled: !win.typing; onActivated: searchField.forceActiveFocus() }
-    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: backend.selectRelative(-1) }
-    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: backend.selectRelative(1) }
-    Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.activeTab = 0 }
-    Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.activeTab = 1 }
-    Shortcut { sequence: "3"; enabled: !win.typing; onActivated: win.activeTab = 2 }
-    Shortcut { sequence: "4"; enabled: !win.typing; onActivated: win.activeTab = 3 }
+    // Keyboard-first shortcuts (Omarchy standard). Single-key shortcuts are
+    // suppressed whenever an interactive control has focus so Space/Enter/etc.
+    // activate that control instead of launching/stopping a game.
+    Shortcut { sequence: "?"; enabled: win.shortcutsEnabled; onActivated: dialogs.toggleHelp() }
+    Shortcut { sequence: "Q"; enabled: win.shortcutsEnabled; onActivated: Qt.quit() }
+    Shortcut { sequence: "N"; enabled: win.shortcutsEnabled; onActivated: dialogs.openAdd() }
+    Shortcut { sequence: "D"; enabled: win.shortcutsEnabled; onActivated: dialogs.openDoctor() }
+    Shortcut { sequence: ","; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
+    Shortcut { sequence: "/"; enabled: win.shortcutsEnabled; onActivated: searchField.forceActiveFocus() }
+    Shortcut { sequence: "Up"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(-1) }
+    Shortcut { sequence: "Down"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(1) }
+    Shortcut { sequence: "1"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 0 }
+    Shortcut { sequence: "2"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 1 }
+    Shortcut { sequence: "3"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 2 }
+    Shortcut { sequence: "4"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 3 }
     Shortcut {
         sequence: "Space"
-        enabled: !win.typing && win.hasSelection
-        onActivated: backend.running ? backend.stopGame() : backend.launchSelected("normal")
+        enabled: win.activationShortcutsEnabled && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
+        onActivated: (backend.running && backend.runningGid === backend.selectedGid)
+                     ? backend.stopGame() : backend.launchSelected("normal")
     }
     Shortcut {
         sequence: "U"
-        enabled: !win.typing && win.hasSelection && !backend.running
+        enabled: win.activationShortcutsEnabled && win.hasSelection && !backend.running
         onActivated: backend.launchSelected("unfiltered")
     }
 
@@ -135,6 +183,7 @@ ApplicationWindow {
 
                                 delegate: Item {
                                     id: rowDelegate
+                                    objectName: "gameRow_" + gid
                                     required property int index
                                     required property string gid
                                     required property string name
@@ -144,17 +193,43 @@ ApplicationWindow {
                                     required property bool shadersOn
                                     required property bool upscaleOn
                                     required property bool running
+                                    required property bool translateOn
+                                    required property bool missing
+                                    required property string path
                                     readonly property bool isSelected: gid === backend.selectedGid
 
                                     width: ListView.view.width - gameListSb.gutter
                                     height: 60
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.ListItem
+                                    Accessible.name: rowDelegate.name + " — " + rowDelegate.runnerLabel
+                                                    + (rowDelegate.modeTag.length > 0 ? " · " + rowDelegate.modeTag : "")
+                                                    + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
+                                                    + (rowDelegate.translateOn ? " · TR" : "")
+                                    Accessible.description: rowDelegate.path
+                                    Accessible.selected: rowDelegate.isSelected
+                                    Accessible.focusable: true
+                                    Keys.onReturnPressed: function(event) {
+                                        backend.selectGame(rowDelegate.gid)
+                                        event.accepted = true
+                                    }
+                                    Keys.onEnterPressed: function(event) {
+                                        backend.selectGame(rowDelegate.gid)
+                                        event.accepted = true
+                                    }
+                                    Keys.onSpacePressed: function(event) {
+                                        backend.selectGame(rowDelegate.gid)
+                                        event.accepted = true
+                                    }
 
                                     HoverHandler {
                                         id: rowHover
                                         cursorShape: Qt.PointingHandCursor
                                     }
                                     TapHandler {
-                                        onTapped: backend.selectGame(rowDelegate.gid)
+                                        onTapped: {
+                                            backend.selectGame(rowDelegate.gid)
+                                        }
                                     }
 
                                     Rectangle {
@@ -163,10 +238,12 @@ ApplicationWindow {
                                         color: rowDelegate.isSelected
                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.12)
                                                : (rowHover.hovered ? theme.surfaceRaised : "transparent")
-                                        border.width: 1
-                                        border.color: rowDelegate.isSelected
-                                                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                                                      : (rowHover.hovered ? theme.border : "transparent")
+                                        border.width: (rowDelegate.activeFocus || rowDelegate.isSelected) ? (rowDelegate.activeFocus ? 2 : 1) : 1
+                                        border.color: rowDelegate.activeFocus
+                                                      ? theme.accent
+                                                      : (rowDelegate.isSelected
+                                                         ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                                         : (rowHover.hovered ? theme.border : "transparent"))
 
                                         // Signature accent active indicator pill
                                         Rectangle {
@@ -271,12 +348,16 @@ ApplicationWindow {
                                                     anchors.rightMargin: rowRunDot.visible ? 5 : 0
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     text: rowDelegate.modeTag
+                                                          + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
+                                                          + (rowDelegate.translateOn ? " · TR" : "")
                                                     elide: Text.ElideRight
                                                     font.pixelSize: Math.max(10, theme.textSize - 3)
                                                     font.weight: Font.Medium
-                                                    color: rowDelegate.upscaleOn
-                                                           ? theme.accentSecondary
-                                                           : (rowDelegate.shadersOn ? theme.accent : theme.muted)
+                                                    color: rowDelegate.missing
+                                                           ? theme.danger
+                                                           : (rowDelegate.upscaleOn
+                                                              ? theme.accentSecondary
+                                                              : (rowDelegate.shadersOn ? theme.accent : theme.muted))
                                                 }
 
                                                 Rectangle {
@@ -341,6 +422,7 @@ ApplicationWindow {
 
                     // Top Action Bar
                     Rectangle {
+                        objectName: "topActionBar"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 42
                         color: theme.sidebar
@@ -351,10 +433,40 @@ ApplicationWindow {
                             anchors.rightMargin: win.width < 840 ? 12 : 16
                             spacing: win.width < 840 ? 6 : 10
 
-                            Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
+                            Item {
+                                Layout.fillWidth: !backend.running
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
+                            }
+
+                            Label {
+                                id: sessionLabel
+                                objectName: "sessionIndicator"
+                                visible: backend.running
+                                Layout.fillWidth: backend.running
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
+                                text: backend.running
+                                      ? (backend.runningModeLabel
+                                         ? qsTr("Running: %1 — %2").arg(backend.runningName || backend.runningGid).arg(backend.runningModeLabel)
+                                         : qsTr("Running: %1").arg(backend.runningName || backend.runningGid))
+                                      : ""
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                font.pixelSize: theme.textSize - 2
+                                font.weight: Font.DemiBold
+                                color: theme.success
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: text
+                                HoverHandler { id: sessionHover }
+                                ToolTip.visible: sessionHover.hovered && sessionLabel.truncated
+                                ToolTip.delay: 300
+                                ToolTip.text: sessionLabel.text
+                            }
 
                             AppButton {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
+                                compact: win.width < 760
                                 text: qsTr("Live Editor")
                                 onClicked: dialogs.openLiveEditor()
                             }
@@ -362,24 +474,28 @@ ApplicationWindow {
                             AppButton {
                                 objectName: "addGameButton"
                                 primary: true
+                                compact: win.width < 760
                                 text: qsTr("+ Add Game")
                                 onClicked: dialogs.openAdd()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: qsTr("Doctor")
                                 onClicked: dialogs.openDoctor()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: qsTr("Settings")
                                 onClicked: dialogs.openSettings()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: "?"
                                 onClicked: dialogs.toggleHelp()
                             }
@@ -583,16 +699,22 @@ ApplicationWindow {
 
                                         AppButton {
                                             objectName: "playButton"
-                                            primary: !backend.running
-                                            danger: backend.running
-                                            text: backend.running ? qsTr("Stop") : qsTr("Play")
-                                            onClicked: backend.running ? backend.stopGame() : backend.launchSelected("normal")
+                                            readonly property bool thisRunning: backend.running && backend.runningGid === win.curGame.gid
+                                            primary: !thisRunning
+                                            danger: thisRunning
+                                            enabled: !backend.running || thisRunning
+                                            text: thisRunning ? qsTr("Stop") : qsTr("Play")
+                                            tooltip: backend.running && !thisRunning
+                                                     ? qsTr("Another game is running.")
+                                                     : (thisRunning ? qsTr("Stop the running game") : "")
+                                            onClicked: thisRunning ? backend.stopGame() : backend.launchSelected("normal")
                                         }
 
                                         AppButton {
                                             visible: Boolean(win.curGame.translate && win.curGame.translate.enabled === "1")
                                             enabled: !backend.running
                                             text: qsTr("Translate")
+                                            tooltip: backend.running ? qsTr("Stop the running game first.") : ""
                                             onClicked: backend.launchSelected("translate")
                                         }
 
@@ -600,7 +722,9 @@ ApplicationWindow {
                                             objectName: "abButton"
                                             enabled: !backend.running
                                             text: qsTr("A/B")
-                                            tooltip: qsTr("Launch unfiltered baseline")
+                                            tooltip: backend.running
+                                                     ? qsTr("Stop the running game first.")
+                                                     : qsTr("Launch unfiltered baseline")
                                             onClicked: backend.launchSelected("unfiltered")
                                         }
 
@@ -615,6 +739,38 @@ ApplicationWindow {
                                             text: qsTr("Remove")
                                             onClicked: dialogs.openDeleteConfirm()
                                         }
+                                    }
+                                }
+
+                                // Missing path warning with repair actions
+                                Rectangle {
+                                    visible: Boolean(win.curGame.pathMissing)
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.rightMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.bottomMargin: 8
+                                    implicitHeight: missRow.implicitHeight + 16
+                                    radius: theme.radius
+                                    color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.12)
+                                    border.width: 1
+                                    border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.45)
+
+                                    RowLayout {
+                                        id: missRow
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 8
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Path not found.")
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: theme.textSize - 2
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                        }
+                                        AppButton { text: qsTr("Relocate…"); onClicked: backend.relocateSelected() }
+                                        AppButton { text: qsTr("Re-detect"); onClicked: backend.redetectSelected() }
+                                        AppButton { text: qsTr("Remove"); onClicked: dialogs.openDeleteConfirm() }
                                     }
                                 }
 
@@ -633,11 +789,29 @@ ApplicationWindow {
                                             { idx: 3, title: qsTr("Logs & Command") }
                                         ]
                                         Item {
+                                            objectName: "detailTab_" + modelData.idx
                                             required property var modelData
                                             readonly property bool active: win.activeTab === modelData.idx
                                             Layout.minimumWidth: 0
                                             implicitWidth: tabLbl.implicitWidth + (heroCol.compactTabs ? 14 : 22)
                                             implicitHeight: 34
+                                            activeFocusOnTab: true
+                                            Accessible.role: Accessible.PageTab
+                                            Accessible.name: modelData.title
+                                            Accessible.selected: active
+                                            Accessible.focusable: true
+                                            Keys.onReturnPressed: function(event) {
+                                                win.activeTab = modelData.idx
+                                                event.accepted = true
+                                            }
+                                            Keys.onEnterPressed: function(event) {
+                                                win.activeTab = modelData.idx
+                                                event.accepted = true
+                                            }
+                                            Keys.onSpacePressed: function(event) {
+                                                win.activeTab = modelData.idx
+                                                event.accepted = true
+                                            }
 
                                             Rectangle {
                                                 anchors.fill: parent
@@ -645,6 +819,8 @@ ApplicationWindow {
                                                 anchors.bottomMargin: 4
                                                 radius: theme.radiusSm
                                                 color: tabHover.hovered && !active ? theme.surfaceRaised : "transparent"
+                                                border.width: activeFocus ? 1 : 0
+                                                border.color: theme.accent
                                             }
 
                                             Label {
@@ -676,7 +852,11 @@ ApplicationWindow {
                                                 id: tabHover
                                                 cursorShape: Qt.PointingHandCursor
                                             }
-                                            TapHandler { onTapped: win.activeTab = modelData.idx }
+                                            TapHandler {
+                                                onTapped: {
+                                                    win.activeTab = modelData.idx
+                                                }
+                                            }
                                         }
                                     }
                                     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
@@ -837,6 +1017,7 @@ ApplicationWindow {
                                                     }
                                                     AppSwitch {
                                                         objectName: "shadersSwitch"
+                                                        label: qsTr("Shaders")
                                                         checked: win.curGame.shaders !== "0"
                                                         onToggled: function(val) {
                                                             backend.updateField("shaders", val ? "1" : "0")
@@ -878,15 +1059,22 @@ ApplicationWindow {
                                                                     }
                                                                     return false
                                                                 }
+                                                                function toggleOpen() {
+                                                                    isOpen = !isOpen
+                                                                    if (isOpen)
+                                                                        everOpened = true
+                                                                }
 
                                                                 Layout.fillWidth: true
                                                                 implicitHeight: sfCol.implicitHeight
                                                                 radius: theme.radius
                                                                 color: theme.background
-                                                                border.width: 1
-                                                                border.color: containsActive
-                                                                              ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.5)
-                                                                              : theme.border
+                                                                border.width: sfHeader.activeFocus ? 2 : 1
+                                                                border.color: sfHeader.activeFocus
+                                                                              ? theme.accent
+                                                                              : (containsActive
+                                                                                 ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.5)
+                                                                                 : theme.border)
 
                                                                 ColumnLayout {
                                                                     id: sfCol
@@ -894,6 +1082,8 @@ ApplicationWindow {
                                                                     spacing: 0
 
                                                                     Rectangle {
+                                                                        id: sfHeader
+                                                                        objectName: "shaderFamilyHeader_" + (shaderFamilyBox.famKey || "")
                                                                         Layout.fillWidth: true
                                                                         Layout.leftMargin: 1
                                                                         Layout.rightMargin: 1
@@ -907,6 +1097,23 @@ ApplicationWindow {
                                                                         color: sfHeaderHover.hovered
                                                                                ? theme.surfaceRaised
                                                                                : "transparent"
+                                                                        activeFocusOnTab: true
+                                                                        Accessible.role: Accessible.Button
+                                                                        Accessible.name: visTab.shaderFamilyLabel(shaderFamilyBox.famKey)
+                                                                        Accessible.description: shaderFamilyBox.isOpen ? qsTr("Expanded") : qsTr("Collapsed")
+                                                                        Accessible.focusable: true
+                                                                        Keys.onReturnPressed: function(event) {
+                                                                            shaderFamilyBox.toggleOpen()
+                                                                            event.accepted = true
+                                                                        }
+                                                                        Keys.onEnterPressed: function(event) {
+                                                                            shaderFamilyBox.toggleOpen()
+                                                                            event.accepted = true
+                                                                        }
+                                                                        Keys.onSpacePressed: function(event) {
+                                                                            shaderFamilyBox.toggleOpen()
+                                                                            event.accepted = true
+                                                                        }
 
                                                                         HoverHandler {
                                                                             id: sfHeaderHover
@@ -914,9 +1121,7 @@ ApplicationWindow {
                                                                         }
                                                                         TapHandler {
                                                                             onTapped: {
-                                                                                shaderFamilyBox.isOpen = !shaderFamilyBox.isOpen
-                                                                                if (shaderFamilyBox.isOpen)
-                                                                                    shaderFamilyBox.everOpened = true
+                                                                                shaderFamilyBox.toggleOpen()
                                                                             }
                                                                         }
 
@@ -1004,6 +1209,7 @@ ApplicationWindow {
                                                                             model: shaderFamilyBox.everOpened ? shaderFamilyBox.famItems : []
                                                                             VariantCard {
                                                                                 required property var modelData
+                                                                                objectName: "variantCard_" + (modelData.id || "")
                                                                                 Layout.fillWidth: true
                                                                                 variantId: modelData.id || ""
                                                                                 badge: modelData.badge || "CNN"
@@ -1090,6 +1296,7 @@ ApplicationWindow {
                                                     }
                                                     AppSwitch {
                                                         objectName: "upscaleSwitch"
+                                                        label: qsTr("Upscale")
                                                         accentColor: theme.accentSecondary
                                                         checked: win.curGame.upscale === "1"
                                                         onToggled: function(val) {
@@ -1182,15 +1389,22 @@ ApplicationWindow {
                                                                         return null
                                                                     }
                                                                     readonly property bool containsActive: Boolean(activeItem)
+                                                                    function toggleOpen() {
+                                                                        isOpen = !isOpen
+                                                                        if (isOpen)
+                                                                            everOpened = true
+                                                                    }
 
                                                                     Layout.fillWidth: true
                                                                     implicitHeight: ufCol.implicitHeight
                                                                     radius: theme.radius
                                                                     color: theme.background
-                                                                    border.width: 1
-                                                                    border.color: containsActive
-                                                                                  ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.55)
-                                                                                  : theme.border
+                                                                    border.width: ufHeader.activeFocus ? 2 : 1
+                                                                    border.color: ufHeader.activeFocus
+                                                                                  ? theme.accentSecondary
+                                                                                  : (containsActive
+                                                                                     ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.55)
+                                                                                     : theme.border)
 
                                                                     ColumnLayout {
                                                                         id: ufCol
@@ -1198,6 +1412,7 @@ ApplicationWindow {
                                                                         spacing: 0
 
                                                                         Rectangle {
+                                                                            id: ufHeader
                                                                             Layout.fillWidth: true
                                                                             Layout.leftMargin: 1
                                                                             Layout.rightMargin: 1
@@ -1211,6 +1426,23 @@ ApplicationWindow {
                                                                             color: ufHeaderHover.hovered
                                                                                    ? theme.surfaceRaised
                                                                                    : "transparent"
+                                                                            activeFocusOnTab: true
+                                                                            Accessible.role: Accessible.Button
+                                                                            Accessible.name: visTab.upscaleFamilyLabel(upFamilyBox.famKey)
+                                                                            Accessible.description: upFamilyBox.isOpen ? qsTr("Expanded") : qsTr("Collapsed")
+                                                                            Accessible.focusable: true
+                                                                            Keys.onReturnPressed: function(event) {
+                                                                                upFamilyBox.toggleOpen()
+                                                                                event.accepted = true
+                                                                            }
+                                                                            Keys.onEnterPressed: function(event) {
+                                                                                upFamilyBox.toggleOpen()
+                                                                                event.accepted = true
+                                                                            }
+                                                                            Keys.onSpacePressed: function(event) {
+                                                                                upFamilyBox.toggleOpen()
+                                                                                event.accepted = true
+                                                                            }
 
                                                                             HoverHandler {
                                                                                 id: ufHeaderHover
@@ -1218,9 +1450,7 @@ ApplicationWindow {
                                                                             }
                                                                             TapHandler {
                                                                                 onTapped: {
-                                                                                    upFamilyBox.isOpen = !upFamilyBox.isOpen
-                                                                                    if (upFamilyBox.isOpen)
-                                                                                        upFamilyBox.everOpened = true
+                                                                                    upFamilyBox.toggleOpen()
                                                                                 }
                                                                             }
 
@@ -1310,6 +1540,7 @@ ApplicationWindow {
                                                                                 model: upFamilyBox.everOpened ? upFamilyBox.famItems : []
 
                                                                                 Rectangle {
+                                                                                    id: upOptRow
                                                                                     required property var modelData
                                                                                     readonly property bool sel: upOptCol.activeFilter === modelData.value
 
@@ -1319,17 +1550,38 @@ ApplicationWindow {
                                                                                     color: sel
                                                                                            ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, theme.light ? 0.14 : 0.16)
                                                                                            : (upOptHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
-                                                                                    border.width: 1
-                                                                                    border.color: sel
-                                                                                                  ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.65)
-                                                                                                  : (upOptHover.hovered ? theme.borderStrong : theme.border)
+                                                                                    border.width: upOptRow.activeFocus ? 2 : 1
+                                                                                    border.color: upOptRow.activeFocus
+                                                                                                  ? theme.accentSecondary
+                                                                                                  : (sel
+                                                                                                     ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.65)
+                                                                                                     : (upOptHover.hovered ? theme.borderStrong : theme.border))
+                                                                                    activeFocusOnTab: true
+                                                                                    Accessible.role: Accessible.RadioButton
+                                                                                    Accessible.name: visTab.localizedUpscaleOption(modelData.value, modelData.label)
+                                                                                    Accessible.checked: sel
+                                                                                    Accessible.focusable: true
+                                                                                    Keys.onReturnPressed: function(event) {
+                                                                                        backend.updateUpscaleFilter(modelData.value)
+                                                                                        event.accepted = true
+                                                                                    }
+                                                                                    Keys.onEnterPressed: function(event) {
+                                                                                        backend.updateUpscaleFilter(modelData.value)
+                                                                                        event.accepted = true
+                                                                                    }
+                                                                                    Keys.onSpacePressed: function(event) {
+                                                                                        backend.updateUpscaleFilter(modelData.value)
+                                                                                        event.accepted = true
+                                                                                    }
 
                                                                                     HoverHandler {
                                                                                         id: upOptHover
                                                                                         cursorShape: Qt.PointingHandCursor
                                                                                     }
                                                                                     TapHandler {
-                                                                                        onTapped: backend.updateUpscaleFilter(modelData.value)
+                                                                                        onTapped: {
+                                                                                            backend.updateUpscaleFilter(modelData.value)
+                                                                                        }
                                                                                     }
 
                                                                                     RowLayout {
@@ -1382,11 +1634,15 @@ ApplicationWindow {
                                                                     implicitHeight: 34
                                                                     placeholderText: upOptCol.prof.render || "960x540"
                                                                     text: upOptCol.prof.render_set ? (upOptCol.prof.render || "") : ""
-                                                                    onEditingFinished: backend.updateUpscaleRender(text)
+                                                                    onEditingFinished: {
+                                                                        if (!backend.updateUpscaleRender(text))
+                                                                            text = upOptCol.prof.render_set ? (upOptCol.prof.render || "") : ""
+                                                                    }
                                                                 }
                                                                 AppButton {
                                                                     text: qsTr("Auto")
                                                                     enabled: Boolean(upOptCol.prof.render_set)
+                                                                    tooltip: enabled ? "" : qsTr("Upscale render is already automatic.")
                                                                     onClicked: {
                                                                         renderField.text = ""
                                                                         backend.updateUpscaleRender("")
@@ -1578,12 +1834,35 @@ ApplicationWindow {
                                                         Repeater {
                                                             model: perfGrid.fpsPresets
                                                             Rectangle {
+                                                                id: fpsPill
                                                                 required property string modelData
                                                                 readonly property bool sel: !perfGrid.customFpsEditing && perfGrid.curFps === modelData
                                                                 implicitWidth: fpsLbl.implicitWidth + (perfCard.compactPills ? 10 : 14)
                                                                 implicitHeight: 24
                                                                 radius: Math.max(4, theme.radiusSm - 2)
                                                                 color: sel ? theme.accent : (fpsHover.hovered ? theme.surfaceRaised : "transparent")
+                                                                border.width: fpsPill.activeFocus ? 1 : 0
+                                                                border.color: theme.accent
+                                                                activeFocusOnTab: true
+                                                                Accessible.role: Accessible.RadioButton
+                                                                Accessible.name: fpsLbl.text
+                                                                Accessible.checked: sel
+                                                                Accessible.focusable: true
+                                                                Keys.onReturnPressed: function(event) {
+                                                                    perfGrid.customFpsEditing = false
+                                                                    backend.updateField("fps", modelData)
+                                                                    event.accepted = true
+                                                                }
+                                                                Keys.onEnterPressed: function(event) {
+                                                                    perfGrid.customFpsEditing = false
+                                                                    backend.updateField("fps", modelData)
+                                                                    event.accepted = true
+                                                                }
+                                                                Keys.onSpacePressed: function(event) {
+                                                                    perfGrid.customFpsEditing = false
+                                                                    backend.updateField("fps", modelData)
+                                                                    event.accepted = true
+                                                                }
                                                                 HoverHandler { id: fpsHover; cursorShape: Qt.PointingHandCursor }
                                                                 TapHandler {
                                                                     onTapped: {
@@ -1608,21 +1887,40 @@ ApplicationWindow {
                                                         Rectangle {
                                                             id: customFpsPill
                                                             readonly property bool sel: perfGrid.isCustomFps || perfGrid.customFpsEditing
+                                                            function beginEdit() {
+                                                                perfGrid.customFpsEditing = true
+                                                                if (perfGrid.isCustomFps)
+                                                                    customFpsField.text = perfGrid.curFps
+                                                                Qt.callLater(function() {
+                                                                    customFpsField.forceActiveFocus()
+                                                                    customFpsField.selectAll()
+                                                                })
+                                                            }
                                                             implicitWidth: customFpsLbl.implicitWidth + (perfCard.compactPills ? 10 : 14)
                                                             implicitHeight: 24
                                                             radius: Math.max(4, theme.radiusSm - 2)
                                                             color: sel ? theme.accent : (customFpsHover.hovered ? theme.surfaceRaised : "transparent")
+                                                            border.width: customFpsPill.activeFocus ? 1 : 0
+                                                            border.color: theme.accent
+                                                            activeFocusOnTab: true
+                                                            Accessible.role: Accessible.Button
+                                                            Accessible.name: qsTr("Custom")
+                                                            Accessible.focusable: true
+                                                            Keys.onReturnPressed: function(event) {
+                                                                customFpsPill.beginEdit()
+                                                                event.accepted = true
+                                                            }
+                                                            Keys.onEnterPressed: function(event) {
+                                                                customFpsPill.beginEdit()
+                                                                event.accepted = true
+                                                            }
+                                                            Keys.onSpacePressed: function(event) {
+                                                                customFpsPill.beginEdit()
+                                                                event.accepted = true
+                                                            }
                                                             HoverHandler { id: customFpsHover; cursorShape: Qt.PointingHandCursor }
                                                             TapHandler {
-                                                                onTapped: {
-                                                                    perfGrid.customFpsEditing = true
-                                                                    if (perfGrid.isCustomFps)
-                                                                        customFpsField.text = perfGrid.curFps
-                                                                    Qt.callLater(function() {
-                                                                        customFpsField.forceActiveFocus()
-                                                                        customFpsField.selectAll()
-                                                                    })
-                                                                }
+                                                                onTapped: customFpsPill.beginEdit()
                                                             }
                                                             Label {
                                                                 id: customFpsLbl
@@ -1812,7 +2110,10 @@ ApplicationWindow {
                                                             Layout.fillWidth: true
                                                             implicitHeight: 34
                                                             text: sysFlick.tabGame.name || ""
-                                                            onEditingFinished: if (text.trim() !== "") backend.updateField("name", text.trim())
+                                                            onEditingFinished: {
+                                                                if (text.trim() === "" || !backend.updateField("name", text.trim()))
+                                                                    text = sysFlick.tabGame.name || ""
+                                                            }
                                                         }
 
                                                         Label {
@@ -1822,6 +2123,7 @@ ApplicationWindow {
                                                             color: theme.muted
                                                         }
                                                         AppComboBox {
+                                                            objectName: "launchTargetCombo"
                                                             visible: Boolean(sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates && sysFlick.tabTools.detect.candidates.length > 1)
                                                             Layout.fillWidth: true
                                                             implicitHeight: 34
@@ -1852,6 +2154,7 @@ ApplicationWindow {
 
                                                         Label { text: qsTr("Runner"); font.pixelSize: theme.textSize - 1; color: theme.muted }
                                                         AppComboBox {
+                                                            objectName: "runnerCombo"
                                                             Layout.fillWidth: true
                                                             implicitHeight: 34
                                                             model: [
@@ -1880,7 +2183,10 @@ ApplicationWindow {
                                                                 font.family: theme.monoFont
                                                                 font.pixelSize: theme.textSize - 2
                                                                 text: sysFlick.tabGame.path || ""
-                                                                onEditingFinished: backend.updateField("path", text.trim())
+                                                                onEditingFinished: {
+                                                                    if (!backend.updateField("path", text.trim()))
+                                                                        text = sysFlick.tabGame.path || ""
+                                                                }
                                                             }
                                                             AppButton {
                                                                 text: qsTr("Browse…")
@@ -1897,6 +2203,7 @@ ApplicationWindow {
                                                             Layout.fillWidth: true
                                                             spacing: 6
                                                             AppComboBox {
+                                                                objectName: "gpuCombo"
                                                                 Layout.fillWidth: true
                                                                 implicitHeight: 34
                                                                 model: backend.gpus
@@ -1952,6 +2259,8 @@ ApplicationWindow {
                                                             color: theme.foreground
                                                         }
                                                         AppSwitch {
+                                                            objectName: "translationSwitch"
+                                                            label: qsTr("Live VN Translation")
                                                             checked: trCol.trOn
                                                             onToggled: function(val) { backend.updateTranslateField("enabled", val ? "1" : "0") }
                                                         }
@@ -1959,6 +2268,7 @@ ApplicationWindow {
 
                                                     GridLayout {
                                                         Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
                                                         visible: trCol.trOn
                                                         columns: 2
                                                         columnSpacing: 14
@@ -1972,31 +2282,132 @@ ApplicationWindow {
                                                             font.pixelSize: theme.textSize - 2
                                                             placeholderText: qsTr("Optional (e.g. /HQN-4@...)")
                                                             text: trCol.trCfg.hook_code || ""
-                                                            onEditingFinished: backend.updateTranslateField("hook_code", text.trim())
+                                                            onEditingFinished: {
+                                                                if (!backend.updateTranslateField("hook_code", text.trim()))
+                                                                    text = trCol.trCfg.hook_code || ""
+                                                            }
                                                         }
 
-                                                        Label { text: qsTr("Saved Thread"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                        RowLayout {
+                                                        Label {
+                                                            text: qsTr("Saved Thread")
+                                                            font.pixelSize: theme.textSize - 1
+                                                            color: theme.muted
+                                                        }
+                                                        ColumnLayout {
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             spacing: 6
                                                             Label {
                                                                 Layout.fillWidth: true
+                                                                elide: Text.ElideRight
                                                                 font.pixelSize: theme.textSize - 1
                                                                 text: trCol.trCfg.thread ? trCol.trCfg.thread : qsTr("Auto-detect")
                                                                 color: trCol.trCfg.thread ? theme.foreground : theme.muted
                                                             }
-                                                            AppButton {
-                                                                text: qsTr("Pick Thread…")
-                                                                onClicked: dialogs.openThreads()
+                                                            Flow {
+                                                                Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
+                                                                spacing: 6
+                                                                AppButton {
+                                                                    text: qsTr("Pick Thread…")
+                                                                    onClicked: dialogs.openThreads()
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Setup Hooker")
+                                                                    enabled: !backend.running
+                                                                    tooltip: backend.running ? qsTr("Stop the running game first.") : ""
+                                                                    onClicked: backend.launchSelected("translate-setup")
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Open Textbox")
+                                                                    enabled: !backend.running || backend.runningGid === win.curGame.gid
+                                                                    tooltip: backend.running && backend.runningGid !== win.curGame.gid
+                                                                             ? qsTr("Another game is running.") : ""
+                                                                    onClicked: backend.openTextbox()
+                                                                }
                                                             }
-                                                            AppButton {
-                                                                text: qsTr("Setup Hooker")
-                                                                enabled: !backend.running
-                                                                onClicked: backend.launchSelected("translate-setup")
+                                                        }
+                                                    }
+
+                                                    // Translation session status
+                                                    Rectangle {
+                                                        id: trStatusCard
+                                                        objectName: "translationStatusCard"
+                                                        Layout.fillWidth: true
+                                                        implicitHeight: trStatusCol.implicitHeight + 14
+                                                        radius: theme.radiusSm
+                                                        color: theme.background
+                                                        border.width: 1
+                                                        border.color: theme.border
+                                                        visible: trCol.trOn
+
+                                                        ColumnLayout {
+                                                            id: trStatusCol
+                                                            objectName: "translationStatusLayout"
+                                                            anchors.fill: parent
+                                                            anchors.margins: 7
+                                                            spacing: 7
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                spacing: 8
+                                                                Label {
+                                                                    text: qsTr("Translation status")
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    font.weight: Font.DemiBold
+                                                                    color: theme.foreground
+                                                                }
+                                                                Label {
+                                                                    visible: backend.translationStatusLoading
+                                                                    text: qsTr("Loading…")
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    color: theme.muted
+                                                                }
+                                                                Label {
+                                                                    visible: !backend.translationStatusLoading && backend.translationStatusStale
+                                                                    text: qsTr("Status stale (last refresh failed).")
+                                                                    wrapMode: Text.Wrap
+                                                                    Layout.fillWidth: true
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    color: theme.warning
+                                                                }
+                                                                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                                             }
-                                                            AppButton {
-                                                                text: qsTr("Open Textbox")
-                                                                onClicked: backend.openTextbox()
+                                                            Flow {
+                                                                Layout.fillWidth: true
+                                                                spacing: 12
+                                                                Label {
+                                                                    text: qsTr("Bridge: %1").arg(backend.translationStatus && backend.translationStatus.bridge_up ? qsTr("online") : qsTr("offline"))
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    color: backend.translationStatus && backend.translationStatus.bridge_up ? theme.success : theme.muted
+                                                                }
+                                                                Label {
+                                                                    text: qsTr("Textbox: %1").arg(backend.translationStatus && backend.translationStatus.textbox_running ? qsTr("running") : qsTr("stopped"))
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    color: theme.muted
+                                                                }
+                                                                Label {
+                                                                    text: qsTr("Hook: %1").arg(backend.translationStatus && backend.translationStatus.hook_saved ? qsTr("saved") : qsTr("auto"))
+                                                                    font.pixelSize: theme.textSize - 2
+                                                                    color: theme.muted
+                                                                }
+                                                            }
+                                                            Flow {
+                                                                Layout.fillWidth: true
+                                                                spacing: 6
+                                                                AppButton {
+                                                                    text: qsTr("Refresh")
+                                                                    onClicked: backend.refreshTranslationStatus()
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Clear saved thread")
+                                                                    enabled: Boolean(win.curGame.translate && win.curGame.translate.thread)
+                                                                    tooltip: enabled ? "" : qsTr("No saved hook thread.")
+                                                                    onClicked: backend.clearSavedThread()
+                                                                }
+                                                                AppButton {
+                                                                    text: qsTr("Glossary")
+                                                                    onClicked: dialogs.openGlossary()
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2069,18 +2480,41 @@ ApplicationWindow {
                                                 }
                                             }
 
-                                            RowLayout {
+                                            ColumnLayout {
+                                                objectName: "logToolbar"
                                                 Layout.fillWidth: true
-                                                Label {
-                                                    text: qsTr("Run Output")
-                                                    font.bold: true
-                                                    font.pixelSize: theme.textSize - 1
-                                                    color: theme.foreground
+                                                spacing: 6
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 8
+                                                    Label {
+                                                        text: qsTr("Run Output")
+                                                        font.bold: true
+                                                        font.pixelSize: theme.textSize - 1
+                                                        color: theme.foreground
+                                                    }
+                                                    AppTextField {
+                                                        objectName: "logSearchField"
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 80
+                                                        Layout.maximumWidth: 240
+                                                        implicitHeight: 30
+                                                        placeholderText: qsTr("Search log…")
+                                                        text: win.logSearch
+                                                        onTextEdited: win.logSearch = text
+                                                    }
+                                                    Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                                 }
-                                                Item { Layout.fillWidth: true }
-                                                AppButton {
-                                                    text: qsTr("Clear")
-                                                    onClicked: backend.clearLog()
+                                                Flow {
+                                                    objectName: "logToolbarActions"
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+                                                    AppButton { text: qsTr("Copy log"); onClicked: backend.copyLog() }
+                                                    AppButton { text: qsTr("Open log folder"); onClicked: backend.openLogFolder() }
+                                                    AppButton {
+                                                        text: qsTr("Clear")
+                                                        onClicked: backend.clearLog()
+                                                    }
                                                 }
                                             }
 
@@ -2092,21 +2526,67 @@ ApplicationWindow {
                                                 border.width: 1
                                                 border.color: theme.border
 
-                                                ScrollView {
+                                                Flickable {
+                                                    id: logFlick
+                                                    objectName: "logFlick"
                                                     anchors.fill: parent
                                                     anchors.margins: 8
                                                     clip: true
+                                                    contentWidth: width
+                                                    contentHeight: Math.max(height, logArea.implicitHeight)
+                                                    boundsBehavior: Flickable.StopAtBounds
+                                                    ScrollBar.vertical: AppScrollBar { id: logSb }
+                                                    readonly property real maxY: Math.max(0, contentHeight - height)
+                                                    property bool autoScrolling: false
+                                                    property bool followLogs: true
+                                                    readonly property bool followPaused: !followLogs
+
+                                                    function atBottom() {
+                                                        return contentY + height >= Math.max(0, contentHeight - 2)
+                                                    }
+                                                    function ensureFollow() {
+                                                        if (!followLogs)
+                                                            return
+                                                        const target = maxY
+                                                        if (Math.abs(contentY - target) > 0.5) {
+                                                            autoScrolling = true
+                                                            contentY = target
+                                                            autoScrolling = false
+                                                        }
+                                                    }
+                                                    onContentHeightChanged: Qt.callLater(ensureFollow)
+                                                    onContentYChanged: {
+                                                        if (autoScrolling)
+                                                            return
+                                                        if (contentHeight <= height) {
+                                                            followLogs = true
+                                                            return
+                                                        }
+                                                        followLogs = atBottom()
+                                                    }
+                                                    Connections {
+                                                        target: backend
+                                                        function onLogChanged() {
+                                                            Qt.callLater(logFlick.ensureFollow)
+                                                        }
+                                                    }
 
                                                     TextArea {
+                                                        id: logArea
+                                                        objectName: "logArea"
+                                                        width: Math.max(0, logFlick.width - logSb.gutter)
+                                                        height: implicitHeight
                                                         readOnly: true
                                                         wrapMode: TextEdit.Wrap
+                                                        padding: 0
                                                         font.family: theme.monoFont
                                                         font.pixelSize: theme.textSize - 2
                                                         color: theme.foreground
                                                         background: null
                                                         text: win.activeTab === 3
-                                                              ? (backend.logText || qsTr("No logs yet."))
+                                                              ? win.filteredLogText()
                                                               : ""
+                                                        onTextChanged: Qt.callLater(logFlick.ensureFollow)
                                                     }
                                                 }
                                             }

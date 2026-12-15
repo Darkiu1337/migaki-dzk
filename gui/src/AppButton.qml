@@ -9,13 +9,31 @@ Item {
     property bool primary: false
     property bool danger: false
     property bool ghost: false
+    property bool compact: false
     property string tooltip: ""
+    property string accessibleName: ""
 
     signal clicked()
 
-    implicitWidth: Math.max(ghost ? 30 : 62, label.implicitWidth + (ghost ? 18 : 24))
+    implicitWidth: Math.max(compact ? (ghost ? 26 : 40) : (ghost ? 30 : 62),
+                            label.implicitWidth + (compact ? 10 : (ghost ? 18 : 24)))
     implicitHeight: 30
     opacity: enabled ? 1.0 : 0.42
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: btn.accessibleName.length > 0 ? btn.accessibleName : btn.text
+    Accessible.description: btn.tooltip.length > 0 ? btn.tooltip : (btn.enabled ? "" : qsTr("Disabled"))
+    Accessible.focusable: true
+
+    Keys.onReturnPressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
+    Keys.onEnterPressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
+    Keys.onSpacePressed: function(event) {
+        if (btn.enabled) { btn.clicked(); event.accepted = true }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -33,8 +51,8 @@ Item {
             return tap.pressed ? theme.surface
                                : (hover.hovered ? theme.surfaceHover : theme.surfaceRaised)
         }
-        border.width: (btn.primary || btn.danger || btn.ghost) ? 0 : 1
-        border.color: hover.hovered ? theme.borderStrong : theme.border
+        border.width: btn.activeFocus ? 2 : ((btn.primary || btn.danger || btn.ghost) ? 0 : 1)
+        border.color: btn.activeFocus ? theme.accent : (hover.hovered ? theme.borderStrong : theme.border)
     }
 
     Label {
@@ -53,7 +71,6 @@ Item {
 
     HoverHandler {
         id: hover
-        enabled: btn.enabled
         cursorShape: btn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
@@ -63,7 +80,7 @@ Item {
         onTapped: btn.clicked()
     }
 
-    ToolTip.visible: btn.tooltip.length > 0 && hover.hovered
+    ToolTip.visible: btn.tooltip.length > 0 && (hover.hovered || (btn.activeFocus && !btn.enabled))
     ToolTip.delay: 350
     ToolTip.text: btn.tooltip
 }

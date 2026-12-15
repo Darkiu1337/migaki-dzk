@@ -25,7 +25,15 @@ esac
 # layer_dir, shader_dir, wow64, wayland. Missing file/keys fall back to builtins below.
 MIGAKI_CONFIG="$HOME/.config/migaki/config.json"
 ak_config_get() {
-  python3 -c "import json,sys; print(json.load(open('$MIGAKI_CONFIG')).get('$1', '$2'))" 2>/dev/null || printf '%s' "$2"
+  python3 - "$MIGAKI_CONFIG" "$1" "$2" <<'PY' 2>/dev/null || printf '%s' "${2:-}"
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    val = data.get(sys.argv[2], sys.argv[3])
+    print("" if val is None else val)
+except Exception:
+    print(sys.argv[3])
+PY
 }
 
 # Shader dir: explicit env wins, then config shader_dir, then the repo checkout
@@ -176,28 +184,42 @@ ak_wayland_env() {
 # Never fails (missing pgrep/pkill included).
 # Example: ak_kill_strays "Spooky Milk Life" ; ak_kill_strays "nw --ozone-platform"
 ak_kill_strays() {
-  local token="$1" pat pids pid spared
+  # Clean up only processes of this game/session: matching the full game path
+  # in argv (Unix or Wine separators) or an NW.js child whose cwd is the game
+  # directory. Never kills generic processes like every NW.js app.
+  local token="$1" pids pid spared
   [ -n "$token" ] || return 0
-  command -v pgrep >/dev/null 2>&1 || return 0
+  case "$token" in
+    "nw --ozone-platform") return 0 ;;
+  esac
+  local py_pids
+  py_pids="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$token" <<'PY' 2>/dev/null || true
+import sys
+from core import process
+print(" ".join(str(p) for p in process.find_strays(sys.argv[1])))
+PY
+)"
+  [ -n "$py_pids" ] || return 0
   spared=" "
   pid=$$
   while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
     spared="$spared$pid "
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
   done
-  pat="[${token:0:1}]${token:1}"
-  pids="$(pgrep -f "$pat" 2>/dev/null || true)"
-  [ -z "$pids" ] && return 0
-  for pid in $pids; do
-    case "$spared" in *" $pid "*) continue ;; esac
-    kill -TERM "$pid" 2>/dev/null || true
+  local filtered="" _pid
+  for _pid in $py_pids; do
+    case "$spared" in *" $_pid "*) continue ;; esac
+    filtered="$filtered $_pid"
+  done
+  [ -n "$filtered" ] || return 0
+  for _pid in $filtered; do
+    kill -TERM "$_pid" 2>/dev/null || true
   done
   sleep 2
-  for pid in $pids; do
-    case "$spared" in *" $pid "*) continue ;; esac
-    if kill -0 "$pid" 2>/dev/null; then
+  for _pid in $filtered; do
+    if kill -0 "$_pid" 2>/dev/null; then
       ak_log "cleaned stray processes matching '$token'"
-      kill -KILL "$pid" 2>/dev/null || true
+      kill -KILL "$_pid" 2>/dev/null || true
     fi
   done
   return 0
@@ -458,7 +480,7 @@ ak_vkbasalt_env() {
     return 0
   fi
   local variant="$1"
-  local confdir="$HOME/.config/migaki"
+  local confdir="${MIGAKI_VKBASALT_CONF_DIR:-$HOME/.config/migaki}"
   mkdir -p "$confdir"
   local conf="$confdir/vkbasalt-${variant}.conf"
   local tmpconf="$confdir/.vkbasalt-${variant}.conf.$$"
@@ -820,173 +842,22 @@ ak_main_exe() {
   return 0
 }
 
-# Game/engine detection. Prints: engine|runner|confidence|root|detail
-# Engines: rpgmaker-mv, rpgmaker-xp (covers VX/VXAce), renpy-native,
-#   renpy-windows, unity-windows, unity-linux, godot, electron, tyrano,
-#   appimage, exe (generic Windows), elf (generic native), unknown.
-# Runners: proton, rpgmaker, native, ask.
-# Confidence: high, medium, low. Never fails (unknown is a valid outcome).
+# Game/engine detection — thin wrappers around core/detect.py (single source of
+# truth shared with the GUI). Output formats match the historical Bash helpers.
 ak_detect_engine() {
-  local target="$1" dir base
-  if [ -f "$target" ]; then
-    dir="$(dirname "$target")"
-  elif [ -d "$target" ]; then
-    dir="$target"
-  else
+  local target="${1:-}" out
+  if [ -z "$target" ] || { [ ! -f "$target" ] && [ ! -d "$target" ]; }; then
     printf 'unknown|ask|low|%s|no such path' "$target"
     return 0
   fi
-  base="$(basename "$dir")"
-
-  # RPGMaker MV/MZ (Chromium/NW.js). Marker is js/rpg_core.js (MV) or
-  # js/rmmz_core.js (MZ). Two shapes:
-  #   * <root>/www/index.html ...   -> game root as given
-  #   * <dir>/index.html + js/...   -> if <dir> is named "www" the user picked
-  #     the web subfolder and the game root is its parent; otherwise <dir> IS
-  #     the game root (MZ/MV desktop exports keep index.html + js/ at root).
-  if [ -f "$dir/www/index.html" ] \
-     && { [ -f "$dir/www/js/rpg_core.js" ] || [ -f "$dir/www/js/rmmz_core.js" ]; }; then
-    local _core="MV"
-    [ -f "$dir/www/js/rmmz_core.js" ] && _core="MZ"
-    printf 'rpgmaker-mv|rpgmaker|high|%s|RPGMaker %s markers' "$dir" "$_core"
-    return 0
+  out="$(env PYTHONPATH="$MIGAKI_ROOT" python3 -m core detect "$target" 2>/dev/null || true)"
+  if [ -n "$out" ]; then
+    printf '%s' "$out"
+  else
+    printf 'unknown|ask|low|%s|no such path' "$target"
   fi
-  if [ -f "$dir/index.html" ] \
-     && { [ -f "$dir/js/rpg_core.js" ] || [ -f "$dir/js/rmmz_core.js" ]; }; then
-    local _core="MV"
-    [ -f "$dir/js/rmmz_core.js" ] && _core="MZ"
-    if [ "$base" = "www" ]; then
-      printf 'rpgmaker-mv|rpgmaker|high|%s|RPGMaker %s markers (www/ depth)' "$(dirname "$dir")" "$_core"
-    else
-      printf 'rpgmaker-mv|rpgmaker|high|%s|RPGMaker %s desktop export' "$dir" "$_core"
-    fi
-    return 0
-  fi
-
-  # RPGMaker XP/VX/VXAce (RGSS data + ini).
-  if ls "$dir"/Data/*.rxdata >/dev/null 2>&1 || ls "$dir"/Data/*.rvdata >/dev/null 2>&1 || \
-     ls "$dir"/Data/*.rvdata2 >/dev/null 2>&1; then
-    if [ -f "$dir/Game.ini" ]; then
-      printf 'rpgmaker-xp|proton|high|%s|RGSS data + Game.ini (runs best under Proton)' "$dir"
-    else
-      printf 'rpgmaker-xp|proton|medium|%s|RGSS data without Game.ini' "$dir"
-    fi
-    return 0
-  fi
-
-  # Ren'Py (engine dirs decide native vs Windows).
-  if [ -d "$dir/renpy" ] && [ -d "$dir/game" ]; then
-    local sh launcher=""
-    for sh in "$dir"/*.sh; do
-      [ -f "$sh" ] && [ -x "$sh" ] && { launcher="$sh"; break; }
-    done
-    if [ -n "$launcher" ]; then
-      printf 'renpy-native|native|high|%s|RenPy distro with Linux launcher' "$dir"
-      return 0
-    fi
-    local exe
-    exe="$(ak_main_exe "$dir")"
-    if [ -n "$exe" ]; then
-      printf 'renpy-windows|proton|high|%s|RenPy Windows build (ANGLE-forced under Proton)' "$dir"
-      return 0
-    fi
-    printf 'renpy-unknown|ask|low|%s|RenPy layout, no runnable found' "$dir"
-    return 0
-  fi
-
-  # Unity (Data dir + runtime markers; .dll = Windows, .so = Linux).
-  local data
-  data="$(find "$dir" -maxdepth 1 -type d -name '*_Data' | head -n 1)"
-  if [ -n "$data" ]; then
-    if [ -f "$data/../GameAssembly.dll" ] || [ -f "$data/../GameAssembly.so" ] || \
-       [ -d "$data/../MonoBleedingEdge" ]; then
-      local exe
-      exe="$(ak_main_exe "$dir")"
-      if [ -n "$exe" ]; then
-        printf 'unity-windows|proton|high|%s|Unity IL2CPP/Mono bundle' "$dir"
-        return 0
-      fi
-    fi
-    local elf
-    elf="$(find "$dir" -maxdepth 1 -type f \( -iname '*.x86_64' -o -iname '*.x86' \) | head -n 1)"
-    if [ -z "$elf" ]; then
-      for f in "$dir"/*; do
-        if [ -f "$f" ] && [ -x "$f" ] && [ "${f##*.}" = "$f" ]; then elf="$f"; break; fi
-      done
-    fi
-    if [ -n "$elf" ]; then
-      printf 'unity-linux|native|high|%s|Unity Linux bundle' "$dir"
-      return 0
-    fi
-  fi
-
-  # Godot (.pck + engine binary).
-  if ls "$dir"/*.pck >/dev/null 2>&1; then
-    local exe
-    exe="$(ak_main_exe "$dir")"
-    if [ -n "$exe" ]; then
-      printf 'godot-windows|proton|medium|%s|Godot .pck + Windows exe' "$dir"
-      return 0
-    fi
-    printf 'godot|ask|low|%s|Godot data without a clear launcher' "$dir"
-    return 0
-  fi
-
-  # Electron / Chromium-app bundles.
-  if [ -d "$dir/resources" ] && ls "$dir"/resources/*.asar >/dev/null 2>&1; then
-    printf 'electron|proton|medium|%s|Electron bundle (filter support experimental)' "$dir"
-    return 0
-  fi
-
-  # KiriKiri visual novels (data.xp3 archives + Windows exe, DirectX-based).
-  if [ -f "$dir/data.xp3" ]; then
-    local kexe
-    kexe="$(ak_main_exe "$dir")"
-    if [ -n "$kexe" ]; then
-      printf 'kirikiri|proton|high|%s|KiriKiri bundle (DirectX, hookable)' "$dir"
-      return 0
-    fi
-  fi
-
-  # TyranoBuilder / web exports handled by the rpgmaker wrapper.
-  if [ -d "$dir/tyrano" ] && [ -d "$dir/data" ] && [ -f "$dir/index.html" ]; then
-    printf 'tyrano|rpgmaker|medium|%s|TyranoScript layout (filter unlikely)' "$dir"
-    return 0
-  fi
-
-  # AppImage.
-  local appimg
-  appimg="$(find "$dir" -maxdepth 1 -name '*.AppImage' 2>/dev/null | head -n 1)"
-  if [ -n "$appimg" ]; then
-    printf 'appimage|native|high|%s|AppImage bundle' "$dir"
-    return 0
-  fi
-
-  # Fallbacks by launcher kind.
-  if [ -f "$target" ]; then
-    case "$target" in
-      *.exe|*.EXE)
-        printf 'exe|proton|low|%s|unrecognized Windows executable' "$dir"
-        return 0
-        ;;
-    esac
-    if [ -x "$target" ]; then
-      printf 'elf|native|low|%s|unrecognized native executable' "$dir"
-      return 0
-    fi
-  fi
-  local exe
-  exe="$(ak_main_exe "$dir")"
-  if [ -n "$exe" ]; then
-    printf 'exe|proton|low|%s|unrecognized dir with Windows executable' "$dir"
-    return 0
-  fi
-  printf 'unknown|ask|low|%s|no recognizable game markers' "$dir"
-  return 0
 }
 
-# True when the file is a Windows PE (starts with the "MZ" magic). Reads only
-# the first two bytes, so a multi-GB .exe costs nothing.
 ak_is_windows_pe() {
   local magic
   [ -f "${1:-}" ] || return 1
@@ -994,154 +865,32 @@ ak_is_windows_pe() {
   [ "$magic" = "4d5a" ]
 }
 
-# Ren'Py distro helper: prints the Linux launcher (.sh) for a distro dir, or
-# nothing when the distro cannot actually run natively. Requires the Ren'Py
-# layout, an executable .sh (preferring the one whose stem pairs with a sibling
-# .py — Ren'Py's own naming), AND a lib/<platform>/ engine binary. A distro
-# that ships a .sh but no Linux payload (Windows-only build) fails here.
 ak_renpy_launcher() {
-  local dir="$1" sh="" stem py found eng lib plat
-  [ -d "$dir/renpy" ] && [ -d "$dir/game" ] || return 1
-  for py in "$dir"/*.py; do
-    [ -f "$py" ] || continue
-    stem="$(basename "$py" .py)"
-    if [ -f "$dir/$stem.sh" ] && [ -x "$dir/$stem.sh" ]; then
-      sh="$dir/$stem.sh"; break
-    fi
-  done
-  if [ -z "$sh" ]; then
-    for found in "$dir"/*.sh; do
-      [ -f "$found" ] && [ -x "$found" ] && { sh="$found"; break; }
-    done
-  fi
-  [ -n "$sh" ] || return 1
-  stem="$(basename "$sh" .sh)"
-  for plat in linux-x86_64 linux-i686 linux-aarch64 linux-armv7l; do
-    lib="$dir/lib/$plat"
-    [ -d "$lib" ] || continue
-    [ -x "$lib/$stem" ] && { printf '%s' "$sh"; return 0; }
-    for eng in "$lib"/*; do
-      [ -x "$eng" ] && [ ! -d "$eng" ] && { printf '%s' "$sh"; return 0; }
-    done
-  done
-  return 1
+  env PYTHONPATH="$MIGAKI_ROOT" python3 - "$1" <<'PY'
+import sys
+from core import detect
+p = detect.renpy_launcher(sys.argv[1])
+if p:
+    print(p)
+else:
+    raise SystemExit(1)
+PY
 }
 
-# The exact path a runner should be pointed at for a game: resolves the detected
-# engine's real launch target (Ren'Py native -> the Linux .sh; rpgmaker/tyrano
-# -> the game folder; Windows engines -> the main .exe). Prints the input
-# unchanged when the layout is unrecognized. Never fails.
 ak_launch_target() {
-  local target="$1" det engine root t
-  [ -n "$target" ] || { printf '%s' ""; return 0; }
-  det="$(ak_detect_engine "$target")"
-  engine="${det%%|*}"; det="${det#*|}"   # runner
-  det="${det#*|}"; det="${det#*|}"        # confidence, then root
-  root="${det%%|*}"
-  case "$engine" in
-    renpy-native)
-      t="$(ak_renpy_launcher "$root")" || t=""
-      printf '%s' "${t:-$target}"; return 0 ;;
-    rpgmaker-mv|tyrano)
-      printf '%s' "$root"; return 0 ;;
-    renpy-windows|unity-windows|rpgmaker-xp|kirikiri|electron|godot-windows|exe)
-      t="$(ak_main_exe "$root")"
-      [ -n "$t" ] || t="$target"
-      printf '%s' "${t:-$target}"; return 0 ;;
-    unity-linux|appimage|elf)
-      if [ -f "$target" ] && [ -x "$target" ]; then printf '%s' "$target"; return 0; fi
-      t="$(find "$root" -maxdepth 1 -name '*.AppImage' 2>/dev/null | head -n 1)"
-      if [ -z "$t" ]; then
-        for t in "$root"/*; do
-          if [ -f "$t" ] && [ -x "$t" ] && [ "${t##*.}" != "exe" ]; then break; fi
-          t=""
-        done
-      fi
-      printf '%s' "${t:-$target}"; return 0 ;;
-    *)
-      printf '%s' "$target"; return 0 ;;
-  esac
+  env PYTHONPATH="$MIGAKI_ROOT" python3 - "$1" <<'PY'
+import sys
+from core import detect
+sys.stdout.write(detect.launch_target(sys.argv[1]))
+PY
 }
 
-# Reconcile a chosen (path, runner): point the runner at a launchable target
-# and catch the native-runner-on-a-Windows-exe mistake. For a Ren'Py title the
-# runner is kept on native only when a Linux runtime exists; otherwise it is
-# routed to proton. A non-Ren'Py .exe under native warns (the caller offers the
-# proton switch). Prints: runner|target|severity|message  (severity ok|info|warn)
 ak_reconcile() {
-  local path="$1" runner="$2" det engine conf root detail
-  local target="$path" out_runner="$runner" sev="ok" msg=""
-
-  [ -n "$path" ] || { printf '%s|%s|warn|%s' "$runner" "$path" "No path given."; return 0; }
-  if [ ! -e "$path" ]; then
-    printf '%s|%s|warn|%s' "$runner" "$path" "Path does not exist."
-    return 0
+  local path="${1:-}" runner="${2:-}" out
+  out="$(env PYTHONPATH="$MIGAKI_ROOT" python3 -m core reconcile "$path" "$runner" 2>/dev/null || true)"
+  if [ -n "$out" ]; then
+    printf '%s' "$out"
+  else
+    printf '%s|%s|warn|Could not reconcile path.' "$runner" "$path"
   fi
-
-  det="$(ak_detect_engine "$path")"
-  IFS='|' read -r engine _ conf root detail <<<"$det"
-
-  case "$runner" in
-    native)
-      # Anything that isn't a runnable Linux file belongs on proton for Ren'Py,
-      # and is a mistake for other Windows engines.
-      local pe=0
-      if [ -f "$path" ] && ak_is_windows_pe "$path"; then
-        pe=1
-        target="$path"
-      else
-        target="$(ak_launch_target "$path")"
-        [ -n "$target" ] || target="$path"
-        if [ -f "$target" ] && ak_is_windows_pe "$target"; then pe=1; fi
-      fi
-      if [ "$pe" = "1" ] || [ ! -f "$target" ]; then
-        case "$engine" in
-          renpy-native)
-            local sh
-            sh="$(ak_renpy_launcher "$root")" || sh=""
-            if [ -n "$sh" ]; then
-              target="$sh"; sev="info"
-              msg="Ren'Py title with a Linux runtime — using $(basename "$target")."
-            else
-              out_runner="proton"; target="$(ak_main_exe "$root")"
-              [ -n "$target" ] || target="$path"
-              sev="info"; msg="Ren'Py build without a Linux runtime — routed to the proton runner."
-            fi ;;
-          renpy-windows|renpy-unknown)
-            out_runner="proton"; target="$(ak_main_exe "$root")"
-            [ -n "$target" ] || target="$path"
-            sev="info"; msg="Ren'Py Windows-only build — routed to the proton runner." ;;
-          *)
-            if [ "$pe" = "1" ]; then
-              sev="warn"
-              msg="That's a Windows .exe — the native runner only runs Linux binaries, so it won't launch. Switch to the proton runner."
-            else
-              sev="warn"
-              msg="No Linux executable found here — point the native runner at the game's launcher, or use the proton runner."
-            fi ;;
-        esac
-      elif [ "$target" != "$path" ]; then
-        sev="info"; msg="Using $(basename "$target")."
-      fi ;;
-    rpgmaker)
-      # rpgmaker always consumes the game folder.
-      if [ ! -d "$path" ] && [ -d "$root" ]; then
-        target="$root"; sev="info"
-        msg="rpgmaker needs the game folder — using $(basename "$target")."
-      else
-        target="$path"
-      fi ;;
-    *)
-      # proton (and anything else) runs a Windows executable: keep a .exe as
-      # given; a folder resolves to its main .exe.
-      if [ ! -f "$path" ]; then
-        target="$(ak_main_exe "$path")"
-        [ -n "$target" ] || target="$path"
-        if [ "$target" != "$path" ]; then
-          sev="info"; msg="Using $(basename "$target")."
-        fi
-      fi ;;
-  esac
-
-  printf '%s|%s|%s|%s' "$out_runner" "$target" "$sev" "$msg"
 }

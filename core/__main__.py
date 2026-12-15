@@ -102,6 +102,12 @@ def _command(args):
     return 0
 
 
+def _fail(reason):
+    _jprint({"ok": False, "error": reason})
+    print(f"error: {reason}", file=sys.stderr)
+    return 1
+
+
 def _add(args):
     from . import library, store
     data = {
@@ -122,40 +128,88 @@ def _add(args):
             "hook_mode": "unknown",
         },
     }
+    for field in list(data):
+        data[field] = library.normalize_field(field, data[field])
     reason = library.validate_entry(data)
     if reason:
-        print(f"error: {reason}", file=sys.stderr)
-        return 1
-    games = store.load_games()
-    print(store.new_game(games, data))
+        return _fail(reason)
+    holder = {}
+
+    def _insert(games):
+        reason = library.validate_entry(data, games=games)
+        if reason:
+            holder["error"] = reason
+            return
+        gid = store.unique_id(games, library.slugify(data.get("name", "")))
+        games[gid] = data
+        holder["gid"] = gid
+
+    store.mutate_games(_insert)
+    if holder.get("error"):
+        return _fail(holder["error"])
+    print(holder["gid"])
     return 0
 
 
 def _set(args):
-    from . import store
-    games = store.load_games()
-    if args.gid not in games:
-        print(f"error: unknown game id '{args.gid}'", file=sys.stderr)
-        return 1
-    games[args.gid][args.field] = args.value
-    store.save_games(games)
+    from . import library, store
+    reason = library.validate_field(args.field, args.value)
+    if reason:
+        return _fail(reason)
+    value = library.normalize_field(args.field, args.value)
+    result = {}
+
+    def _apply(games):
+        if args.gid not in games:
+            result["error"] = f"unknown game id '{args.gid}'"
+            return
+        candidate = dict(games[args.gid])
+        candidate[args.field] = value
+        reason = library.validate_entry(candidate, games=games, gid=args.gid)
+        if reason:
+            result["error"] = reason
+            return
+        games[args.gid] = candidate
+
+    store.mutate_games(_apply)
+    if result.get("error"):
+        return _fail(result["error"])
     return 0
 
 
 def _tset(args):
-    from . import store
-    games = store.load_games()
-    if args.gid not in games:
-        print(f"error: unknown game id '{args.gid}'", file=sys.stderr)
-        return 1
-    games[args.gid].setdefault("translate", {})[args.field] = args.value
-    store.save_games(games)
+    from . import library, store
+    reason = library.validate_translate_field(args.field, args.value)
+    if reason:
+        return _fail(reason)
+    value = library.normalize_field(args.field, args.value)
+    result = {}
+
+    def _apply(games):
+        if args.gid not in games:
+            result["error"] = f"unknown game id '{args.gid}'"
+            return
+        tr = games[args.gid].setdefault("translate", {})
+        if not isinstance(tr, dict):
+            result["error"] = "translate field is not an object."
+            return
+        tr[args.field] = value
+
+    store.mutate_games(_apply)
+    if result.get("error"):
+        return _fail(result["error"])
     return 0
 
 
 def _remove(args):
     from . import store
     store.remove_game(args.gid)
+    return 0
+
+
+def _list(args):
+    from . import store
+    _jprint({"games": store.load_games()})
     return 0
 
 
@@ -368,7 +422,7 @@ def _unren_action(args):
 
 
 def _rpgmaker_fix_pkg(args):
-    from . import detect, store, tools_rpgmaker
+    from . import detect, paths, store, tools_rpgmaker
     path = args.path or ""
     gid = args.gid or ""
     if gid and not path:
@@ -376,7 +430,9 @@ def _rpgmaker_fix_pkg(args):
         path = game.get("path", "")
     det = detect.detect_summary(path) if path else {}
     root = det.get("root") or (path if os.path.isdir(path) else os.path.dirname(path))
-    res = tools_rpgmaker.apply_package_fixes(root, game_id=gid)
+    res = tools_rpgmaker.apply_package_fixes(
+        root, game_id=gid, backup_dir=paths.BACKUPS_DIR
+    )
     _jprint(res)
     return 0 if res.get("ok") else 1
 
@@ -445,12 +501,15 @@ def _kill_strays(args):
 def _stop_session(args):
     from . import process, store
     game = store.load_games().get(args.gid)
+    res = {"ok": True, "error": ""}
     if game:
-        process.stop_session(game.get("path", ""), runner=game.get("runner", "proton"))
+        res = process.stop_session(game.get("path", ""), runner=game.get("runner", "proton"),
+                                   gid=args.gid)
     process.close_translator_browser()
     process.kill_orphan_browsers()
-    _jprint({"stopped": True})
-    return 0
+    _jprint({"stopped": bool(res.get("ok")), "ok": bool(res.get("ok")),
+             "error": res.get("error", "")})
+    return 0 if res.get("ok") else 1
 
 
 def _spawn_textbox(args):
@@ -467,7 +526,9 @@ def _threads_watch(args):
     cur = ((game.get("translate") or {}).get("thread") or "").strip()
     sys.path.insert(0, paths.TRANSLATE_DIR)
     try:
+        sys.path.insert(0, paths.TRANSLATE_DIR)
         from hook_client import clean_ja, parse_thread
+        from ws_bridge import authenticated_ws_url
         import websocket
     except Exception as exc:
         _jprint({"error": f"Translation dependencies missing: {exc}"})
@@ -502,7 +563,9 @@ def _threads_watch(args):
     try:
         while True:
             try:
-                ws = websocket.create_connection("ws://127.0.0.1:6677", timeout=10)
+                ws = websocket.create_connection(
+                    authenticated_ws_url("ws://127.0.0.1:6677"), timeout=10,
+                    suppress_origin=True)
             except Exception as exc:
                 print(json.dumps({"error": str(exc)}), flush=True)
                 time.sleep(2.0)
@@ -561,7 +624,10 @@ def _worker(_args):
             data = _TLS.capture[-1] if _TLS.capture else {}
             if not isinstance(data, dict):
                 data = {}
-            _emit({"id": req_id, "ok": (rc == 0), "data": data, "error": ""})
+            err = ""
+            if rc != 0:
+                err = str(data.get("error") or data.get("message") or "") or "command failed"
+            _emit({"id": req_id, "ok": (rc == 0), "data": data, "error": err})
         except Exception as exc:
             _emit({"id": req_id, "ok": False, "data": {}, "error": str(exc)})
         finally:
@@ -586,6 +652,52 @@ def _worker(_args):
             futures.add(fut)
             futures = {f for f in futures if not f.done()}
         concurrent.futures.wait(futures)
+    return 0
+
+
+def _translate_status(args):
+    from . import translate_settings
+    data = translate_settings.status(args.gid)
+    _jprint(data)
+    return 0
+
+
+def _translate_config_get(args):
+    from . import translate_settings
+    _jprint({"config": translate_settings.get_config()})
+    return 0
+
+
+def _translate_config_set(args):
+    from . import store, translate_settings
+    try:
+        cfg = translate_settings.set_config(args.key, args.value)
+    except (ValueError, store.StoreError) as exc:
+        return _fail(str(exc))
+    _jprint({"ok": True, "config": cfg})
+    return 0
+
+
+def _glossary_get(args):
+    from . import translate_settings
+    _jprint(translate_settings.get_glossary(args.gid))
+    return 0
+
+
+def _glossary_set(args):
+    from . import translate_settings
+    try:
+        raw = json.loads(args.json)
+    except ValueError as exc:
+        return _fail(f"invalid entries JSON: {exc}")
+    try:
+        res = translate_settings.save_glossary(
+            args.gid, raw,
+            expected_revision=getattr(args, "expected", None),
+            check_session=True)
+    except ValueError as exc:
+        return _fail(str(exc))
+    _jprint(res)
     return 0
 
 
@@ -636,6 +748,10 @@ def build_parser():
     p = sub.add_parser("remove")
     p.add_argument("gid")
     p.set_defaults(fn=_remove)
+
+    p = sub.add_parser("list")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_list)
 
     p = sub.add_parser("detect")
     p.add_argument("path")
@@ -752,6 +868,28 @@ def build_parser():
     p.add_argument("gid")
     p.set_defaults(fn=_threads_watch)
 
+    p = sub.add_parser("translate-status")
+    p.add_argument("gid")
+    p.set_defaults(fn=_translate_status)
+
+    p = sub.add_parser("translate-config-get")
+    p.set_defaults(fn=_translate_config_get)
+
+    p = sub.add_parser("translate-config-set")
+    p.add_argument("--key", required=True)
+    p.add_argument("--value", required=True)
+    p.set_defaults(fn=_translate_config_set)
+
+    p = sub.add_parser("glossary-get")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_glossary_get)
+
+    p = sub.add_parser("glossary-set")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--json", required=True)
+    p.set_defaults(fn=_glossary_set)
+    p.add_argument("--expected", default=None)
+
     p = sub.add_parser("worker")
     p.set_defaults(fn=_worker)
 
@@ -759,8 +897,13 @@ def build_parser():
 
 
 def main():
+    from . import store
     args = build_parser().parse_args()
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except (store.StoreError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -15,11 +15,13 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import stat
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import paths, store as _store
 from .library import slugify
 
 # ---------------------------------------------------------------------------
@@ -776,11 +778,17 @@ def _load_state(state_path: str | Path | None) -> dict:
 
 def _save_state(state_path: str | Path | None, data: dict) -> None:
     path = _state_path(state_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _store.save_json(str(path), data, backup=True)
+
+
+def _mutate_state(state_path: str | Path | None, mutator) -> dict:
+    path = str(_state_path(state_path))
+
+    def _apply(data):
+        _store.require_object(data, path)
+        mutator(data)
+
+    return _store.mutate_json(path, _apply, {}, backup=True)
 
 
 def _state_game(state: dict, slug: str) -> dict:
@@ -1780,9 +1788,82 @@ def inspect_plugin(game_dir: str | Path, plugin_meta: dict) -> tuple[bool, list[
     return file_ok and reg_ok, problems
 
 
+def _read_secure_token(path: str) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return ""
+        if st.st_mode & 0o077:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                return ""
+        raw = b""
+        while len(raw) < 4096:
+            chunk = os.read(fd, 512)
+            if not chunk:
+                break
+            raw += chunk
+        return raw.decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def _write_secure_token(path: str, token: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
+                               suffix=".tmp", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            fd = -1
+            f.write(token)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _live_editor_token():
+    """Shared local token for the Live Editor WebSocket (:6678)."""
+    env = os.environ.get("MIGAKI_LIVE_EDITOR_TOKEN", "")
+    if env:
+        return env
+    path = os.environ.get(
+        "MIGAKI_LIVE_EDITOR_TOKEN_FILE",
+        os.path.expanduser("~/.cache/migaki/live-editor.token"),
+    )
+    tok = _read_secure_token(path)
+    if tok:
+        return tok
+    tok = secrets.token_hex(24)
+    try:
+        _write_secure_token(path, tok)
+    except OSError:
+        pass
+    return tok
+
+
 def _expected_plugin_bytes(plugin_key: str, *, include_user_lang: bool = True) -> bytes:
     spec = PLUGINS[plugin_key]
     plugin_source = spec.source
+    if plugin_key == LIVE_EDITOR:
+        plugin_source = plugin_source.replace(
+            "__MIGAKI_LIVE_EDITOR_TOKEN__", _live_editor_token()
+        )
     if plugin_key == LIVE_EDITOR and include_user_lang:
         try:
             cfg_data = json.loads(Path(paths.CONFIG_JSON).read_text(encoding="utf-8"))
@@ -1830,6 +1911,7 @@ def sync_installed_plugins(
     except OSError:
         return []
 
+    _store.ensure_object_state(str(_state_path(state_path)))
     state = _load_state(state_path)
     slug = _game_key(root, game_id)
     rpg_map = state.get("rpgmaker") if isinstance(state.get("rpgmaker"), dict) else {}
@@ -1841,6 +1923,7 @@ def sync_installed_plugins(
     )
 
     updated: list[str] = []
+    plugin_updates: dict[str, dict] = {}
     include_user_lang = backup_dir is None and state_path is None
 
     for key, spec in PLUGINS.items():
@@ -1871,25 +1954,29 @@ def sync_installed_plugins(
         except OSError:
             continue
 
-        game_state = _state_game(state, slug)
-        plugins_dict = game_state.get("plugins")
-        if not isinstance(plugins_dict, dict):
-            plugins_dict = game_state["plugins"] = {}
-        entry = dict(plugins_dict.get(key)) if isinstance(plugins_dict.get(key), dict) else {}
-        entry.update({
+        plugin_updates[key] = {
             "name": spec.name,
             "plugin_path": _rel(plugin_target, root),
             "plugin_sha256": expected_sha,
             "plugins_js_path": _rel(plugins_js, root),
-        })
-        plugins_dict[key] = entry
-        game_state["game_dir"] = str(root)
+        }
         updated.append(key)
 
     if updated:
+        def _apply(st: dict) -> None:
+            game_state = _state_game(st, slug)
+            plugins_dict = game_state.get("plugins")
+            if not isinstance(plugins_dict, dict):
+                plugins_dict = game_state["plugins"] = {}
+            for key, dirty in plugin_updates.items():
+                entry = dict(plugins_dict.get(key)) if isinstance(plugins_dict.get(key), dict) else {}
+                entry.update(dirty)
+                plugins_dict[key] = entry
+            game_state["game_dir"] = str(root)
+
         try:
-            _save_state(state_path, state)
-        except OSError:
+            _mutate_state(state_path, _apply)
+        except (_store.StoreError, OSError):
             pass
     return updated
 
@@ -2150,16 +2237,18 @@ def toggle_plugin(
             "disabled_incompatible": [],
         }
 
-    state = _load_state(state_path)
     slug = _game_key(root, game_id)
-    game_state = _state_game(state, slug)
+    holder: dict = {}
 
-    if enabled:
-        result = _install_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
-    else:
-        result = _uninstall_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
+    def _apply(state: dict) -> None:
+        game_state = _state_game(state, slug)
+        if enabled:
+            holder["result"] = _install_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
+        else:
+            holder["result"] = _uninstall_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
 
-    _save_state(state_path, state)
+    _mutate_state(state_path, _apply)
+    result = holder["result"]
     result["active"] = _plugin_is_active(js_dir, plugin_key)
     return result
 
@@ -2172,17 +2261,21 @@ def apply_package_fixes(
 ) -> dict:
     """Apply ``package.json`` fixes and remember that this game was repaired."""
     root = Path(game_dir)
-    result = fix_package_json(root, backup_dir=backup_dir)
+    _store.ensure_object_state(str(_state_path(state_path)))
+    backups = Path(backup_dir) if backup_dir is not None else Path(paths.BACKUPS_DIR)
+    result = fix_package_json(root, backup_dir=backups)
     if result.get("ok"):
-        state = _load_state(state_path)
         slug = _game_key(root, game_id)
-        game_state = _state_game(state, slug)
-        game_state["game_dir"] = str(root)
-        package = game_state.get("package")
-        if not isinstance(package, dict):
-            package = game_state["package"] = {}
-        package["fixed"] = True
-        package["fixes"] = list(result.get("fixes") or [])
-        _save_state(state_path, state)
+
+        def _apply(state: dict) -> None:
+            game_state = _state_game(state, slug)
+            game_state["game_dir"] = str(root)
+            package = game_state.get("package")
+            if not isinstance(package, dict):
+                package = game_state["package"] = {}
+            package["fixed"] = True
+            package["fixes"] = list(result.get("fixes") or [])
+
+        _mutate_state(state_path, _apply)
     result["package_issues"] = inspect_package_json(root)
     return result

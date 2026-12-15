@@ -84,16 +84,6 @@ if [ -f "$GAMEPATH" ]; then
   GAMEPATH="$(dirname "$GAMEPATH")"
 fi
 [ -d "$GAMEPATH" ] || ak_die "game folder not found: $GAMEPATH"
-# rpgmaker-linux launches every game from its shared NW.js manifest
-# (packagefiles/package.json), so only the presence of a root package.json
-# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
-# existing manifests are never rewritten.
-if [ ! -f "$GAMEPATH/package.json" ]; then
-  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
-    --path "$GAMEPATH" >/dev/null 2>&1 || true
-fi
-RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
-ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 # --- translation plumbing: injected page hook + native :6677 relay ----------
 # The bundled NW.js is the normal build (no CDP), so we inject via the wrapper's
@@ -111,7 +101,10 @@ rpg_autoload_dir() {
 rpg_remove_hook() {
   local d
   d="$(rpg_autoload_dir 2>/dev/null || true)"
-  [ -n "$d" ] && rm -f "$d/migaki_hook.js" "$d/migaki_gs_fullscreen.js"
+  if [ -n "$d" ]; then
+    rm -f "$d/migaki_hook.js" "$d/migaki_gs_fullscreen.js"
+  fi
+  return 0
 }
 rpg_install_gs_fullscreen() {
   [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ] || return 0
@@ -144,17 +137,81 @@ rpg_install_gs_fullscreen() {
 JS
 }
 rpg_stop_bridge() {
-  pkill -f "[r]pgmaker_bridge.py" 2>/dev/null || true
+  # Match the relay by --gameid, falling back to --gamepath when the caller
+  # stopped without an id (both are passed at launch).
+  [ -n "$GAMEID" ] || [ -n "$GAMEPATH" ] || return 0
+  local pat
+  pat="$(python3 - "$GAMEID" "$GAMEPATH" <<'PY'
+import re, sys
+gid, gp = sys.argv[1], sys.argv[2]
+def esc(s):
+    return re.sub(r"([.^$*+?{}\[\]\\|()])", r"\\\1", s)
+if gid:
+    key, val = "--gameid", gid
+elif gp:
+    key, val = "--gamepath", gp
+else:
+    raise SystemExit(0)
+print(r"[r]pgmaker_bridge\.py.*" + key + r"[ =]" + esc(val)
+      + r"""($|[[:space:]"'])""")
+PY
+)"
+  [ -n "$pat" ] || return 0
+  pkill -f "$pat" 2>/dev/null || true
+  sleep 0.2
+  if pgrep -f "$pat" >/dev/null 2>&1; then
+    pkill -9 -f "$pat" 2>/dev/null || true
+    sleep 0.2
+  fi
+  local rc
+  if pgrep -f "$pat" >/dev/null 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  [ "$rc" -eq 1 ] || return 1
+  return 0
 }
 rpg_translate_start() {
   RPG_AUTOLOAD="$(rpg_autoload_dir)" || return 1
   RPG_HOOK_DST="$RPG_AUTOLOAD/migaki_hook.js"
   [ -f "$RPG_HOOK_SRC" ] || ak_die "translation hook missing: $RPG_HOOK_SRC"
   mkdir -p "$RPG_AUTOLOAD"
-  cp -f "$RPG_HOOK_SRC" "$RPG_HOOK_DST"
+  local _tok
+  _tok="$(env PYTHONPATH="$(dirname "$TRANSLATE_DIR")" python3 - "$TRANSLATE_DIR" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from ws_bridge import ensure_bridge_token
+print(ensure_bridge_token())
+PY
+)"
+  python3 - "$RPG_HOOK_SRC" "$RPG_HOOK_DST" "$_tok" <<'PY'
+import os, sys, tempfile
+src, dst, tok = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src, encoding="utf-8") as f:
+    t = f.read()
+t = t.replace("__MIGAKI_BRIDGE_TOKEN__", tok)
+parent = os.path.dirname(os.path.abspath(dst))
+os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(
+    prefix=os.path.basename(dst) + ".", suffix=".tmp", dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(t)
+    os.replace(tmp, dst)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+  unset _tok
   rpg_stop_bridge   # never two relays on :6677
   mkdir -p "$HOME/.cache/migaki"
-  nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 --gameid "$GAMEID" \
+  nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 \
+        --gameid "$GAMEID" --gamepath "$GAMEPATH" \
         >>"$HOME/.cache/migaki/rpgmaker-bridge.log" 2>&1 &
   RPG_BRIDGE_PID=$!
   ak_log "translation: hook installed, bridge on :6677 (pid $RPG_BRIDGE_PID)"
@@ -166,12 +223,31 @@ rpg_translate_cleanup() {
 }
 
 if [ "$CMD_MODE" = "stop" ]; then
-  ak_kill_strays "nw --ozone-platform"
-  rpg_stop_bridge
+  ak_kill_strays "$GAMEPATH"
+  rpg_stop_bridge || ak_die "stop: rpgmaker bridge still running"
   rpg_remove_hook
+  remaining="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$GAMEPATH" "$GAMEID" <<'PY'
+import sys
+from core import process
+print(" ".join(str(p) for p in process.session_stray_pids(
+    sys.argv[1], gameid=sys.argv[2])))
+PY
+)"
+  [ -z "$remaining" ] || ak_die "stop: processes remain: $remaining"
   ak_log "stop: rpgmaker session ended"
   exit 0
 fi
+
+# rpgmaker-linux launches every game from its shared NW.js manifest
+# (packagefiles/package.json), so only the presence of a root package.json
+# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
+# existing manifests are never rewritten.
+if [ ! -f "$GAMEPATH/package.json" ]; then
+  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
+    --path "$GAMEPATH" >/dev/null 2>&1 || true
+fi
+RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
+ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
 # A hook left behind by a crash must not load into an unrelated game.
 rpg_remove_hook
@@ -288,7 +364,7 @@ fi
 cd "$GAMEPATH"
 # No exec (EXIT trap restores the template); clear stale NW.js runtimes first
 # or a single-instance stale process would hijack this launch.
-ak_kill_strays "nw --ozone-platform"
+ak_kill_strays "$GAMEPATH"
 "${CMD[@]}"
 status=$?
 cleanup

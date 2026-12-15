@@ -265,6 +265,7 @@ Dialog {
                                     }
 
                                     AppSwitch {
+                                        label: modelData.title
                                         enabled: !backend.unrenBusy && !backend.toolsBusy
                                         checked: Boolean(root.tweaks && root.tweaks[modelData.key] && root.tweaks[modelData.key].active)
                                         onToggled: function(val) { backend.toggleTool(modelData.key, val) }

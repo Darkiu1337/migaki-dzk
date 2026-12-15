@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core import commands, detect, library, upscale
+from core import commands, detect, library, store, upscale
 
 
 def _write_fake_pe(path: Path, machine: int) -> None:
@@ -20,6 +20,19 @@ def _write_fake_pe(path: Path, machine: int) -> None:
     buf[0x80:0x84] = b"PE\0\0"
     struct.pack_into("<H", buf, 0x84, machine)
     path.write_bytes(bytes(buf))
+
+
+class UpscaleStateValidationTests(unittest.TestCase):
+    def test_set_filter_and_render_reject_non_object_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "upscale.json"
+            path.write_text("[]", encoding="utf-8")
+            with mock.patch("core.paths.UPSCALE_JSON", str(path)):
+                with self.assertRaises(store.StoreError):
+                    upscale.set_filter("game", "fsr")
+                with self.assertRaises(store.StoreError):
+                    upscale.set_render("game", "960x540")
+            self.assertEqual(path.read_text(encoding="utf-8"), "[]")
 
 
 class DetectTests(unittest.TestCase):
@@ -107,6 +120,37 @@ class DetectTests(unittest.TestCase):
             err = library.validate_entry({"runner": "native", "path": str(exe)})
             self.assertIsNotNone(err)
             self.assertIn("Windows .exe", err)
+
+
+class LibraryValidationEdgeTests(unittest.TestCase):
+    def test_newline_control_ids_name_and_nonfinite_alpha(self):
+        self.assertIsNone(library.validate_field("fps", "60"))
+        self.assertIsNone(library.validate_field("fps", "vsync"))
+        self.assertIsNotNone(library.validate_field("fps", "60\n"))
+        self.assertIsNotNone(library.validate_field("fps", "60\r"))
+        self.assertIsNone(library.validate_field("lang", "ja_JP.UTF-8"))
+        self.assertIsNone(library.validate_field("lang", ""))
+        self.assertIsNotNone(library.validate_field("lang", "ja_JP.UTF-8\n"))
+        self.assertIsNotNone(library.validate_id("game\n"))
+        self.assertIsNotNone(library.validate_id("game\x00"))
+        self.assertIsNone(library.validate_id("game-1"))
+        self.assertIsNotNone(library.validate_field("name", "Bad\nName"))
+        self.assertIsNotNone(library.validate_field("name", "Bad\x01Name"))
+        self.assertIsNotNone(library.validate_field("name", "   "))
+        self.assertIsNone(library.validate_field("hud_bg_alpha", "0.5"))
+        for bad in ("NaN", "nan", "inf", "-inf", "Infinity"):
+            self.assertIsNotNone(
+                library.validate_field("hud_bg_alpha", bad), bad
+            )
+
+    def test_bool_fields_align_with_allowed_fields(self):
+        self.assertTrue(library.BOOL_FIELDS)
+        self.assertLessEqual(library.BOOL_FIELDS, library.ALLOWED_FIELDS)
+        self.assertLessEqual(library.TRANSLATE_BOOL_FIELDS, library.TRANSLATE_FIELDS)
+        for field in library.BOOL_FIELDS:
+            self.assertIsNone(library.validate_field(field, "1"), field)
+            self.assertIsNone(library.validate_field(field, "0"), field)
+            self.assertIsNotNone(library.validate_field(field, "maybe"), field)
 
 
 class CommandAndUpscaleTests(unittest.TestCase):
