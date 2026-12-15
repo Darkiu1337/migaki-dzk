@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -76,7 +77,79 @@ class StoreStateTests(unittest.TestCase):
         path = self.tmp / "glossary.json"
         self.assertTrue(g.save(str(path)))
         self.assertEqual(json.loads(path.read_text())["entries"]["凛桜"]["en"], "Rio")
-        self.assertEqual(names.glossary_path("../evil").rsplit("/", 1)[-1], "evil.json")
+        home = self.tmp / "home"
+        home.mkdir()
+        with mock.patch.object(names, "glossary_path",
+                               return_value=str(self.tmp / "glossary" / "evil.json")):
+            self.assertEqual(names.glossary_path("../evil").rsplit("/", 1)[-1], "evil.json")
+        # Also exercise the real path helper with an isolated HOME so it can
+        # never create ~/.config/migaki/glossary.
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            p = names.glossary_path("../evil")
+        self.assertTrue(p.startswith(str(home)))
+        self.assertEqual(p.rsplit("/", 1)[-1], "evil.json")
+        self.assertTrue((home / ".config" / "migaki" / "glossary").is_dir())
+
+    def test_concurrent_tools_state_preserves_games(self):
+        state = self.tmp / "tools_state.json"
+        jobs = []
+        roots = []
+        for i in range(4):
+            root = self.tmp / f"game-{i}"
+            (root / "game").mkdir(parents=True)
+            roots.append(root)
+            code = (
+                "import sys; from core import tools_unren as t; "
+                "r = t.toggle_tweak(sys.argv[1], t.TWEAK_DEV, True, "
+                "state_path=sys.argv[2]); "
+                "assert r['ok'], r"
+            )
+            env = dict(os.environ, PYTHONPATH=str(ROOT),
+                       HOME=str(self.tmp / "home"))
+            jobs.append(subprocess.Popen(
+                [sys.executable, "-c", code, str(root), str(state)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        for proc in jobs:
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 0, out + err)
+        data = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["renpy"]), 4)
+        for root in roots:
+            self.assertIn(root.name, data["renpy"])
+            self.assertIn("unren_dev",
+                          data["renpy"][root.name]["unren"]["tweaks"])
+
+    def test_concurrent_rpgmaker_tools_state_preserves_games(self):
+        state = self.tmp / "rpg-tools_state.json"
+        jobs = []
+        for i in range(3):
+            root = self.tmp / f"rpg-{i}"
+            (root / "www" / "js" / "plugins").mkdir(parents=True)
+            (root / "www" / "index.html").write_text("<html></html>", encoding="utf-8")
+            (root / "www" / "js" / "plugins.js").write_text(
+                "var $plugins =\n[\n];\n", encoding="utf-8")
+            backup = self.tmp / f"rpg-backup-{i}"
+            code = (
+                "import sys; from core import tools_rpgmaker as t; "
+                "r = t.toggle_plugin(sys.argv[1], 'hide_textbox', True, "
+                "game_id=sys.argv[3], state_path=sys.argv[2], "
+                "backup_dir=sys.argv[4]); assert r['ok'], r"
+            )
+            env = dict(os.environ, PYTHONPATH=str(ROOT),
+                       HOME=str(self.tmp / "home"))
+            jobs.append(subprocess.Popen(
+                [sys.executable, "-c", code, str(root), str(state),
+                 f"rpg-id-{i}", str(backup)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True))
+        for proc in jobs:
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 0, out + err)
+        data = json.loads(state.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["rpgmaker"]), 3)
+        for i in range(3):
+            self.assertIn("hide_textbox",
+                          data["rpgmaker"][f"rpg-id-{i}"]["plugins"])
 
     def test_harvest_hooks_respects_env_library(self):
         lib = self.tmp / "games.json"

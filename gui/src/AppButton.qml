@@ -19,7 +19,7 @@ Item {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: btn.text
-    Accessible.description: btn.tooltip
+    Accessible.description: btn.tooltip.length > 0 ? btn.tooltip : (btn.enabled ? "" : qsTr("Disabled"))
     Accessible.focusable: true
 
     Keys.onReturnPressed: function(event) {
@@ -68,7 +68,6 @@ Item {
 
     HoverHandler {
         id: hover
-        enabled: btn.enabled
         cursorShape: btn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
 
@@ -78,7 +77,7 @@ Item {
         onTapped: btn.clicked()
     }
 
-    ToolTip.visible: btn.tooltip.length > 0 && hover.hovered
+    ToolTip.visible: btn.tooltip.length > 0 && (hover.hovered || (btn.activeFocus && !btn.enabled))
     ToolTip.delay: 350
     ToolTip.text: btn.tooltip
 }

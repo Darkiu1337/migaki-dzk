@@ -1,9 +1,12 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -14,6 +17,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <sys/stat.h>
 
 #include "backend.h"
 #include "filepicker.h"
@@ -37,14 +41,136 @@ public:
     }
 };
 
+class EnvGuard {
+public:
+    explicit EnvGuard(const char *name)
+        : m_name(name), m_had(qEnvironmentVariableIsSet(name)), m_old(qgetenv(name)) {}
+    ~EnvGuard() {
+        if (m_had)
+            qputenv(m_name.constData(), m_old);
+        else
+            qunsetenv(m_name.constData());
+    }
+    void set(const QByteArray &value) { qputenv(m_name.constData(), value); }
+    void unset() { qunsetenv(m_name.constData()); }
+
+private:
+    QByteArray m_name;
+    bool m_had = false;
+    QByteArray m_old;
+};
+
+bool writeTextFile(const QString &path, const QByteArray &data) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(data) == data.size();
+}
+
+QByteArray readTextFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
+}
+
+QString makeExe(const QString &dir, const QString &name = "Game.exe") {
+    const QString path = dir + "/" + name;
+    writeTextFile(path, "MZ");
+    return path;
+}
+
+bool addGameViaBackend(Backend &backend, const QString &name, const QString &path,
+                       const QString &runner = "proton") {
+    backend.resetAddDraft();
+    backend.setAddDraftField("name", name);
+    backend.setAddDraftField("path", path);
+    backend.setAddDraftField("runner", runner);
+    return backend.commitAddGame();
+}
+
+QPair<bool, QByteArray> sendRawHttp(quint16 port, const QByteArray &request,
+                                    int waitMs = 2000) {
+    QTcpSocket sock;
+    sock.connectToHost(QHostAddress::LocalHost, port);
+    if (!sock.waitForConnected(waitMs))
+        return {false, {}};
+    sock.write(request);
+    sock.flush();
+    QByteArray out;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < waitMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        out.append(sock.readAll());
+        if (out.contains("\r\n\r\n") || sock.state() == QAbstractSocket::UnconnectedState)
+            break;
+    }
+    out.append(sock.readAll());
+    return {true, out};
+}
+
+struct TranslatorRemover {
+    Translator *translator = nullptr;
+    ~TranslatorRemover() {
+        if (translator && QCoreApplication::instance())
+            QCoreApplication::removeTranslator(translator);
+    }
+};
+
+void typeIntoWindow(QWindow *win, const QString &text) {
+    for (const QChar ch : text) {
+        const int key = ch == QLatin1Char('-') ? Qt::Key_Minus
+                                              : ch.toUpper().unicode();
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, QString(ch));
+        QCoreApplication::sendEvent(win, &press);
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, QString(ch));
+        QCoreApplication::sendEvent(win, &release);
+    }
+}
+
+QQuickItem *findVisualItem(QQuickItem *root, const QString &name) {
+    if (!root)
+        return nullptr;
+    if (root->objectName() == name)
+        return root;
+    for (QQuickItem *child : root->childItems()) {
+        if (QQuickItem *found = findVisualItem(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 class MigakiTests : public QObject {
     Q_OBJECT
 
+private:
+    QTemporaryDir *m_home = nullptr;
+    bool m_hadHome = false;
+    QByteArray m_oldHome;
+
 private slots:
     void initTestCase() {
         QQuickStyle::setStyle("Material");
+        m_hadHome = qEnvironmentVariableIsSet("HOME");
+        m_oldHome = qgetenv("HOME");
+        m_home = new QTemporaryDir();
+        QVERIFY(m_home->isValid());
+        const QString homeDir = m_home->path() + "/home";
+        QVERIFY(QDir().mkpath(homeDir));
+        qputenv("HOME", QFile::encodeName(homeDir));
+    }
+
+    void cleanupTestCase() {
+        if (m_hadHome)
+            qputenv("HOME", m_oldHome);
+        else
+            qunsetenv("HOME");
+        delete m_home;
+        m_home = nullptr;
     }
 
     void themeReadsLightAndDarkPalettes() {
@@ -331,16 +457,89 @@ private slots:
         QVERIFY(play->property("activeFocusOnTab").toBool());
         QObject *dialogs = win->findChild<QObject *>("dialogs");
         QVERIFY(dialogs != nullptr);
-        QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
-        QObject *settingsDlg = win->findChild<QObject *>("settingsDialog");
-        QVERIFY(settingsDlg != nullptr);
-        QTRY_VERIFY(settingsDlg->property("visible").toBool());
-        QTest::qWait(60);
-        QVERIFY2(settingsDlg->property("width").toDouble() <= 680.0 - 20.0,
-                 "settings dialog wider than minimum window");
-        QVERIFY2(settingsDlg->property("height").toDouble() <= 500.0 - 20.0,
-                 "settings dialog taller than minimum window");
-        QVERIFY(QMetaObject::invokeMethod(settingsDlg, "close"));
+
+        auto verifyDialog = [&](const char *dlgName, const char *flickName, const char *initialFocus,
+                                const char *lastControl, bool expectScroll, const char *openMethod) {
+            QVERIFY2(QMetaObject::invokeMethod(dialogs, openMethod), dlgName);
+            QObject *dlg = win->findChild<QObject *>(dlgName);
+            QVERIFY2(dlg != nullptr, dlgName);
+            QTRY_VERIFY_WITH_TIMEOUT(dlg->property("visible").toBool(), 2000);
+            QTest::qWait(100);
+            const double x = dlg->property("x").toDouble();
+            const double y = dlg->property("y").toDouble();
+            const double w = dlg->property("width").toDouble();
+            const double h = dlg->property("height").toDouble();
+            QVERIFY2(w > 200.0, qPrintable(QString("%1 width too small: %2").arg(dlgName).arg(w)));
+            QVERIFY2(h > 200.0, qPrintable(QString("%1 collapsed: height=%2").arg(dlgName).arg(h)));
+            QVERIFY2(x >= -1.0, qPrintable(QString("%1 off-screen x=%2").arg(dlgName).arg(x)));
+            QVERIFY2(y >= -1.0, qPrintable(QString("%1 off-screen y=%2").arg(dlgName).arg(y)));
+            QVERIFY2(x + w <= win->width() + 1.0,
+                     qPrintable(QString("%1 wider than window: x+w=%2").arg(dlgName).arg(x + w)));
+            QVERIFY2(y + h <= win->height() + 1.0,
+                     qPrintable(QString("%1 taller than window: y+h=%2").arg(dlgName).arg(y + h)));
+
+            auto *flick = win->findChild<QQuickItem *>(flickName);
+            QVERIFY2(flick != nullptr, flickName);
+            QVERIFY2(flick->height() > 120.0, qPrintable(QString("%1 flick collapsed").arg(flickName)));
+            QCOMPARE(flick->property("implicitHeight").toDouble(), flick->height());
+            QVERIFY2(flick->property("contentHeight").toDouble() >= flick->height() - 1.0,
+                     qPrintable(QString("%1 content shorter than viewport").arg(flickName)));
+            const QPointF ftl = flick->mapToScene(QPointF(0, 0));
+            const QPointF fbr = flick->mapToScene(QPointF(flick->width(), flick->height()));
+            QVERIFY2(ftl.y() >= y - 1.0 && fbr.y() <= y + h + 1.0,
+                     qPrintable(QString("%1 Flickable escapes dialog").arg(flickName)));
+            QVERIFY2(ftl.x() >= x - 1.0 && fbr.x() <= x + w + 1.0,
+                     qPrintable(QString("%1 Flickable wider than dialog").arg(flickName)));
+
+            auto *first = win->findChild<QQuickItem *>(initialFocus);
+            QVERIFY2(first != nullptr, initialFocus);
+            QTRY_VERIFY_WITH_TIMEOUT(first->hasActiveFocus(), 1500);
+            if (QString(dlgName) == "settingsDialog" || QString(dlgName) == "addDialog") {
+                QQuickItem *beforeTab = win->activeFocusItem();
+                QTest::keyClick(win, Qt::Key_Tab);
+                QTest::qWait(50);
+                QVERIFY2(win->activeFocusItem() != nullptr, dlgName);
+                QVERIFY2(win->activeFocusItem() != beforeTab,
+                         qPrintable(QString("%1 Tab did not move focus").arg(dlgName)));
+            }
+
+            if (QString(dlgName) == "settingsDialog") {
+                auto *prefixField = win->findChild<QQuickItem *>("settingsPrefixField");
+                QVERIFY(prefixField != nullptr);
+                prefixField->forceActiveFocus();
+                QTest::qWait(30);
+                typeIntoWindow(win, "x");
+                QTest::qWait(20);
+                QCOMPARE(prefixField->property("text").toString(), QString("x"));
+                QTest::keyClick(win, Qt::Key_Return);
+                QTest::qWait(80);
+                QCOMPARE(prefixField->property("text").toString(), QString());
+            }
+
+            auto *last = win->findChild<QQuickItem *>(lastControl);
+            QVERIFY2(last != nullptr, lastControl);
+            last->forceActiveFocus();
+            QTest::qWait(120);
+            QVERIFY2(last->hasActiveFocus(), lastControl);
+            const QPointF ltl = last->mapToScene(QPointF(0, 0));
+            const QPointF lbr = last->mapToScene(QPointF(last->width(), last->height()));
+            QVERIFY2(ltl.y() >= -1.0 && lbr.y() <= win->height() + 1.0,
+                     qPrintable(QString("%1 last control outside window: y=%2..%3")
+                                    .arg(dlgName).arg(ltl.y()).arg(lbr.y())));
+            QVERIFY2(ltl.x() >= -1.0 && lbr.x() <= win->width() + 1.0, dlgName);
+            if (expectScroll) {
+                QVERIFY2(flick->property("contentY").toDouble() > 0.0,
+                         qPrintable(QString("%1 did not scroll to focused last control").arg(dlgName)));
+            }
+            QTest::keyClick(win, Qt::Key_Escape);
+            QTRY_VERIFY_WITH_TIMEOUT(!dlg->property("visible").toBool(), 1500);
+        };
+
+        verifyDialog("settingsDialog", "settingsFlick", "themeCombo", "settingsCloseButton", true,
+                     "openSettings");
+        verifyDialog("helpDialog", "helpFlick", "helpCloseButton", "helpCloseButton", false,
+                     "toggleHelp");
+        verifyDialog("addDialog", "addFlick", "addPathField", "addSubmitButton", false, "openAdd");
     }
 
     void mainWindowLoadsWithoutQmlWarnings() {
@@ -465,8 +664,1080 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable("QML warnings after opening dialogs:\n" + warnings.join("\n")));
     }
 
+    void backendLogsSelectionRotationAndClear() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exeA = makeExe(gameDir.path(), "A.exe");
+        const QString exeB = makeExe(gameDir.path(), "B.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Alpha", exeA));
+        const QString gidA = backend.selectedGid();
+        QVERIFY(addGameViaBackend(backend, "Beta", exeB));
+        const QString gidB = backend.selectedGid();
+        QVERIFY(gidA != gidB);
+        const QString logDir = cfg.path() + "/logs";
+        QVERIFY(writeTextFile(logDir + "/" + gidA + ".log", "alpha old\n"));
+        QVERIFY(writeTextFile(logDir + "/" + gidB + ".log", "beta old\n"));
+
+        QSignalSpy logSpy(&backend, &Backend::logChanged);
+        backend.selectGame(gidA);
+        QCOMPARE(backend.logText(), QString("alpha old\n"));
+        logSpy.clear();
+        backend.selectGame(gidB);
+        QCOMPARE(backend.logText(), QString("beta old\n"));
+        QVERIFY(logSpy.count() >= 1);
+
+        backend.clearLog();
+        QCOMPARE(backend.logText(), QString());
+        QVERIFY(readTextFile(logDir + "/" + gidB + ".log").isEmpty());
+
+        // Rotation at 1 MiB and in-memory tail cap.
+        const qint64 kMax = 1024 * 1024;
+        const QByteArray nearMax(static_cast<qsizetype>(kMax) - 16, 'A');
+        backend.appendLog(QString::fromLatin1(nearMax), true, gidB);
+        backend.appendLog("0123456789abcdefg", true, gidB);
+        QVERIFY(QFileInfo::exists(logDir + "/" + gidB + ".log.1"));
+        QCOMPARE(QFileInfo(logDir + "/" + gidB + ".log").size(), qint64(17));
+        QCOMPARE(QFileInfo(logDir + "/" + gidB + ".log.1").size(), kMax - 16);
+
+        QVERIFY(writeTextFile(logDir + "/" + gidA + ".log", QByteArray(200000, 'B')));
+        backend.selectGame(gidA);
+        QVERIFY(backend.logText().size() <= 120000);
+        QVERIFY(backend.logText().endsWith("BBBB"));
+
+        QVERIFY(writeTextFile(logDir + "/" + gidB + ".log", "beta again\n"));
+        backend.selectGame(gidB);
+        QCOMPARE(backend.logText(), QString("beta again\n"));
+        logSpy.clear();
+        QVERIFY(backend.removeSelectedGame());
+        QCOMPARE(backend.selectedGid(), gidA);
+        QVERIFY(logSpy.count() >= 1);
+        QVERIFY(backend.logText().size() <= 120000);
+        QVERIFY(backend.logText().endsWith("BBBB"));
+    }
+
+    void backendTranslationStatusAndGlossaryPerGame() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exeA = makeExe(gameDir.path(), "A.exe");
+        const QString exeB = makeExe(gameDir.path(), "B.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Alpha", exeA));
+        const QString gidA = backend.selectedGid();
+        QVERIFY(addGameViaBackend(backend, "Beta", exeB));
+        const QString gidB = backend.selectedGid();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading() && backend.glossaryGid() == gidB, 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.translationStatus().value("gid").toString(), gidB, 6000);
+        QVERIFY(!backend.translationStatusLoading());
+        QVERIFY(!backend.translationStatusStale());
+
+        backend.selectGame(gidA);
+        QCOMPARE(backend.glossaryGid(), gidA);
+        QVERIFY(backend.glossaryEntries().isEmpty());
+        QVERIFY(backend.translationStatus().isEmpty());
+        QVERIFY(backend.translationStatusLoading());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.translationStatus().value("gid").toString(), gidA, 6000);
+
+        QSignalSpy saveSpy(&backend, &Backend::glossarySaveFinished);
+        backend.saveGlossary(R"([{"ja":"凛","en":"Rin","source":"user"}])");
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
+        QCOMPARE(saveSpy.at(0).at(0).toBool(), true);
+        QCOMPARE(saveSpy.at(0).at(2).toString(), gidA);
+        QCOMPARE(backend.glossaryEntries().size(), 1);
+        QCOMPARE(backend.glossaryEntries().at(0).toMap().value("en").toString(), QString("Rin"));
+
+        // Too-long entry is rejected without changing entries.
+        saveSpy.clear();
+        QJsonArray longArr;
+        QJsonObject longObj;
+        longObj.insert("ja", "桜");
+        longObj.insert("en", QString(201, 'x'));
+        longArr.append(longObj);
+        backend.saveGlossary(QString::fromUtf8(QJsonDocument(longArr).toJson()));
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 2000);
+        QCOMPARE(saveSpy.at(0).at(0).toBool(), false);
+        QVERIFY(backend.toastIsError());
+        QCOMPARE(backend.glossaryEntries().size(), 1);
+        QVERIFY(backend.glossaryEntries().at(0).toMap().value("ja").toString() == QString("凛"));
+
+        // Second game starts with an empty glossary and independent entries.
+        backend.selectGame(gidB);
+        QCOMPARE(backend.glossaryGid(), gidB);
+        QVERIFY(backend.glossaryEntries().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
+        QCOMPARE(backend.glossaryEntries().size(), 0);
+        saveSpy.clear();
+        backend.saveGlossary(R"([{"ja":"桜","en":"Sakura","source":"user"}])");
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
+        QCOMPARE(saveSpy.at(0).at(0).toBool(), true);
+
+        backend.selectGame(gidA);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
+        QCOMPARE(backend.glossaryEntries().size(), 1);
+        QCOMPARE(backend.glossaryEntries().at(0).toMap().value("ja").toString(), QString("凛"));
+
+        saveSpy.clear();
+        backend.saveGlossary("{not json");
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 2000);
+        QCOMPARE(saveSpy.at(0).at(0).toBool(), false);
+        QVERIFY(backend.glossaryError().length() > 0);
+    }
+
+    void backendCorruptionRecoveryAndMissingPathEdits() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exe = makeExe(gameDir.path(), "Game.exe");
+        const QString exe2 = makeExe(gameDir.path(), "Other.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Corrupt Test", exe));
+        const QString gid = backend.selectedGid();
+        const QString gamesPath = backend.gamesJsonPath();
+        const QString cfgPath = backend.configJsonPath();
+        const QString upPath = backend.upscaleJsonPath();
+
+        // M2: non-path fields remain editable even when the path is missing.
+        QVERIFY(QFile::remove(exe));
+        backend.reloadFromDisk();
+        QCOMPARE(backend.selectedGid(), gid);
+        QCOMPARE(backend.selectedGame().value("pathMissing").toBool(), true);
+        QVERIFY(backend.updateField("variant", "M"));
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+        QVERIFY(readTextFile(gamesPath).contains("\"variant\": \"M\""));
+        QVERIFY(!backend.updateField("path", gameDir.path() + "/missing.exe"));
+        QCOMPARE(backend.selectedGame().value("path").toString(), exe);
+        QVERIFY(backend.updateField("name", "Renamed Missing"));
+        QCOMPARE(backend.selectedGame().value("name").toString(), QString("Renamed Missing"));
+        const QByteArray goodGames = readTextFile(gamesPath);
+        QVERIFY(writeTextFile(gamesPath + ".bak", goodGames));
+
+        // Corrupt games.json refuses overwrites and keeps the corrupt file intact.
+        QVERIFY(writeTextFile(gamesPath, "{broken"));
+        backend.dismissToast();
+        backend.resetAddDraft();
+        backend.setAddDraftField("name", "Blocked Add");
+        backend.setAddDraftField("path", exe2);
+        backend.setAddDraftField("runner", "proton");
+        QVERIFY(!backend.commitAddGame());
+        QCOMPARE(backend.totalGameCount(), 1);
+        QVERIFY(!backend.addDraft().value("error").toString().isEmpty());
+        QCOMPARE(readTextFile(gamesPath), QByteArray("{broken"));
+        QVERIFY(backend.corruptStores().contains("games"));
+        backend.dismissToast();
+        QVERIFY(!backend.updateField("variant", "Soft_L"));
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+        QCOMPARE(readTextFile(gamesPath), QByteArray("{broken"));
+
+        backend.restoreBackup("games");
+        QVERIFY(!backend.corruptStores().contains("games"));
+        QCOMPARE(backend.selectedGid(), gid);
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+
+        // Corrupt config.json and upscale.json are surfaced and recoverable.
+        QJsonObject cfgBak;
+        cfgBak.insert("prefix", gameDir.path());
+        cfgBak.insert("language", "en");
+        QVERIFY(writeTextFile(cfgPath + ".bak", QJsonDocument(cfgBak).toJson()));
+        QVERIFY(writeTextFile(cfgPath, "{bad"));
+        QJsonObject upBak;
+        upBak.insert("games", QJsonObject{});
+        QVERIFY(writeTextFile(upPath + ".bak", QJsonDocument(upBak).toJson()));
+        QVERIFY(writeTextFile(upPath, "{bad"));
+        backend.reloadFromDisk();
+        QVERIFY(backend.corruptStores().contains("config"));
+        QVERIFY(backend.corruptStores().contains("upscale"));
+        QCOMPARE(backend.settings().value("prefix").toString(), gameDir.path());
+        backend.dismissToast();
+        QVERIFY(!backend.saveSetting("prefix", gameDir.path()));
+        QCOMPARE(backend.settings().value("prefix").toString(), gameDir.path());
+        QVERIFY(!backend.updateUpscaleFilter("fsr"));
+        QCOMPARE(readTextFile(upPath), QByteArray("{bad"));
+        backend.restoreBackup("config");
+        QVERIFY(!backend.corruptStores().contains("config"));
+        QCOMPARE(backend.settings().value("prefix").toString(), gameDir.path());
+        backend.restoreBackup("upscale");
+        QVERIFY(!backend.corruptStores().contains("upscale"));
+    }
+
+    void backendUsesSharedStoreLock() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exe = makeExe(gameDir.path(), "Lock.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Lock Game", exe));
+        const QString lockPath = backend.gamesJsonPath() + ".lock";
+        const QString marker = cfg.path() + "/lock-held";
+        QProcess locker;
+        const QString script =
+            "import fcntl,os,sys,time\n"
+            "fd=os.open(sys.argv[1], os.O_CREAT|os.O_RDWR, 0o600)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "open(sys.argv[2],'w').write('1')\n"
+            "time.sleep(0.45)\n";
+        locker.start("python3", {"-c", script, lockPath, marker});
+        QVERIFY(locker.waitForStarted(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(marker), 3000);
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(backend.updateField("variant", "M"));
+        QVERIFY2(timer.elapsed() >= 200,
+                 qPrintable(QString("GUI write did not wait for flock: %1ms").arg(timer.elapsed())));
+        QVERIFY(locker.waitForFinished(3000));
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+    }
+
+    void backendWatcherReloadsExternalAndIgnoresToolsState() {
+        QTemporaryDir base;
+        QTemporaryDir gameDir;
+        const QString cfgPath = base.path() + "/cfgdir";
+        const QString exe = makeExe(gameDir.path(), "Watch.exe");
+        const QString exe2 = makeExe(gameDir.path(), "Other.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfgPath, &picker);
+        QVERIFY(addGameViaBackend(backend, "Watch Game", exe));
+        const QString gid = backend.selectedGid();
+        const QString gamesPath = backend.gamesJsonPath();
+
+        // External edit during the own-save guard must be re-scheduled, not lost.
+        QJsonObject root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        QJsonObject games = root.value("games").toObject();
+        QJsonObject external;
+        external.insert("name", "External Game");
+        external.insert("runner", "proton");
+        external.insert("path", exe2);
+        games.insert("external-game", external);
+        root.insert("games", games);
+        QVERIFY(writeTextFile(gamesPath, QJsonDocument(root).toJson()));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalGameCount(), 2, 5000);
+
+        backend.dismissToast();
+        QVERIFY(writeTextFile(cfgPath + "/tools_state.json", "{}"));
+        QTest::qWait(450);
+        QCOMPARE(backend.totalGameCount(), 2);
+        QVERIFY(backend.toastMessage().isEmpty());
+
+        QTest::qWait(1000);
+        root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        games = root.value("games").toObject();
+        QJsonObject g = games.value(gid).toObject();
+        g.insert("name", "Watched Rename");
+        games.insert(gid, g);
+        root.insert("games", games);
+        QVERIFY(writeTextFile(gamesPath, QJsonDocument(root).toJson()));
+        QTRY_COMPARE_WITH_TIMEOUT(backend.selectedGame().value("name").toString(),
+                                  QString("Watched Rename"), 4000);
+    }
+
+    void backendRefetchesBeforeMutationAndRedetectRefusesCorrupt() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exe = makeExe(gameDir.path(), "Refetch.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Refetch Game", exe));
+        const QString gid = backend.selectedGid();
+        const QString gamesPath = backend.gamesJsonPath();
+
+        QJsonObject root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        QJsonObject games = root.value("games").toObject();
+        QJsonObject g = games.value(gid).toObject();
+        g.insert("name", "External Name");
+        games.insert(gid, g);
+        root.insert("games", games);
+        QVERIFY(writeTextFile(gamesPath, QJsonDocument(root).toJson()));
+        QVERIFY(backend.updateField("variant", "S"));
+        root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        QCOMPARE(root.value("games").toObject().value(gid).toObject().value("name").toString(),
+                 QString("External Name"));
+        QCOMPARE(root.value("games").toObject().value(gid).toObject().value("variant").toString(),
+                 QString("S"));
+
+        backend.dismissToast();
+        QVERIFY(writeTextFile(gamesPath, "{broken"));
+        backend.redetectSelected();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError(), 4000);
+        QCOMPARE(readTextFile(gamesPath), QByteArray("{broken"));
+        const QString msg = backend.toastMessage();
+        QVERIFY2(msg.contains("games.json") || msg.contains("backup") || msg.contains("Invalid JSON"),
+                 qPrintable(msg));
+        QVERIFY(backend.corruptStores().contains("games"));
+    }
+
+    void backendLocalizedCoreErrorsSinglePunctuation() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Translator translator(langFile, ":/i18n");
+        QCoreApplication::installTranslator(&translator);
+        TranslatorRemover remover;
+        remover.translator = &translator;
+        {
+            FakeFilePicker picker;
+            Backend backend("", cfg.path(), &picker);
+            backend.setTranslator(&translator);
+            QVERIFY(backend.setLanguage("pt-BR"));
+            QCOMPARE(backend.language(), QString("pt-BR"));
+            backend.updateTranslateConfig("context_lines", "999");
+            QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError(), 5000);
+            const QString msg = backend.toastMessage();
+            QVERIFY2(msg.contains("Não foi possível salvar as configurações:"), qPrintable(msg));
+            QVERIFY2(msg.contains("context_lines"), qPrintable(msg));
+            QVERIFY2(!msg.contains(".: "), qPrintable(msg));
+            QVERIFY2(msg.contains("entre 0 e 50"), qPrintable(msg));
+
+            backend.updateTranslateConfig("srclang", "not a language");
+            QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError()
+                                         && backend.toastMessage().contains("código de idioma"),
+                                     5000);
+
+            // QML settings field restores its canonical value when core rejects it.
+            const QString originalSrc = backend.translateConfig().value("srclang").toString();
+            Theme theme(cfg.path());
+            QQmlApplicationEngine engine;
+            engine.rootContext()->setContextProperty("translator", &translator);
+            engine.rootContext()->setContextProperty("theme", &theme);
+            engine.rootContext()->setContextProperty("backend", &backend);
+            engine.load(QUrl("qrc:/Main.qml"));
+            QVERIFY(!engine.rootObjects().isEmpty());
+            auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+            QVERIFY(win != nullptr);
+            win->resize(680, 500);
+            QTest::qWait(80);
+            auto *dialogs = win->findChild<QObject *>("dialogs");
+            QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
+            QTest::qWait(350);
+            auto *srcField = win->findChild<QQuickItem *>("translateSrcLangField");
+            QVERIFY(srcField != nullptr);
+            srcField->forceActiveFocus();
+            QTRY_VERIFY_WITH_TIMEOUT(srcField->hasActiveFocus(), 1500);
+            typeIntoWindow(win, "-");
+            QTest::qWait(20);
+            QVERIFY2(srcField->property("text").toString() != originalSrc,
+                     qPrintable("field did not accept edit: " + srcField->property("text").toString()));
+            auto *themeCombo = win->findChild<QQuickItem *>("themeCombo");
+            QVERIFY(themeCombo != nullptr);
+            themeCombo->forceActiveFocus();
+            QTRY_VERIFY_WITH_TIMEOUT(srcField->property("text").toString() == originalSrc, 5000);
+            QVERIFY(QMetaObject::invokeMethod(win->findChild<QObject *>("settingsDialog"), "close"));
+        }
+    }
+
+    void mainWindowKeyboardFocusAndShortcuts() {
+        QTemporaryDir dir;
+        const QString langFile = dir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(dir.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend("", dir.path() + "/cfg", &picker);
+        backend.loadDemoData();
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                warnings.append(e.toString());
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join("\n")));
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        win->requestActivate();
+        QTest::qWait(120);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+
+        // Global single-key shortcuts work while no interactive control is focused.
+        QCOMPARE(win->property("focusedInteractive").toBool(), false);
+        QVERIFY(win->property("shortcutsEnabled").toBool());
+        QTest::keyClick(win, Qt::Key_2);
+        QTest::qWait(60);
+        QCOMPARE(win->property("activeTab").toInt(), 1);
+        QTest::keyClick(win, Qt::Key_4);
+        QTest::qWait(60);
+        QCOMPARE(win->property("activeTab").toInt(), 3);
+        win->setProperty("activeTab", 0);
+        QTest::qWait(50);
+
+        // AppButton: Space/Return activate the focused control, not the game shortcut.
+        auto *removeBtn = win->findChild<QQuickItem *>("removeButton");
+        QVERIFY(removeBtn != nullptr);
+        removeBtn->forceActiveFocus();
+        QTest::qWait(30);
+        QVERIFY(removeBtn->hasActiveFocus());
+        backend.dismissToast();
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(80);
+        auto *deleteDlg = win->findChild<QObject *>("deleteDialog");
+        QVERIFY(deleteDlg != nullptr);
+        QVERIFY2(deleteDlg->property("visible").toBool(),
+                 qPrintable("delete dialog not opened; toast=" + backend.toastMessage()));
+        QVERIFY(!backend.toastIsError());
+        auto *deleteCancel = win->findChild<QQuickItem *>("deleteCancelButton");
+        QVERIFY(deleteCancel != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(deleteCancel->hasActiveFocus(), 1000);
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!deleteDlg->property("visible").toBool(), 1000);
+
+        removeBtn->forceActiveFocus();
+        QTest::keyClick(win, Qt::Key_Return);
+        QTest::qWait(60);
+        QVERIFY(deleteDlg->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(deleteDlg, "close"));
+        QTRY_VERIFY(!deleteDlg->property("visible").toBool());
+
+        // AppSwitch: Space toggles the switch and not the global launch shortcut.
+        auto *shadersSwitch = win->findChild<QQuickItem *>("shadersSwitch");
+        QVERIFY(shadersSwitch != nullptr);
+        QCOMPARE(shadersSwitch->property("label").toString(), QString("Shaders"));
+        QCOMPARE(backend.selectedGame().value("shaders").toString(), QString("1"));
+        shadersSwitch->forceActiveFocus();
+        QTest::qWait(20);
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(80);
+        QCOMPARE(backend.selectedGame().value("shaders").toString(), QString("0"));
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(80);
+        QCOMPARE(backend.selectedGame().value("shaders").toString(), QString("1"));
+
+        // VariantCard: open family with keyboard, then Space selects the focused card.
+        auto *familyHeader = findVisualItem(win->contentItem(), "shaderFamilyHeader_cnn");
+        QVERIFY(familyHeader != nullptr);
+        QVERIFY(familyHeader->property("activeFocusOnTab").toBool());
+        familyHeader->forceActiveFocus();
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(140);
+        auto *variantS = findVisualItem(win->contentItem(), "variantCard_S");
+        QVERIFY(variantS != nullptr);
+        QVERIFY(variantS->property("accessibleName").toString().contains("Restore"));
+        variantS->forceActiveFocus();
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(100);
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("S"));
+        QTest::keyClick(win, Qt::Key_Return);
+        QTest::qWait(80);
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("S"));
+
+        // AppComboBox in the main window: Space opens popup instead of launching.
+        win->setProperty("activeTab", 2);
+        QTest::qWait(100);
+        auto *runnerCombo = win->findChild<QQuickItem *>("runnerCombo");
+        QVERIFY(runnerCombo != nullptr);
+        runnerCombo->forceActiveFocus();
+        QTest::qWait(20);
+        backend.dismissToast();
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(80);
+        auto *comboPopup = runnerCombo->findChild<QObject *>("comboPopup");
+        QVERIFY(comboPopup != nullptr);
+        QTRY_VERIFY(comboPopup->property("opened").toBool());
+        QVERIFY(!backend.running());
+        QVERIFY2(backend.toastMessage().isEmpty(),
+                 qPrintable("Global shortcut fired while combo focused: " + backend.toastMessage()));
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY(!comboPopup->property("opened").toBool());
+
+        // Sidebar rows and detail tabs are focusable/accessible and handle keys.
+        auto *row = findVisualItem(win->contentItem(), "gameRow_sakura-sky");
+        QVERIFY(row != nullptr);
+        QVERIFY(row->property("activeFocusOnTab").toBool());
+        row->forceActiveFocus();
+        QTest::keyClick(win, Qt::Key_Return);
+        QTest::qWait(80);
+        QCOMPARE(backend.selectedGid(), QString("sakura-sky"));
+        auto *tab2 = findVisualItem(win->contentItem(), "detailTab_2");
+        QVERIFY(tab2 != nullptr);
+        QVERIFY(tab2->property("activeFocusOnTab").toBool());
+        tab2->forceActiveFocus();
+        QTest::keyClick(win, Qt::Key_Space);
+        QTest::qWait(80);
+        QCOMPARE(win->property("activeTab").toInt(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable("QML warnings:\n" + warnings.join("\n")));
+    }
+
+    void mainWindowComboBoxPendingSelectionAndAccessibility() {
+        QTemporaryDir dir;
+        const QString langFile = dir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(dir.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend("", dir.path() + "/cfg", &picker);
+        backend.loadDemoData();
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        QTest::qWait(100);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
+        auto *themeCombo = win->findChild<QQuickItem *>("themeCombo");
+        QVERIFY(themeCombo != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(themeCombo->hasActiveFocus(), 1500);
+        QCOMPARE(themeCombo->property("currentIndex").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(themeCombo, "togglePopup"));
+        auto *comboPopup = themeCombo->findChild<QObject *>("comboPopup");
+        QVERIFY(comboPopup != nullptr);
+        QTRY_VERIFY(comboPopup->property("opened").toBool());
+        auto *listView = qobject_cast<QQuickItem *>(
+            comboPopup->property("contentItem").value<QObject *>());
+        QVERIFY(listView != nullptr);
+        QTRY_VERIFY(listView->hasActiveFocus());
+
+        // Arrow navigation only updates the pending ListView index.
+        QTest::keyClick(win, Qt::Key_Down);
+        QTest::qWait(40);
+        QCOMPARE(listView->property("currentIndex").toInt(), 1);
+        QCOMPARE(themeCombo->property("currentIndex").toInt(), 0);
+        QCOMPARE(backend.themeMode(), QString("migaki"));
+        QTest::keyClick(win, Qt::Key_Home);
+        QTest::qWait(40);
+        QCOMPARE(listView->property("currentIndex").toInt(), 0);
+        QTest::keyClick(win, Qt::Key_End);
+        QTest::qWait(40);
+        QCOMPARE(listView->property("currentIndex").toInt(), 1);
+        QCOMPARE(themeCombo->property("currentIndex").toInt(), 0);
+
+        // Esc discards the pending index and restores highlight/current index.
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY(!comboPopup->property("opened").toBool());
+        QCOMPARE(themeCombo->property("currentIndex").toInt(), 0);
+        QTRY_COMPARE(listView->property("currentIndex").toInt(), 0);
+        QCOMPARE(backend.themeMode(), QString("migaki"));
+
+        // Enter commits the pending index through activated().
+        QVERIFY(QMetaObject::invokeMethod(themeCombo, "togglePopup"));
+        QTRY_VERIFY(comboPopup->property("opened").toBool());
+        QTRY_VERIFY(listView->hasActiveFocus());
+        QTest::keyClick(win, Qt::Key_Down);
+        QTest::keyClick(win, Qt::Key_Return);
+        QTRY_VERIFY(!comboPopup->property("opened").toBool());
+        QTRY_COMPARE(backend.themeMode(), QString("omarchy"));
+        QTRY_COMPARE(themeCombo->property("currentIndex").toInt(), 1);
+
+        // Click-outside style close (Popup.close) also discards pending navigation.
+        QVERIFY(QMetaObject::invokeMethod(themeCombo, "togglePopup"));
+        QTRY_VERIFY(comboPopup->property("opened").toBool());
+        QTRY_VERIFY(listView->hasActiveFocus());
+        QTest::keyClick(win, Qt::Key_Home);
+        QTest::qWait(30);
+        QCOMPARE(listView->property("currentIndex").toInt(), 0);
+        QObject *settingsDlg = win->findChild<QObject *>("settingsDialog");
+        QVERIFY(settingsDlg != nullptr);
+        const QPoint outside(settingsDlg->property("x").toInt() + 8,
+                             settingsDlg->property("y").toInt() + 8);
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, outside);
+        QTRY_VERIFY(!comboPopup->property("opened").toBool());
+        QVERIFY(settingsDlg->property("visible").toBool());
+        QCOMPARE(themeCombo->property("currentIndex").toInt(), 1);
+        QTRY_COMPARE(listView->property("currentIndex").toInt(), 1);
+        QCOMPARE(backend.themeMode(), QString("omarchy"));
+
+        QVERIFY(QMetaObject::invokeMethod(settingsDlg, "close"));
+        QTRY_VERIFY(!settingsDlg->property("visible").toBool());
+
+        // Every AppSwitch in the demo/UI has a human label; tools switches too.
+        win->setProperty("activeTab", 1);
+        QTest::qWait(100);
+        QObject *hudSwitch = win->findChild<QObject *>("mangoHudSwitch");
+        QVERIFY(hudSwitch != nullptr);
+        QVERIFY(!hudSwitch->property("label").toString().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openAdd"));
+        QTest::qWait(80);
+        auto *addDlg = win->findChild<QObject *>("addDialog");
+        QVERIFY(addDlg != nullptr);
+        QTRY_VERIFY(addDlg->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(addDlg, "close"));
+        QTRY_VERIFY(!addDlg->property("visible").toBool());
+    }
+
+    void mainWindowResponsiveToolbarsAndLogs() {
+        QTemporaryDir dir;
+        const QString langFile = dir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(dir.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend("", dir.path() + "/cfg", &picker);
+        backend.loadDemoData();
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        QTest::qWait(100);
+        backend.selectGame("white-album-tale");
+        win->setProperty("activeTab", 2);
+        QTest::qWait(120);
+
+        auto checkNoHorizontalOverflow = [&](const char *name, const char *parentName) {
+            auto *parentItem = win->findChild<QQuickItem *>(parentName);
+            QVERIFY2(parentItem != nullptr, parentName);
+            const QPointF ptl = parentItem->mapToScene(QPointF(0, 0));
+            const QPointF pbr = parentItem->mapToScene(QPointF(parentItem->width(), parentItem->height()));
+            QVERIFY2(ptl.x() >= -1.0 && pbr.x() <= win->width() + 1.0,
+                     qPrintable(QString("%1 outside window: %2..%3").arg(parentName).arg(ptl.x()).arg(pbr.x())));
+            for (QQuickItem *child : parentItem->findChildren<QQuickItem *>()) {
+                if (!child->isVisible() || child->width() <= 0 || child->height() <= 0)
+                    continue;
+                const QPointF ctl = child->mapToScene(QPointF(0, 0));
+                const QPointF cbr = child->mapToScene(QPointF(child->width(), child->height()));
+                QVERIFY2(ctl.x() >= ptl.x() - 1.0 && cbr.x() <= pbr.x() + 1.0,
+                         qPrintable(QString("%1 child overflows %2: %3..%4 vs %5..%6")
+                                        .arg(name, parentName)
+                                        .arg(ctl.x(), 0, 'f', 1).arg(cbr.x(), 0, 'f', 1)
+                                        .arg(ptl.x(), 0, 'f', 1).arg(pbr.x(), 0, 'f', 1)));
+            }
+        };
+        checkNoHorizontalOverflow("status", "translationStatusCard");
+        auto *statusCard = win->findChild<QQuickItem *>("translationStatusCard");
+        QVERIFY(statusCard != nullptr);
+        QVERIFY(statusCard->isVisible());
+        QVERIFY(statusCard->height() >= 40.0);
+
+        win->setProperty("activeTab", 3);
+        QTest::qWait(140);
+        checkNoHorizontalOverflow("toolbar", "logToolbar");
+        auto *logArea = win->findChild<QQuickItem *>("logArea");
+        auto *logFlick = win->findChild<QQuickItem *>("logFlick");
+        QVERIFY(logArea != nullptr);
+        QVERIFY(logFlick != nullptr);
+
+        // L1: no match wording differs from empty log wording.
+        backend.appendLog("alpha line\nbeta line\n", true, backend.selectedGid());
+        QTRY_VERIFY(logArea->property("text").toString().contains("alpha line"));
+        win->setProperty("logSearch", "zzz-no-match");
+        QTRY_COMPARE(logArea->property("text").toString(), QString("No matching lines."));
+        win->setProperty("logSearch", "beta");
+        QTRY_VERIFY(logArea->property("text").toString().contains("beta line"));
+        QVERIFY(!logArea->property("text").toString().contains("alpha line"));
+        win->setProperty("logSearch", "");
+
+        // M5: auto-follow pauses when the user scrolls up and resumes at bottom.
+        QString many;
+        for (int i = 0; i < 140; ++i)
+            many += QString("log line %1 with enough text to wrap in the panel\n").arg(i);
+        backend.appendLog(many, true, backend.selectedGid());
+        QTRY_VERIFY(logFlick->property("contentHeight").toDouble() > logFlick->height() + 50);
+        QTRY_VERIFY(logFlick->property("followLogs").toBool());
+        QTRY_VERIFY(logFlick->property("contentY").toDouble() + logFlick->height()
+                    >= logFlick->property("contentHeight").toDouble() - 6);
+
+        logFlick->setProperty("contentY", 0.0);
+        QTest::qWait(60);
+        QCOMPARE(logFlick->property("followLogs").toBool(), false);
+        QCOMPARE(logFlick->property("followPaused").toBool(), true);
+        backend.appendLog("line while paused\n", true, backend.selectedGid());
+        QTest::qWait(180);
+        QCOMPARE(logFlick->property("contentY").toDouble(), 0.0);
+        QCOMPARE(logFlick->property("followLogs").toBool(), false);
+
+        const double maxY = std::max(0.0, logFlick->property("contentHeight").toDouble()
+                                             - logFlick->height());
+        logFlick->setProperty("contentY", maxY);
+        QTest::qWait(60);
+        QCOMPARE(logFlick->property("followLogs").toBool(), true);
+        backend.appendLog("line after resume\n", true, backend.selectedGid());
+        QTRY_VERIFY(logFlick->property("contentY").toDouble() + logFlick->height()
+                    >= logFlick->property("contentHeight").toDouble() - 6);
+        QVERIFY(logFlick->property("contentY").toDouble() > 0.0);
+    }
+
+    void mainWindowSessionIndicatorAndExitToast() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString script = gameDir.path() + "/fake-session.sh";
+        QVERIFY(writeTextFile(script, "#!/bin/sh\nsleep 1.2\nexit 7\n"));
+        QVERIFY(QFile::setPermissions(script,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString otherExe = makeExe(gameDir.path(), "Other.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Session Game", script, "native"));
+        const QString sessionGid = backend.selectedGid();
+        QVERIFY(addGameViaBackend(backend, "Other Game", otherExe, "proton"));
+        const QString otherGid = backend.selectedGid();
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(cfg.path());
+        Translator translator(langFile);
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errs) {
+            for (const auto &e : errs)
+                warnings.append(e.toString());
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY2(!engine.rootObjects().isEmpty(), qPrintable(warnings.join("\n")));
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(900, 650);
+        win->requestActivate();
+        QTest::qWait(120);
+
+        backend.selectGame(sessionGid);
+        backend.launchSelected("normal");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.running(), 8000);
+        QCOMPARE(backend.runningGid(), sessionGid);
+        QCOMPARE(backend.runningName(), QString("Session Game"));
+        QVERIFY(!backend.runningModeLabel().isEmpty());
+        auto *indicator = win->findChild<QQuickItem *>("sessionIndicator");
+        QVERIFY(indicator != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(indicator->isVisible(), 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(indicator->property("text").toString()
+                                     .startsWith("Running: Session Game — "),
+                                 1500);
+        QVERIFY2(indicator->property("text").toString().contains(backend.runningModeLabel()),
+                 qPrintable(indicator->property("text").toString()));
+
+        // Disabled actions expose a visible/accessibility reason.
+        backend.selectGame(otherGid);
+        QTest::qWait(80);
+        auto *play = win->findChild<QQuickItem *>("playButton");
+        QVERIFY(play != nullptr);
+        QVERIFY(!play->property("enabled").toBool());
+        QCOMPARE(play->property("tooltip").toString(), QString("Another game is running."));
+
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError(), 1500);
+        QCOMPARE(backend.toastMessage(), QString("Game exited with code 7."));
+        const QString logPath = cfg.path() + "/logs/" + sessionGid + ".log";
+        QTRY_VERIFY(readTextFile(logPath).contains("[exited with code 7]"));
+        QVERIFY2(warnings.isEmpty(), qPrintable("QML warnings:\n" + warnings.join("\n")));
+    }
+
+    void glossaryDialogBindsGidAndKeepsOpenOnError() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exeA = makeExe(gameDir.path(), "A.exe");
+        const QString exeB = makeExe(gameDir.path(), "B.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Glossary A", exeA));
+        const QString gidA = backend.selectedGid();
+        QVERIFY(addGameViaBackend(backend, "Glossary B", exeB));
+        const QString gidB = backend.selectedGid();
+        QSignalSpy saveSpy(&backend, &Backend::glossarySaveFinished);
+
+        backend.selectGame(gidA);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
+        saveSpy.clear();
+        backend.saveGlossary(R"([{"ja":"凛","en":"Rin","source":"user"}])");
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
+        QVERIFY(saveSpy.at(0).at(0).toBool());
+        backend.selectGame(gidB);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
+        saveSpy.clear();
+        backend.saveGlossary(R"([{"ja":"桜","en":"Sakura","source":"user"}])");
+        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
+        QVERIFY(saveSpy.at(0).at(0).toBool());
+
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(cfg.path());
+        Translator translator(langFile);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        QTest::qWait(120);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openGlossary"));
+        QObject *glossaryDlg = win->findChild<QObject *>("glossaryDialog");
+        QVERIFY(glossaryDlg != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(glossaryDlg->property("visible").toBool(), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("loading").toBool()
+                                     && glossaryDlg->property("draftGid").toString() == gidB,
+                                 6000);
+        QVariantList draft = glossaryDlg->property("draft").toList();
+        QCOMPARE(draft.size(), 1);
+        QCOMPARE(draft.at(0).toMap().value("ja").toString(), QString("桜"));
+
+        // Switching the selected game reloads the draft bound to the new gid.
+        backend.selectGame(gidA);
+        QTRY_VERIFY_WITH_TIMEOUT(glossaryDlg->property("boundGid").toString() == gidA
+                                     && glossaryDlg->property("draftGid").toString() == gidA
+                                     && !glossaryDlg->property("loading").toBool(),
+                                 6000);
+        draft = glossaryDlg->property("draft").toList();
+        QCOMPARE(draft.size(), 1);
+        QCOMPARE(draft.at(0).toMap().value("ja").toString(), QString("凛"));
+
+        // QML-side length validation keeps the dialog open with an error.
+        QVariantList longDraft;
+        QVariantMap longEntry;
+        longEntry.insert("ja", "新");
+        longEntry.insert("en", QString(201, 'z'));
+        longEntry.insert("source", "user");
+        longDraft.append(longEntry);
+        glossaryDlg->setProperty("draft", longDraft);
+        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
+        QTest::qWait(60);
+        QVERIFY(glossaryDlg->property("visible").toBool());
+        QVERIFY(glossaryDlg->property("saveError").toString().contains("200"));
+        QVERIFY(!glossaryDlg->property("saving").toBool());
+
+        // A real core save error also keeps the dialog open until fixed.
+        QVariantList validDraft;
+        QVariantMap validEntry;
+        validEntry.insert("ja", "新");
+        validEntry.insert("en", "New");
+        validEntry.insert("source", "user");
+        validDraft.append(validEntry);
+        glossaryDlg->setProperty("draft", validDraft);
+        const QString glossaryDir = cfg.path() + "/glossary";
+        QVERIFY(QDir().mkpath(glossaryDir));
+        const auto oldPerms = QFile::permissions(glossaryDir);
+        QVERIFY(QFile::setPermissions(glossaryDir,
+                                      QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        saveSpy.clear();
+        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() == 1 || !glossaryDlg->property("saving").toBool(),
+                                 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("saving").toBool(), 6000);
+        QVERIFY2(glossaryDlg->property("visible").toBool(), "dialog closed on save error");
+        QVERIFY(!glossaryDlg->property("saveError").toString().isEmpty());
+        QVERIFY(QFile::setPermissions(glossaryDir, oldPerms));
+
+        saveSpy.clear();
+        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
+        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("visible").toBool(), 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.glossaryEntries().size() == 1
+                                     && backend.glossaryEntries().at(0).toMap().value("ja").toString() == QString("新"),
+                                 5000);
+    }
+
+    void settingsShowsCorruptStoreRecoveryActions() {
+        QTemporaryDir cfg;
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        QJsonObject cfgBak;
+        cfgBak.insert("prefix", "");
+        QVERIFY(writeTextFile(cfg.path() + "/config.json.bak", QJsonDocument(cfgBak).toJson()));
+        QVERIFY(writeTextFile(cfg.path() + "/config.json", "{bad"));
+        QJsonObject upBak;
+        upBak.insert("games", QJsonObject{});
+        QVERIFY(writeTextFile(cfg.path() + "/upscale.json.bak", QJsonDocument(upBak).toJson()));
+        QVERIFY(writeTextFile(cfg.path() + "/upscale.json", "{bad"));
+        Theme theme(cfg.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(backend.corruptStores().contains("config"));
+        QVERIFY(backend.corruptStores().contains("upscale"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        win->requestActivate();
+        QTest::qWait(100);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
+        QTest::qWait(120);
+        auto *banner = win->findChild<QQuickItem *>("corruptStoresBanner");
+        QVERIFY(banner != nullptr);
+        QVERIFY(banner->isVisible());
+        for (const char *name : {"restoreGamesBackupButton", "restoreUpscaleBackupButton",
+                                 "restoreConfigBackupButton"}) {
+            auto *btn = findVisualItem(win->contentItem(), name);
+            QVERIFY2(btn != nullptr, name);
+            QVERIFY2(btn->isVisible(), name);
+        }
+        QVERIFY(QMetaObject::invokeMethod(win->findChild<QObject *>("settingsDialog"), "close"));
+    }
+
+    void rpgEditorRejectsBadRequestsAndValidatesToken() {
+        EnvGuard tokenGuard("MIGAKI_LIVE_EDITOR_TOKEN");
+        EnvGuard tokenFileGuard("MIGAKI_LIVE_EDITOR_TOKEN_FILE");
+        tokenFileGuard.unset();
+        tokenGuard.set("test-token-1234567890abcdef");
+
+        RpgEditorServer server;
+        server.setHandshakeTimeoutMs(120);
+        QVERIFY(server.start(0));
+        const quint16 port = static_cast<quint16>(server.port());
+        QVERIFY(port > 0);
+        const QByteArray key = "dGhlIHNhbXBsZSBub25jZQ==";
+        auto req = [&](const QByteArray &requestLine, const QByteArray &extraHeaders,
+                       const QByteArray &token) {
+            QByteArray r;
+            r += requestLine + "\r\n";
+            r += "Host: 127.0.0.1\r\n";
+            r += "Upgrade: websocket\r\n";
+            r += "Connection: Upgrade\r\n";
+            r += "Sec-WebSocket-Key: " + key + "\r\n";
+            r += "Sec-WebSocket-Version: 13\r\n";
+            if (!token.isEmpty())
+                r += "X-Migaki-Token: " + token + "\r\n";
+            r += extraHeaders;
+            r += "\r\n";
+            return r;
+        };
+
+        auto checkStatus = [&](const QByteArray &request, const QByteArray &status) {
+            const auto res = sendRawHttp(port, request);
+            QVERIFY2(res.first, "socket connect failed");
+            QVERIFY2(res.second.contains(status),
+                     qPrintable(QString("expected %1, got: %2")
+                                    .arg(QString::fromLatin1(status),
+                                         QString::fromUtf8(res.second.left(160)))));
+        };
+
+        checkStatus(req("GET /?token=wrong-token-1234567890abcdef HTTP/1.1", {}, {}),
+                    "401 Unauthorized");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: http://127.0.0.1.evil\r\n", {}),
+                    "403 Forbidden");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: http://localhost.evil:6678\r\n", {}),
+                    "403 Forbidden");
+        checkStatus(req("GET /not-found?token=test-token-1234567890abcdef HTTP/1.1", {}, {}),
+                    "404 Not Found");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: http://127.0.0.1:6678\r\n", "wrong-header-token-1234567890"),
+                    "401 Unauthorized");
+
+        // Header token authentication is accepted.
+        checkStatus(req("GET / HTTP/1.1", {}, "test-token-1234567890abcdef"),
+                    "101 Switching Protocols");
+        QTRY_VERIFY_WITH_TIMEOUT(!server.connected(), 2000);
+
+        // 431 header fields too large.
+        QByteArray hugeHeader = "GET / HTTP/1.1\r\nX-Pad: " + QByteArray(9000, 'a') + "\r\n\r\n";
+        checkStatus(hugeHeader, "431 Request Header Fields Too Large");
+
+        // 413 oversized WebSocket frame after a valid handshake.
+        {
+            QTcpSocket ws;
+            ws.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(ws.waitForConnected(2000));
+            ws.write(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                         "Origin: http://localhost:6678\r\n", {}));
+            ws.flush();
+            QTRY_VERIFY_WITH_TIMEOUT(ws.bytesAvailable() > 0, 2000);
+            QVERIFY(ws.readAll().contains("101 Switching Protocols"));
+            QTest::qWait(20);
+            ws.readAll();
+            QByteArray frame;
+            frame.append(static_cast<char>(0x81));
+            frame.append(static_cast<char>(0x80 | 127));
+            quint64 len = 1024ULL * 1024ULL + 1ULL;
+            for (int i = 7; i >= 0; --i)
+                frame.append(static_cast<char>((len >> (i * 8)) & 0xFF));
+            frame.append("\x11\x22\x33\x44", 4);
+            ws.write(frame);
+            ws.flush();
+            QTRY_VERIFY_WITH_TIMEOUT(ws.bytesAvailable() > 0, 2000);
+            QVERIFY2(ws.readAll().contains("413 Payload Too Large"), "expected 413");
+            ws.close();
+            QTRY_VERIFY_WITH_TIMEOUT(!server.connected(), 2000);
+        }
+
+        // 503 when an established connection already exists.
+        {
+            QTcpSocket first;
+            first.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(first.waitForConnected(2000));
+            first.write(req("GET /?token=test-token-1234567890abcdef HTTP/1.1", {}, {}));
+            first.flush();
+            QTRY_VERIFY_WITH_TIMEOUT(first.bytesAvailable() > 0, 2000);
+            QVERIFY(first.readAll().contains("101 Switching Protocols"));
+            QTRY_VERIFY_WITH_TIMEOUT(server.connected(), 1000);
+            checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1", {}, {}),
+                        "503 Service Unavailable");
+            first.close();
+            QTRY_VERIFY_WITH_TIMEOUT(!server.connected(), 2000);
+        }
+
+        // 408 handshake timeout.
+        {
+            QTest::qWait(30);
+            QTcpSocket idle;
+            idle.connectToHost(QHostAddress::LocalHost, port);
+            QVERIFY(idle.waitForConnected(2000));
+            QByteArray response;
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 2000 && !response.contains("408")) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                response.append(idle.readAll());
+            }
+            QVERIFY2(response.contains("408 Request Timeout"),
+                     qPrintable(QString::fromUtf8(response.left(160))));
+            idle.close();
+        }
+
+        // Token file creation is atomic 0600 and fails start when not persistable.
+        {
+            tokenGuard.unset();
+            QTemporaryDir tokenDir;
+            const QString tokenPath = tokenDir.path() + "/cache/live-editor.token";
+            tokenFileGuard.set(QFile::encodeName(tokenPath));
+            RpgEditorServer persisted;
+            QVERIFY(persisted.start(0));
+            QVERIFY(QFileInfo::exists(tokenPath));
+            const QByteArray written = readTextFile(tokenPath).trimmed();
+            QVERIFY(written.size() >= 16);
+            struct stat st{};
+            QCOMPARE(::stat(QFile::encodeName(tokenPath).constData(), &st), 0);
+            QCOMPARE(static_cast<int>(st.st_mode & 0777), 0600);
+            persisted.stop();
+
+            const QString blocked = tokenDir.path() + "/blocked";
+            QVERIFY(writeTextFile(blocked, "not a directory"));
+            tokenFileGuard.set(QFile::encodeName(blocked + "/token"));
+            RpgEditorServer failed;
+            QSignalSpy toastSpy(&failed, &RpgEditorServer::toastRequested);
+            QVERIFY(!failed.start(0));
+            QVERIFY(!failed.listening());
+            QVERIFY(toastSpy.count() >= 1);
+            tokenFileGuard.unset();
+
+            tokenGuard.set("short-token");
+            RpgEditorServer shortToken;
+            QSignalSpy shortToast(&shortToken, &RpgEditorServer::toastRequested);
+            QVERIFY(!shortToken.start(0));
+            QVERIFY(shortToast.count() >= 1);
+        }
+    }
+
     void rpgEditorWebSocketHandshakeAndSnapshot() {
-        qputenv("MIGAKI_LIVE_EDITOR_TOKEN", "test-token-123");
+        EnvGuard tokenGuard("MIGAKI_LIVE_EDITOR_TOKEN");
+        tokenGuard.set("test-token-1234567890abcdef");
         RpgEditorServer server;
         QVERIFY(server.start(0));
         QVERIFY(server.listening());
@@ -478,7 +1749,7 @@ private slots:
 
         const QByteArray key = "dGhlIHNhbXBsZSBub25jZQ==";
         client.write(
-            "GET /?token=test-token-123 HTTP/1.1\r\n"
+            "GET /?token=test-token-1234567890abcdef HTTP/1.1\r\n"
             "Host: 127.0.0.1\r\n"
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"

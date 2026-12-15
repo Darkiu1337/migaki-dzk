@@ -48,6 +48,7 @@ public:
 
     bool start(quint16 port = 6678);
     void stop();
+    void setHandshakeTimeoutMs(int ms) { m_handshakeTimeoutMs = ms; }
 
     bool listening() const { return m_server.isListening(); }
     int port() const { return m_server.isListening() ? static_cast<int>(m_server.serverPort()) : 0; }
@@ -121,7 +122,9 @@ private:
     void onDisconnected();
     bool tryCompleteHandshake();
     void rejectAndClose(QTcpSocket *sock, const QByteArray &status);
-    QString loadOrCreateToken();
+    void rejectCurrentLater(QTcpSocket *sock, const QByteArray &status);
+    bool loadOrCreateToken(QString &err);
+    static bool constantTimeEquals(const QByteArray &expected, const QByteArray &supplied);
     void drainFrames();
     void handleTextMessage(const QByteArray &utf8);
     void sendJson(const QJsonObject &obj);
@@ -135,6 +138,7 @@ private:
     QByteArray m_fragBuf;
     quint8 m_fragOpcode = 0;
     QString m_token;
+    int m_handshakeTimeoutMs = 5000;
 
     bool m_demoConnected = false;
     bool m_ready = false;

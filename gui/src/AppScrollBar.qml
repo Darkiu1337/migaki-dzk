@@ -9,7 +9,7 @@ ScrollBar {
     implicitWidth: 8
     padding: 1
     visible: size > 0.0 && size < 1.0
-    readonly property int gutter: visible ? implicitWidth + 6 : 0
+    readonly property int gutter: implicitWidth + 6
 
     background: Item {}
     contentItem: Rectangle {

@@ -1022,6 +1022,71 @@ class UnRenHardeningTests(TempDirTestCase):
         self.assertTrue(target.is_file())
         self.assertEqual(target.read_text(encoding="utf-8"), "# changed by user\n")
 
+    def test_toggle_tweak_legacy_state_without_sha_and_no_state(self) -> None:
+        spec = unren_tools.TWEAKS[unren_tools.TWEAK_DEV]
+        # Managed file with no state entry at all is recognized and removed.
+        root, game = self.make_renpy_game("unren-legacy-nostate")
+        target = self.write(game / spec.filename, spec.source)
+        off = unren_tools.toggle_tweak(
+            root, unren_tools.TWEAK_DEV, False,
+            state_path=self.tmp / "missing-state.json",
+        )
+        self.assertTrue(off["ok"], off)
+        self.assertFalse(off["active"])
+        self.assertFalse(target.exists())
+
+        # Legacy state entry (filename only, no sha256) still removes managed content.
+        root2, game2 = self.make_renpy_game("unren-legacy-state")
+        target2 = self.write(game2 / spec.filename, spec.source)
+        slug = unren_tools._game_key(root2, "")
+        legacy = {
+            "renpy": {
+                slug: {
+                    "unren": {
+                        "tweaks": {
+                            unren_tools.TWEAK_DEV: {"filename": spec.filename}
+                        }
+                    }
+                }
+            }
+        }
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps(legacy), encoding="utf-8")
+        off2 = unren_tools.toggle_tweak(
+            root2, unren_tools.TWEAK_DEV, False, state_path=self.state_path
+        )
+        self.assertTrue(off2["ok"], off2)
+        self.assertFalse(off2["active"])
+        self.assertFalse(target2.exists())
+
+        # Modified content without state must be preserved, never deleted.
+        root3, game3 = self.make_renpy_game("unren-modified-nostate")
+        modified = self.write(game3 / spec.filename, spec.source + "# user edit\n")
+        before = modified.read_bytes()
+        res = unren_tools.toggle_tweak(
+            root3, unren_tools.TWEAK_DEV, False,
+            state_path=self.tmp / "no-state-modified.json",
+        )
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["active"])
+        self.assertEqual(modified.read_bytes(), before)
+
+        # Same for a legacy state entry without sha256.
+        root4, game4 = self.make_renpy_game("unren-modified-legacy")
+        modified4 = self.write(game4 / spec.filename, spec.source + "# edited\n")
+        before4 = modified4.read_bytes()
+        slug4 = unren_tools._game_key(root4, "")
+        self.state_path.write_text(json.dumps({
+            "renpy": {slug4: {"unren": {"tweaks": {
+                unren_tools.TWEAK_DEV: {"filename": spec.filename}
+            }}}}
+        }), encoding="utf-8")
+        res4 = unren_tools.toggle_tweak(
+            root4, unren_tools.TWEAK_DEV, False, state_path=self.state_path
+        )
+        self.assertFalse(res4["ok"])
+        self.assertEqual(modified4.read_bytes(), before4)
+
     def test_decompile_timeout_returns_structured_error(self) -> None:
         import subprocess as _sp
         from unittest import mock

@@ -3,18 +3,62 @@
 #include <QCryptographicHash>
 #include <QHostAddress>
 #include <QDir>
+#include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
+#include <QUrl>
 #include <QUuid>
 #include <QtEndian>
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
 constexpr const char *kWsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+constexpr qsizetype kMinTokenLength = 16;
+constexpr qsizetype kMaxHeaderBytes = 8192;
+constexpr qsizetype kMaxFrameBytes = 1024 * 1024;
+
+bool originAllowed(const QByteArray &raw) {
+    const QString value = QString::fromUtf8(raw).trimmed();
+    if (value.isEmpty())
+        return false;
+    if (value.compare(QStringLiteral("null"), Qt::CaseInsensitive) == 0)
+        return true;
+    if (QRegularExpression(QStringLiteral("\\s")).match(value).hasMatch())
+        return false;
+    const QUrl url(value, QUrl::StrictMode);
+    if (!url.isValid() || !url.userInfo().isEmpty())
+        return false;
+    if (url.hasQuery() || url.hasFragment())
+        return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QStringLiteral("file")) {
+        return url.host().isEmpty() && url.port() < 0
+               && (url.path().isEmpty() || url.path() == QStringLiteral("/"));
+    }
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+    const QString host = url.host().toLower();
+    if (host != QStringLiteral("127.0.0.1") && host != QStringLiteral("localhost")
+        && host != QStringLiteral("::1")) {
+        return false;
+    }
+    if (!url.path().isEmpty() && url.path() != QStringLiteral("/"))
+        return false;
+    if (url.port() != -1 && (url.port() < 1 || url.port() > 65535))
+        return false;
+    return true;
+}
 
 QVariantMap defaultCheats() {
     return {
@@ -62,44 +106,116 @@ RpgEditorServer::~RpgEditorServer() {
     stop();
 }
 
-QString RpgEditorServer::loadOrCreateToken() {
-    const QString envTok = qEnvironmentVariable("MIGAKI_LIVE_EDITOR_TOKEN");
-    if (!envTok.isEmpty())
-        return envTok;
+bool RpgEditorServer::loadOrCreateToken(QString &err) {
+    err.clear();
+    const QString envTok = qEnvironmentVariable("MIGAKI_LIVE_EDITOR_TOKEN").trimmed();
+    if (!envTok.isEmpty()) {
+        if (envTok.size() < kMinTokenLength) {
+            err = QStringLiteral("MIGAKI_LIVE_EDITOR_TOKEN is shorter than 16 characters");
+            return false;
+        }
+        m_token = envTok;
+        return true;
+    }
     const QString path = qEnvironmentVariableIsSet("MIGAKI_LIVE_EDITOR_TOKEN_FILE")
         ? qEnvironmentVariable("MIGAKI_LIVE_EDITOR_TOKEN_FILE")
         : QDir::homePath() + "/.cache/migaki/live-editor.token";
     QFile f(path);
     if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         const QString tok = QString::fromUtf8(f.readAll()).trimmed();
-        if (!tok.isEmpty())
-            return tok;
+        if (tok.size() >= kMinTokenLength) {
+            m_token = tok;
+            return true;
+        }
     }
     const QString tok = QUuid::createUuid().toString(QUuid::WithoutBraces)
                       + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        f.write(tok.toUtf8());
-        f.close();
-        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QString dir = QFileInfo(path).absolutePath();
+    if (!QDir().mkpath(dir)) {
+        err = QStringLiteral("cannot create token directory %1").arg(dir);
+        return false;
     }
-    return tok;
+    QByteArray tmpl = QFile::encodeName(path) + ".XXXXXX";
+    const int fd = ::mkstemp(tmpl.data());
+    if (fd < 0) {
+        err = QString::fromLocal8Bit(std::strerror(errno));
+        return false;
+    }
+    ::fchmod(fd, 0600);
+    const QByteArray bytes = tok.toUtf8();
+    qint64 written = 0;
+    while (written < bytes.size()) {
+        const ssize_t n = ::write(fd, bytes.constData() + written,
+                                  static_cast<size_t>(bytes.size() - written));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            err = QString::fromLocal8Bit(std::strerror(errno));
+            ::close(fd);
+            ::unlink(tmpl.constData());
+            return false;
+        }
+        written += n;
+    }
+    if (::fsync(fd) != 0) {
+        err = QString::fromLocal8Bit(std::strerror(errno));
+        ::close(fd);
+        ::unlink(tmpl.constData());
+        return false;
+    }
+    if (::close(fd) != 0) {
+        err = QString::fromLocal8Bit(std::strerror(errno));
+        ::unlink(tmpl.constData());
+        return false;
+    }
+    ::chmod(tmpl.constData(), 0600);
+    if (::rename(tmpl.constData(), QFile::encodeName(path).constData()) != 0) {
+        err = QString::fromLocal8Bit(std::strerror(errno));
+        ::unlink(tmpl.constData());
+        return false;
+    }
+    m_token = tok;
+    return true;
+}
+
+bool RpgEditorServer::constantTimeEquals(const QByteArray &expected, const QByteArray &supplied) {
+    unsigned char diff = (expected.size() == supplied.size()) ? 0 : 1;
+    for (qsizetype i = 0; i < expected.size(); ++i) {
+        const unsigned char a = static_cast<unsigned char>(expected.at(i));
+        const unsigned char b = i < supplied.size()
+                                    ? static_cast<unsigned char>(supplied.at(i))
+                                    : static_cast<unsigned char>(0);
+        diff |= static_cast<unsigned char>(a ^ b);
+    }
+    return diff == 0;
 }
 
 bool RpgEditorServer::start(quint16 port) {
     if (m_server.isListening())
         return true;
-    if (m_token.isEmpty())
-        m_token = loadOrCreateToken();
+    if (m_token.isEmpty()) {
+        QString err;
+        if (!loadOrCreateToken(err)) {
+            qWarning().noquote() << "RpgEditorServer: could not persist auth token:" << err;
+            emit toastRequested(tr("Could not create the Live Editor token: %1").arg(err), true);
+            return false;
+        }
+    }
+    if (m_token.size() < kMinTokenLength) {
+        qWarning() << "RpgEditorServer: auth token is too short";
+        emit toastRequested(tr("Could not create the Live Editor token: token is too short"), true);
+        return false;
+    }
     const bool ok = m_server.listen(QHostAddress::LocalHost, port);
+    if (!ok)
+        qWarning().noquote() << "RpgEditorServer: listen failed:" << m_server.errorString();
     emit connectionChanged();
     return ok;
 }
 
 void RpgEditorServer::stop() {
     if (m_client) {
-        m_client->disconnect(this);
+        QObject::disconnect(m_client, nullptr, this, nullptr);
         m_client->close();
         m_client->deleteLater();
         m_client = nullptr;
@@ -107,6 +223,8 @@ void RpgEditorServer::stop() {
     m_handshakeDone = false;
     m_recvBuf.clear();
     m_fragBuf.clear();
+    m_fragOpcode = 0;
+    m_token.clear();
     if (m_server.isListening())
         m_server.close();
     emit connectionChanged();
@@ -147,6 +265,31 @@ void RpgEditorServer::rejectAndClose(QTcpSocket *sock, const QByteArray &status)
     sock->deleteLater();
 }
 
+void RpgEditorServer::rejectCurrentLater(QTcpSocket *sock, const QByteArray &status) {
+    QPointer<QTcpSocket> guard(sock);
+    if (!sock)
+        return;
+    if (sock == m_client) {
+        QObject::disconnect(sock, nullptr, this, nullptr);
+        m_client = nullptr;
+        m_handshakeDone = false;
+        m_recvBuf.clear();
+        m_fragBuf.clear();
+        m_fragOpcode = 0;
+        clearClientState();
+        emit connectionChanged();
+    }
+    QTimer::singleShot(0, this, [guard, status]() {
+        if (!guard)
+            return;
+        guard->write(status);
+        guard->flush();
+        guard->disconnectFromHost();
+        guard->close();
+        guard->deleteLater();
+    });
+}
+
 void RpgEditorServer::onNewConnection() {
     while (QTcpSocket *sock = m_server.nextPendingConnection()) {
         // Never replace an established game connection with an unauthenticated
@@ -163,21 +306,22 @@ void RpgEditorServer::onNewConnection() {
         connect(sock, &QTcpSocket::readyRead, this, &RpgEditorServer::onReadyRead);
         connect(sock, &QTcpSocket::disconnected, this, &RpgEditorServer::onDisconnected);
         QPointer<QTcpSocket> guard(sock);
-        QTimer::singleShot(5000, this, [this, guard]() {
+        QTimer::singleShot(m_handshakeTimeoutMs, this, [this, guard]() {
             if (guard && guard == m_client && !m_handshakeDone)
-                rejectAndClose(guard, "HTTP/1.1 408 Request Timeout\r\n\r\n");
+                rejectCurrentLater(guard.data(), "HTTP/1.1 408 Request Timeout\r\n\r\n");
         });
     }
 }
 
 void RpgEditorServer::onDisconnected() {
-    if (sender() != m_client)
+    if (!m_client || sender() != m_client)
         return;
     m_client->deleteLater();
     m_client = nullptr;
     m_handshakeDone = false;
     m_recvBuf.clear();
     m_fragBuf.clear();
+    m_fragOpcode = 0;
     clearClientState();
     emit connectionChanged();
 }
@@ -222,15 +366,17 @@ void RpgEditorServer::onReadyRead() {
         return;
     m_recvBuf.append(m_client->readAll());
     if (!m_handshakeDone) {
-        if (m_recvBuf.size() > 8192) {
-            rejectAndClose(m_client, "HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
+        if (m_recvBuf.size() > kMaxHeaderBytes) {
+            rejectCurrentLater(m_client, "HTTP/1.1 431 Request Header Fields Too Large\r\n\r\n");
             return;
         }
         if (!tryCompleteHandshake())
             return;
+        if (!m_client)
+            return;
     }
-    if (m_recvBuf.size() > 1024 * 1024 + 14) {
-        rejectAndClose(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
+    if (m_recvBuf.size() > kMaxFrameBytes + 14) {
+        rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
         return;
     }
     drainFrames();
@@ -259,9 +405,7 @@ bool RpgEditorServer::tryCompleteHandshake() {
         target = target.left(qpos);
     }
     if (target != "/") {
-        QTimer::singleShot(0, this, [this]() {
-            if (m_client) rejectAndClose(m_client, "HTTP/1.1 404 Not Found\r\n\r\n");
-        });
+        rejectCurrentLater(m_client, "HTTP/1.1 404 Not Found\r\n\r\n");
         return false;
     }
     QByteArray wsKey;
@@ -276,30 +420,27 @@ bool RpgEditorServer::tryCompleteHandshake() {
                 wsKey = val;
             else if (key == "x-migaki-token")
                 headerToken = val;
-            else if (key == "origin" && !val.isEmpty()) {
-                const QByteArray low = val.toLower();
-                originOk = low.startsWith("http://127.0.0.1")
-                        || low.startsWith("http://localhost")
-                        || low.startsWith("file://") || low == "null"
-                        || low.startsWith("app://");
-            }
+            else if (key == "origin")
+                originOk = originAllowed(val);
         }
     }
-    const QByteArray supplied = queryToken.isEmpty() ? headerToken : queryToken;
     if (!originOk) {
-        QTimer::singleShot(0, this, [this]() {
-            if (m_client) rejectAndClose(m_client, "HTTP/1.1 403 Forbidden\r\n\r\n");
-        });
+        rejectCurrentLater(m_client, "HTTP/1.1 403 Forbidden\r\n\r\n");
         return false;
     }
-    if (m_token.isEmpty() || supplied != m_token.toUtf8()) {
-        QTimer::singleShot(0, this, [this]() {
-            if (m_client) rejectAndClose(m_client, "HTTP/1.1 401 Unauthorized\r\n\r\n");
-        });
+    const QByteArray expectedToken = m_token.toUtf8();
+    const bool hasQueryToken = !queryToken.isEmpty();
+    const bool hasHeaderToken = !headerToken.isEmpty();
+    const bool tokenShapeOk = expectedToken.size() >= kMinTokenLength
+                              && (hasQueryToken || hasHeaderToken);
+    const bool queryOk = !hasQueryToken || constantTimeEquals(expectedToken, queryToken);
+    const bool headerOk = !hasHeaderToken || constantTimeEquals(expectedToken, headerToken);
+    if (!tokenShapeOk || !queryOk || !headerOk) {
+        rejectCurrentLater(m_client, "HTTP/1.1 401 Unauthorized\r\n\r\n");
         return false;
     }
     if (wsKey.isEmpty()) {
-        m_client->close();
+        rejectCurrentLater(m_client, "HTTP/1.1 400 Bad Request\r\n\r\n");
         return false;
     }
     const QByteArray accept = computeAcceptKey(wsKey);
@@ -346,9 +487,9 @@ void RpgEditorServer::drainFrames() {
             pos += 8;
         }
 
-        // Guard against absurd frames on localhost.
-        if (payloadLen > 32ULL * 1024ULL * 1024ULL) {
-            m_client->close();
+        // Reject oversized frames before allocating/buffering them.
+        if (payloadLen > static_cast<quint64>(kMaxFrameBytes)) {
+            rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
             return;
         }
 
@@ -391,8 +532,8 @@ void RpgEditorServer::drainFrames() {
         } else {
             m_fragBuf.append(payload);
         }
-        if (m_fragBuf.size() > 1024 * 1024) {
-            rejectAndClose(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
+        if (m_fragBuf.size() > kMaxFrameBytes) {
+            rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
             return;
         }
 

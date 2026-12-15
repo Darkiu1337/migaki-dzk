@@ -25,6 +25,10 @@ T.TextField {
     selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.32)
     selectedTextColor: theme.foreground
     selectByMouse: true
+    activeFocusOnTab: true
+    Accessible.role: Accessible.EditableText
+    Accessible.name: field.placeholderText.length > 0 ? field.placeholderText : field.text
+    Accessible.focusable: true
     verticalAlignment: TextInput.AlignVCenter
     clip: true
 

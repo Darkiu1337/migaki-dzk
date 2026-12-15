@@ -209,6 +209,7 @@ ColumnLayout {
 
                 AppSwitch {
                     objectName: "mangoHudSwitch"
+                    label: qsTr("MangoHud Overlay")
                     checked: root.hudOn
                     onToggled: function(val) { backend.updateField("hud", val ? "1" : "0") }
                 }
@@ -254,6 +255,7 @@ ColumnLayout {
                         Repeater {
                             model: root.hudPresets()
                             Rectangle {
+                                id: hudPresetChip
                                 required property var modelData
                                 readonly property bool sel: root.hudPreset === modelData.key
                                 implicitWidth: presetLbl.implicitWidth + 16
@@ -261,10 +263,34 @@ ColumnLayout {
                                 radius: Math.max(4, theme.radiusSm - 2)
                                 color: sel ? theme.accent
                                            : (presetHover.hovered ? theme.surfaceRaised : "transparent")
-                                border.width: 1
-                                border.color: sel ? theme.accent : theme.border
+                                border.width: hudPresetChip.activeFocus ? 2 : 1
+                                border.color: hudPresetChip.activeFocus
+                                              ? theme.accent
+                                              : (sel ? theme.accent : theme.border)
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: presetLbl.text
+                                Accessible.checked: sel
+                                Accessible.focusable: true
+                                Keys.onReturnPressed: function(event) {
+                                    root.applyHudPreset(modelData.key)
+                                    event.accepted = true
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    root.applyHudPreset(modelData.key)
+                                    event.accepted = true
+                                }
+                                Keys.onSpacePressed: function(event) {
+                                    root.applyHudPreset(modelData.key)
+                                    event.accepted = true
+                                }
                                 HoverHandler { id: presetHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: root.applyHudPreset(modelData.key) }
+                                TapHandler {
+                                    onTapped: {
+                                        hudPresetChip.forceActiveFocus()
+                                        root.applyHudPreset(modelData.key)
+                                    }
+                                }
                                 Label {
                                     id: presetLbl
                                     anchors.centerIn: parent
@@ -288,17 +314,41 @@ ColumnLayout {
                         Repeater {
                             model: root.hudToggleModel()
                             Rectangle {
+                                id: hudToggleChip
                                 required property var modelData
                                 readonly property bool on: root.hudFlag(modelData.key, modelData.dflt)
+                                readonly property bool toggling: on
                                 implicitWidth: toggleLbl.implicitWidth + 18
                                 implicitHeight: 24
                                 radius: Math.max(4, theme.radiusSm - 2)
                                 color: on ? theme.accent : theme.surfaceRaised
-                                border.width: 1
-                                border.color: on ? theme.accent : theme.border
+                                border.width: hudToggleChip.activeFocus ? 2 : 1
+                                border.color: hudToggleChip.activeFocus
+                                              ? theme.accent
+                                              : (on ? theme.accent : theme.border)
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.name: toggleLbl.text
+                                Accessible.checked: on
+                                Accessible.focusable: true
+                                Keys.onReturnPressed: function(event) {
+                                    backend.updateField(modelData.key, toggling ? "0" : "1")
+                                    event.accepted = true
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    backend.updateField(modelData.key, toggling ? "0" : "1")
+                                    event.accepted = true
+                                }
+                                Keys.onSpacePressed: function(event) {
+                                    backend.updateField(modelData.key, toggling ? "0" : "1")
+                                    event.accepted = true
+                                }
                                 HoverHandler { id: toggleHover; cursorShape: Qt.PointingHandCursor }
                                 TapHandler {
-                                    onTapped: backend.updateField(modelData.key, on ? "0" : "1")
+                                    onTapped: {
+                                        hudToggleChip.forceActiveFocus()
+                                        backend.updateField(modelData.key, toggling ? "0" : "1")
+                                    }
                                 }
                                 Label {
                                     id: toggleLbl
@@ -496,6 +546,7 @@ ColumnLayout {
                     }
 
                     AppSwitch {
+                        label: qsTr("Hide Textbox (H key)")
                         enabled: !backend.toolsBusy
                         checked: Boolean(root.rpg.plugins && root.rpg.plugins.hide_textbox && root.rpg.plugins.hide_textbox.active)
                         onToggled: function(val) { backend.toggleTool("hide_textbox", val) }
@@ -540,6 +591,7 @@ ColumnLayout {
                     }
 
                     AppSwitch {
+                        label: qsTr("Disable Alt / Alt+Tab Skip")
                         enabled: !backend.toolsBusy
                         checked: Boolean(root.rpg.plugins && root.rpg.plugins.no_alt_skip && root.rpg.plugins.no_alt_skip.active)
                         onToggled: function(val) { backend.toggleTool("no_alt_skip", val) }
@@ -584,6 +636,7 @@ ColumnLayout {
                     }
 
                     AppSwitch {
+                        label: qsTr("100 Manual Save Slots")
                         enabled: !backend.toolsBusy
                         checked: Boolean(root.rpg.plugins && root.rpg.plugins.save_slots_100 && root.rpg.plugins.save_slots_100.active)
                         onToggled: function(val) { backend.toggleTool("save_slots_100", val) }
@@ -644,6 +697,7 @@ ColumnLayout {
                     }
 
                     AppSwitch {
+                        label: qsTr("Live Editor & Trainer (F7)")
                         enabled: !backend.toolsBusy
                         checked: Boolean(root.rpg.plugins && root.rpg.plugins.live_editor && root.rpg.plugins.live_editor.active)
                         onToggled: function(val) { backend.toggleTool("live_editor", val) }
@@ -789,6 +843,7 @@ ColumnLayout {
                     }
 
                     AppSwitch {
+                        label: qsTr("Universal Ren'Py Mod (URM)")
                         enabled: !backend.toolsBusy
                         checked: Boolean(root.renpy.urm && root.renpy.urm.active)
                         onToggled: function(val) { backend.toggleTool("renpy_urm", val) }
@@ -835,6 +890,7 @@ ColumnLayout {
                             }
                         }
                         AppSwitch {
+                            label: qsTr("Live Textbox Editor (Shift+T / F8)")
                             enabled: !backend.toolsBusy
                             checked: Boolean(root.renpy.textbox && root.renpy.textbox.active)
                             onToggled: function(val) { backend.toggleTool("renpy_textbox", val) }
@@ -1007,6 +1063,7 @@ ColumnLayout {
                     }
                 }
                 AppSwitch {
+                    label: qsTr("Wine WoW64 (32-bit Shader Support)")
                     checked: !root.game || root.game.wow64 !== "0"
                     onToggled: function(val) { backend.updateField("wow64", val ? "1" : "0") }
                 }
@@ -1033,6 +1090,7 @@ ColumnLayout {
                     }
                 }
                 AppSwitch {
+                    label: qsTr("Native Wayland Driver (PROTON_ENABLE_WAYLAND)")
                     checked: !(root.game && root.game.wayland === "0")
                     onToggled: function(val) { backend.updateField("wayland", val ? "1" : "0") }
                 }
@@ -1136,6 +1194,7 @@ ColumnLayout {
                     }
                 }
                 AppSwitch {
+                    label: qsTr("Translate OpenGL via Zink")
                     checked: !root.game || root.game.gl_mode !== "auto"
                     onToggled: function(val) { backend.updateField("gl_mode", val ? "zink" : "auto") }
                 }
@@ -1214,6 +1273,7 @@ ColumnLayout {
                     }
                 }
                 AppSwitch {
+                    label: qsTr("Force Grab Cursor")
                     enabled: root.upscaleOn
                     checked: root.forceGrabCursor
                     onToggled: function(val) { backend.setForceGrabCursor(val) }

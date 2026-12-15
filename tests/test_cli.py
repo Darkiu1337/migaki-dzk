@@ -69,6 +69,10 @@ class CliValidationTests(unittest.TestCase):
             ("set", gid, "bogus_field", "x"),
             ("set", gid, "variant", "Nope"),
             ("set", gid, "fps", "fast"),
+            ("set", gid, "fps", "60\n"),
+            ("set", gid, "lang", "ja_JP.UTF-8\n"),
+            ("set", gid, "name", "Bad\nName"),
+            ("set", gid, "hud_bg_alpha", "NaN"),
             ("set", gid, "path", str(self.tmp / "missing.exe")),
             ("set", gid, "runner", "bogus"),
             ("tset", gid, "bogus_field", "x"),
@@ -107,17 +111,30 @@ class CliValidationTests(unittest.TestCase):
         proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "help"],
                               env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertNotIn("gum", proc.stdout.lower().split("usage:")[0] if False else "")
+        self.assertIn("Usage:", proc.stdout)
+        self.assertNotIn("command not found", proc.stderr)
         proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "list", "--json"],
                               env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertIn("cli-game", data["games"])
+        # Human list must also work with no gum/jq on PATH (Python 3.10 f-string regression).
+        proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "list"],
+                              env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("cli-game", proc.stdout)
+        self.assertIn("CLI Game", proc.stdout)
+        self.assertNotIn("command not found", proc.stderr)
         proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "detect",
                                str(self.exe), "--json"],
                               env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("engine", json.loads(proc.stdout))
+        proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "detect",
+                               str(self.exe)],
+                              env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("engine:", proc.stdout)
 
         # Non-interactive edit uses the shared core validation.
         proc = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "edit",

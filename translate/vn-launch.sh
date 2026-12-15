@@ -144,8 +144,6 @@ if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] \
   PROTON=""
   unset PROTONPATH
 fi
-UMU="$(command -v umu-run)" || { echo "umu-run not found" >&2; exit 1; }
-
 if [ "$CMD" = "status" ]; then
   "$HERE/watch-bridge.sh" --once
   exit $?
@@ -234,58 +232,53 @@ if [ "$ENGINE" = "textractor" ]; then
 fi
 
 stop_session() { # stop_session <label>: kill only this game's processes/session
-  local label="$1"
-  # Match the Wine-side argv form (X:\dir\game.exe) with the basename fully
-  # regex-escaped and the first character bracketed for self-exclusion.
-  local pat1 pat_ws pat_tyrano
-  pat1="$(python3 - "$BASE" <<'PY'
-import re, sys
-b = re.escape(sys.argv[1])
-print(r"[\\]" + "[" + b[0] + "]" + b[1:] if b else "")
+  local label="$1" _rc=0 _ws=""
+  # Session-scoped cleanup in Python: full EXE path (Unix + Wine separators or
+  # cwd), <GAME_FILE_ID>.vbs hook, Tyrano --gameid, Textractor in this prefix;
+  # never by basename/global process name, never self or ancestors.
+  env PYTHONPATH="$(dirname "$HERE")" python3 - "$EXE" "$GAME_FILE_ID" "$GAMEID" "$PREFIX" <<'PY' || _rc=$?
+import sys
+from core import process
+exe, vbs_id, gid, prefix = sys.argv[1:5]
+res = process.kill_session_strays(
+    exe, vbs_id=vbs_id, gameid=gid, prefix=prefix, grace=2.0)
+if res["found"]:
+    print("stop: ended {} session process(es)".format(len(res["found"])))
+if res["remaining"]:
+    print("stop: processes remain: " + " ".join(str(p) for p in res["remaining"]),
+          file=sys.stderr)
+    sys.exit(1)
 PY
-)"
-  pat_ws="$(python3 - "$GAME_FILE_ID" <<'PY'
-import re, sys
-print(r"[w]script\.exe.*" + re.escape(sys.argv[1]) + r"\.vbs")
-PY
-)"
-  pat_tyrano="$(python3 - "$GAMEID" <<'PY'
-import re, sys
-gid = re.escape(sys.argv[1])
-print(r"[t]yrano_hook\.py.*(--gameid[ =]\"?" + gid + r"|--gameid[ =]'?" + gid + r")")
-PY
-)"
-  if [ -n "$pat1" ]; then
-    pkill -f "$pat1" 2>/dev/null || true
+  if [ "$_rc" != "0" ]; then
+    echo "stop: processes remain" >&2
+    exit "$_rc"
   fi
-  pkill -f "$pat_ws" 2>/dev/null || true
-  pkill -f "$pat_tyrano" 2>/dev/null || true
-  sleep 3
-  if [ -n "$pat1" ]; then
-    pkill -9 -f "$pat1" 2>/dev/null || true
-  fi
-  pkill -9 -f "$pat_ws" 2>/dev/null || true
-  pkill -9 -f "$pat_tyrano" 2>/dev/null || true
-  sleep 2
-  if { [ -n "$pat1" ] && pgrep -f "$pat1" >/dev/null 2>&1; }      || pgrep -f "$pat_ws" >/dev/null 2>&1; then
-    echo "stop: processes remain"; exit 1
-  fi
-  # Drop lingering wineserver in this prefix so the next launch doesn't wedge.
+  # Drop lingering wineserver in this prefix so the next launch doesn't wedge,
+  # unless another (non-Wine-infrastructure) session is still using the same
+  # prefix (shared-prefix launches must not kill someone else's game).
   _ws="$(ak_wineserver_bin "${PROTON:-}" || true)"
-  if [ -n "$_ws" ]; then
+  if env PYTHONPATH="$(dirname "$HERE")" python3 - "$PREFIX" <<'PY'
+import sys
+from core import process
+raise SystemExit(0 if process.prefix_has_other_session(sys.argv[1]) else 1)
+PY
+  then
+    echo "note: WINEPREFIX is still used by another session; not stopping wineserver" >&2
+  elif [ -n "$_ws" ]; then
     WINEPREFIX="$PREFIX" "$_ws" -k 2>/dev/null || true
   else
     echo "note: no wineserver found to drop; if the next launch stalls, run: wineserver -k" >&2
   fi
-  unset _ws pat1 pat_ws pat_tyrano
+  unset _ws _rc
   echo "stop: $label session ended"
 }
 
 if [ "$CMD" = "stop" ] || [ "$CMD" = "stop-exe" ]; then
-  # Kill this game's processes only (bracketed patterns never match self).
   stop_session "$GAME"
   exit 0
 fi
+
+UMU="$(command -v umu-run)" || { echo "umu-run not found" >&2; exit 1; }
 
 # --- launch ---
 [ -f "$EXE" ] || { echo "game not found: $EXE" >&2; exit 1; }

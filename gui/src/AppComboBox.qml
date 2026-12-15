@@ -50,7 +50,6 @@ Item {
     implicitWidth: 180
     implicitHeight: 34
     opacity: enabled ? 1.0 : 0.45
-    focus: true
     activeFocusOnTab: true
     Accessible.role: Accessible.ComboBox
     Accessible.name: root.effectiveDisplayText
@@ -83,21 +82,19 @@ Item {
     Keys.onEscapePressed: function(event) { if (menuPopup.opened) { menuPopup.close(); event.accepted = true } }
     Keys.onDownPressed: function(event) {
         if (!menuPopup.opened && count > 0) {
-            const next = Math.min(count - 1, currentIndex + 1)
-            if (next !== currentIndex) {
-                currentIndex = next
+            const base = currentIndex >= 0 ? currentIndex : 0
+            const next = Math.min(count - 1, base + 1)
+            if (next !== currentIndex)
                 activated(next)
-            }
             event.accepted = true
         }
     }
     Keys.onUpPressed: function(event) {
         if (!menuPopup.opened && count > 0) {
-            const prev = Math.max(0, currentIndex - 1)
-            if (prev !== currentIndex) {
-                currentIndex = prev
+            const base = currentIndex >= 0 ? currentIndex : 0
+            const prev = Math.max(0, base - 1)
+            if (prev !== currentIndex)
                 activated(prev)
-            }
             event.accepted = true
         }
     }
@@ -167,13 +164,17 @@ Item {
 
     TapHandler {
         enabled: root.enabled
-        onTapped: root.togglePopup()
+        onTapped: {
+            root.forceActiveFocus()
+            root.togglePopup()
+        }
     }
 
     // Floating dropdown list — always opens cleanly below (or above near bottom edge)
     Popup {
         id: menuPopup
         objectName: "comboPopup"
+        focus: true
         width: Math.max(root.width, 160)
         readonly property int rowH: 32
         readonly property int maxVisibleRows: 8
@@ -205,7 +206,6 @@ Item {
             focus: true
             activeFocusOnTab: false
             model: root.model
-            currentIndex: root.currentIndex
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: AppScrollBar { id: popupSb }
@@ -215,31 +215,33 @@ Item {
                 const base = currentIndex >= 0 ? currentIndex : (root.currentIndex >= 0 ? root.currentIndex : 0)
                 const next = Math.max(0, Math.min(root.count - 1, base + delta))
                 currentIndex = next
-                root.currentIndex = next
                 positionViewAtIndex(next, ListView.Contain)
+            }
+
+            function commitCurrent() {
+                if (root.count <= 0)
+                    return
+                const idx = currentIndex >= 0 ? currentIndex
+                                              : (root.currentIndex >= 0 ? root.currentIndex : 0)
+                if (idx >= 0 && idx < root.count)
+                    root.activated(idx)
             }
 
             Keys.onDownPressed: function(event) { moveCurrent(1); event.accepted = true }
             Keys.onUpPressed: function(event) { moveCurrent(-1); event.accepted = true }
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Home && root.count > 0) {
-                    currentIndex = 0; root.currentIndex = 0; positionViewAtIndex(0, ListView.Beginning); event.accepted = true
+                    currentIndex = 0; positionViewAtIndex(0, ListView.Beginning); event.accepted = true
                 } else if (event.key === Qt.Key_End && root.count > 0) {
-                    const last = root.count - 1; currentIndex = last; root.currentIndex = last; positionViewAtIndex(last, ListView.End); event.accepted = true
+                    currentIndex = root.count - 1; positionViewAtIndex(root.count - 1, ListView.End); event.accepted = true
                 }
             }
             Keys.onReturnPressed: function(event) {
-                if (root.count > 0) {
-                    const idx = currentIndex >= 0 ? currentIndex : root.currentIndex
-                    if (idx >= 0) { root.currentIndex = idx; root.activated(idx) }
-                }
+                commitCurrent()
                 menuPopup.close(); event.accepted = true
             }
             Keys.onEnterPressed: function(event) {
-                if (root.count > 0) {
-                    const idx = currentIndex >= 0 ? currentIndex : root.currentIndex
-                    if (idx >= 0) { root.currentIndex = idx; root.activated(idx) }
-                }
+                commitCurrent()
                 menuPopup.close(); event.accepted = true
             }
             Keys.onEscapePressed: function(event) { menuPopup.close(); event.accepted = true }
@@ -248,7 +250,7 @@ Item {
                 id: optRow
                 required property int index
                 required property var modelData
-                readonly property bool isCurrent: index === root.currentIndex
+                readonly property bool isCurrent: index === (menuPopup.opened ? listView.currentIndex : root.currentIndex)
                 readonly property string itemLabel: root.textForIndex(index)
 
                 width: listView.width - popupSb.gutter
@@ -295,7 +297,7 @@ Item {
 
                 TapHandler {
                     onTapped: {
-                        root.currentIndex = optRow.index
+                        listView.currentIndex = optRow.index
                         root.activated(optRow.index)
                         menuPopup.close()
                     }
@@ -304,13 +306,21 @@ Item {
         }
 
         onOpened: {
-            if (root.currentIndex >= 0 && root.currentIndex < root.count)
+            if (root.currentIndex >= 0 && root.currentIndex < root.count) {
+                listView.currentIndex = root.currentIndex
                 listView.positionViewAtIndex(root.currentIndex, ListView.Contain)
-            else if (root.count > 0) {
-                listView.currentIndex = 0
+            } else {
+                listView.currentIndex = root.count > 0 ? 0 : -1
             }
             listView.forceActiveFocus()
+            Qt.callLater(function() {
+                if (menuPopup.opened)
+                    listView.forceActiveFocus()
+            })
         }
-        onClosed: root.forceActiveFocus()
+        onClosed: {
+            listView.currentIndex = root.currentIndex
+            root.forceActiveFocus()
+        }
     }
 }

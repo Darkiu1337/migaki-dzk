@@ -511,6 +511,11 @@ install__fetch_vendor() {
   vendor_dl "$WS64_URL" "$WS64_SHA" "$vdir/textractor_websocket_x64.zip" || return 1
 
   if [ "$bridge" = "fixed" ]; then
+    # NOTE (E5 partial/blocked): these prebuilt fixed DLLs add host-safety and
+    # thread tagging only. They still bind 0.0.0.0:6677 without token
+    # verification; translate/bridge-fork.patch does not add loopback/token
+    # auth, so a rebuild would require extending the Rust patch first (see
+    # docs/translate.md). Do not claim full :6677 hardening until then.
     local arch FIXED_SHA src dst
     for arch in x86 x64; do
       case "$arch" in
@@ -1385,8 +1390,10 @@ main() {
   printf '\n'
 }
 
-if [ "$MODE" != "install" ]; then
-  run_hidden_mode
-  exit $?
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  if [ "$MODE" != "install" ]; then
+    run_hidden_mode
+    exit $?
+  fi
+  main
 fi
-main

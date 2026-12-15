@@ -442,14 +442,24 @@ the detected backend.
   launch starts clean.
 
 
-## Local bridge token and Live Editor authentication
+## Local bridge token and Live Editor authentication (partial for Textractor)
 
 The Python WebSocket relays (`ws_bridge.py`, used by Tyrano and RPG Maker) and
-the Live Editor server (`ws://127.0.0.1:6678`) reject connections that do not
-present the per-user token stored in `~/.cache/migaki/bridge.token` and
-`~/.cache/migaki/live-editor.token` (0600, created on first launch; clients and
-the injected hooks read it automatically). Frame sizes, client counts and
-handshake buffers are bounded. The Textractor fork's `ws_bridge` DLL remains a
-prebuilt binary and still binds `0.0.0.0:6677` without token verification until
-rebuilt from `translate/bridge-fork.patch`; keep that port on trusted networks
-or rebuild the DLL for loopback-only operation.
+the Live Editor server (`ws://127.0.0.1:6678`) bind loopback and reject
+connections that do not present the per-user token stored in
+`~/.cache/migaki/bridge.token` and `~/.cache/migaki/live-editor.token` (0600,
+created on first launch; clients and the injected hooks read it
+automatically). Non-loopback `Origin` values are rejected, and frame sizes,
+client counts and pending handshakes are bounded.
+
+**E5 is partial/blocked for the Textractor fork DLL.** The prebuilt Rust
+WebSocket DLLs in `translate/bridge-fixed/` (x86/x64) remain binary artifacts
+that bind `0.0.0.0:6677` and do **not** verify the bridge token. The existing
+`translate/bridge-fork.patch` only contains the host-safety and thread-tagging
+changes; applying it and rebuilding does **not** add loopback binding, token
+authentication or connection/frame limits. Until the Rust bridge source and
+toolchain are available to extend the patch, rebuild both DLLs and update the
+pinned hashes in `install.sh`, the `:6677` port exposed by the Textractor
+extension has no authentication: keep it on trusted networks only. Do not
+interpret the Python relay hardening as full coverage of the Textractor
+bridge.

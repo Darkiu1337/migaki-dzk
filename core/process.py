@@ -120,6 +120,267 @@ def kill_strays(token):
     return True
 
 
+# Wine/Proton infrastructure processes can legitimately outlive a single game
+# session inside a shared prefix; they must not count as "another session"
+# when deciding whether a wineserver may be stopped.
+_WINE_INFRA_NAMES = frozenset({
+    "wineserver", "wineserver64", "services.exe", "winedevice.exe",
+    "svchost.exe", "plugplay.exe", "explorer.exe", "rpcss.exe",
+    "tabtip.exe", "conhost.exe", "wineboot.exe", "winedbg.exe",
+    "wine", "wine64", "wineloader", "wine-preloader",
+    "wine64-preloader",
+})
+
+
+def _iter_pids():
+    try:
+        entries = [e for e in os.listdir("/proc") if e.isdigit()]
+    except OSError:
+        return []
+    return [int(e) for e in entries]
+
+
+def _proc_argv(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    if not raw:
+        return []
+    parts = raw.split(b"\x00")
+    if parts and parts[-1] == b"":
+        parts.pop()
+    return [p.decode("utf-8", "replace") for p in parts]
+
+
+def _proc_environ(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return {}
+    env = {}
+    for item in raw.split(b"\x00"):
+        if b"=" not in item:
+            continue
+        key, _, val = item.partition(b"=")
+        env[key.decode("utf-8", "replace")] = val.decode("utf-8", "replace")
+    return env
+
+
+def _proc_name(pid):
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _proc_ppid(pid):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            data = f.read()
+        return int(data.rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _pid_alive(pid):
+    """False for gone processes and zombies."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            data = f.read()
+        state = data.rpartition(")")[2].split()[0]
+        return state != "Z"
+    except (OSError, IndexError):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+
+def _argv_basename(arg):
+    return str(arg or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+
+
+def _argv_option(argv, name):
+    for i, arg in enumerate(argv):
+        if arg == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+    return None
+
+
+def _pid_prefix_state(pid, prefix, argv=None):
+    """True/False when the process is tied to *prefix*, None when unknown."""
+    if not prefix:
+        return None
+    rp = os.path.realpath(os.path.expanduser(str(prefix)))
+    env = _proc_environ(pid)
+    if "WINEPREFIX" in env:
+        try:
+            return os.path.realpath(env["WINEPREFIX"]) == rp
+        except (OSError, ValueError):
+            return False
+    raw = " ".join(argv if argv is not None else _proc_argv(pid))
+    if prefix in raw or rp in raw:
+        return True
+    return None
+
+
+def _descendants(roots):
+    parent_map = {}
+    children = {}
+    for pid in _iter_pids():
+        ppid = _proc_ppid(pid)
+        parent_map[pid] = ppid
+        if ppid is not None:
+            children.setdefault(ppid, []).append(pid)
+    found = set()
+    stack = list(roots)
+    while stack:
+        pid = stack.pop()
+        for child in children.get(pid, ()):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def session_stray_pids(exe_path="", vbs_id="", gameid="", prefix="",
+                       *, include_spared=False):
+    """PIDs belonging to one VN/RPG Maker translation session.
+
+    Matching is scoped by the full game executable path (Unix or Wine
+    separators, or the process cwd), the per-game ``<id>.vbs`` hook script,
+    the Tyrano hook's exact ``--gameid`` and Textractor under *prefix*.
+    Descendants of matched processes are included; self and ancestors are
+    spared unless *include_spared* is true. Never raises.
+    """
+    matched = set()
+    exe = str(exe_path or "")
+    if exe and not os.path.isabs(exe) and not re.match(r"^[A-Za-z]:[\\/]", exe):
+        exe = os.path.abspath(exe)
+    if exe:
+        try:
+            matched.update(find_strays(exe))
+        except Exception:
+            pass
+    vbs_name = str(vbs_id or "").strip().lower()
+    if vbs_name and not vbs_name.endswith(".vbs"):
+        vbs_name += ".vbs"
+    gid = str(gameid or "")
+    me = os.getpid()
+    for pid in _iter_pids():
+        if pid == me:
+            continue
+        argv = _proc_argv(pid)
+        if not argv:
+            continue
+        bases = {_argv_basename(a) for a in argv if a}
+        if vbs_name and any(_argv_basename(a) == vbs_name for a in argv) \
+                and ("wscript.exe" in bases or "wscript" in bases):
+            matched.add(pid)
+        if gid and "tyrano_hook.py" in bases \
+                and _argv_option(argv, "--gameid") == gid:
+            matched.add(pid)
+        if "textractor.exe" in bases or "textractorcli.exe" in bases:
+            state = _pid_prefix_state(pid, prefix, argv)
+            # Unknown (no WINEPREFIX env and no prefix in argv) still belongs
+            # to the single active session; an explicit different prefix does not.
+            if state is not False:
+                matched.add(pid)
+    for child in _descendants(matched):
+        name = (_proc_name(child) or "").lower()
+        if name in _WINE_INFRA_NAMES:
+            continue
+        if not _pid_alive(child):
+            continue
+        matched.add(child)
+    if not include_spared:
+        matched -= _ancestor_pids()
+    matched.discard(me)
+    return sorted(matched)
+
+
+def kill_session_strays(exe_path="", vbs_id="", gameid="", prefix="",
+                        grace=2.0, kill_wait=1.0):
+    """Stop only one VN/RPG Maker session's processes (never self/ancestors).
+    Returns ``{"found": [...], "killed": [...], "remaining": [...]}``.
+    """
+    spared = _ancestor_pids()
+    found = [p for p in session_stray_pids(
+        exe_path, vbs_id=vbs_id, gameid=gameid, prefix=prefix,
+        include_spared=True) if p not in spared]
+    if not found:
+        return {"found": [], "killed": [], "remaining": []}
+    killed = []
+    for pid in found:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed.append(pid)
+        except OSError:
+            pass
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while time.monotonic() < deadline:
+        if not any(_pid_alive(p) for p in found):
+            break
+        time.sleep(0.05)
+    for pid in found:
+        if _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    deadline = time.monotonic() + max(0.0, float(kill_wait))
+    while time.monotonic() < deadline:
+        if not any(_pid_alive(p) for p in found):
+            break
+        time.sleep(0.05)
+    remaining = session_stray_pids(
+        exe_path, vbs_id=vbs_id, gameid=gameid, prefix=prefix)
+    return {"found": found, "killed": killed, "remaining": remaining}
+
+
+def prefix_has_other_session(prefix, ignore_pids=()):
+    """True when a non-Wine-infrastructure process tied to *prefix* is alive
+    (e.g. another game using a shared prefix). Used to avoid ``wineserver -k``
+    killing someone else's session."""
+    if not prefix:
+        return False
+    rp = os.path.realpath(os.path.expanduser(str(prefix)))
+    ignored = set(_ancestor_pids()) | set(int(p) for p in (ignore_pids or ()))
+    for pid in _iter_pids():
+        if pid in ignored or not _pid_alive(pid):
+            continue
+        env = _proc_environ(pid)
+        wp = env.get("WINEPREFIX")
+        if not wp:
+            continue
+        try:
+            if os.path.realpath(wp) != rp:
+                continue
+        except (OSError, ValueError):
+            continue
+        argv = _proc_argv(pid)
+        names = {
+            (_proc_name(pid) or "").lower(),
+            _argv_basename(argv[0]) if argv else "",
+        }
+        names.update(_argv_basename(a) for a in argv if a)
+        if names & _WINE_INFRA_NAMES:
+            continue
+        return True
+    return False
+
+
+def wineserver_safe_to_kill(prefix, ignore_pids=()):
+    return not prefix_has_other_session(prefix, ignore_pids=ignore_pids)
+
+
 def bridge_ws_url(url="ws://127.0.0.1:6677"):
     """Local bridge URL with the shared token query when available."""
     try:

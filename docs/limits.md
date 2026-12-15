@@ -254,11 +254,13 @@ The Restore/Clear presets never change resolution. A separate path does: with
   note, signin/push-messaging and Ozone "Binding to … version" warnings) so
   real errors stand out; the full stream still reaches the terminal when a
   launcher is run by hand.
-* **Local translation/editor sockets** bind loopback and, for the Python
-  bridges and Live Editor, require a per-user token stored under
-  `~/.cache/migaki/` (written mode 0600; clients read it automatically).
-  `migaki doctor --json` reports local service ports and validates state files
-  without modifying them.
+* **Local translation/editor sockets** — the Python bridges and Live Editor
+  bind loopback and require a per-user token stored under `~/.cache/migaki/`
+  (written mode 0600; clients read it automatically). The prebuilt Textractor
+  fork DLL is an exception (E5 partial/blocked): it still binds `0.0.0.0:6677`
+  without token verification until the Rust bridge is patched and both DLLs are
+  rebuilt; keep that port on trusted networks. `migaki doctor --json` reports
+  local service ports and validates state files without modifying them.
 * **Mouse in fullscreen**: fixed-resolution titles may mis-map clicks under
   compositor fullscreen (they keep stale input geometry when scaled).
   Prefer the game's own fullscreen option; a Wine virtual desktop at

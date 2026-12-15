@@ -109,6 +109,37 @@ class DetectTests(unittest.TestCase):
             self.assertIn("Windows .exe", err)
 
 
+class LibraryValidationEdgeTests(unittest.TestCase):
+    def test_newline_control_ids_name_and_nonfinite_alpha(self):
+        self.assertIsNone(library.validate_field("fps", "60"))
+        self.assertIsNone(library.validate_field("fps", "vsync"))
+        self.assertIsNotNone(library.validate_field("fps", "60\n"))
+        self.assertIsNotNone(library.validate_field("fps", "60\r"))
+        self.assertIsNone(library.validate_field("lang", "ja_JP.UTF-8"))
+        self.assertIsNone(library.validate_field("lang", ""))
+        self.assertIsNotNone(library.validate_field("lang", "ja_JP.UTF-8\n"))
+        self.assertIsNotNone(library.validate_id("game\n"))
+        self.assertIsNotNone(library.validate_id("game\x00"))
+        self.assertIsNone(library.validate_id("game-1"))
+        self.assertIsNotNone(library.validate_field("name", "Bad\nName"))
+        self.assertIsNotNone(library.validate_field("name", "Bad\x01Name"))
+        self.assertIsNotNone(library.validate_field("name", "   "))
+        self.assertIsNone(library.validate_field("hud_bg_alpha", "0.5"))
+        for bad in ("NaN", "nan", "inf", "-inf", "Infinity"):
+            self.assertIsNotNone(
+                library.validate_field("hud_bg_alpha", bad), bad
+            )
+
+    def test_bool_fields_align_with_allowed_fields(self):
+        self.assertTrue(library.BOOL_FIELDS)
+        self.assertLessEqual(library.BOOL_FIELDS, library.ALLOWED_FIELDS)
+        self.assertLessEqual(library.TRANSLATE_BOOL_FIELDS, library.TRANSLATE_FIELDS)
+        for field in library.BOOL_FIELDS:
+            self.assertIsNone(library.validate_field(field, "1"), field)
+            self.assertIsNone(library.validate_field(field, "0"), field)
+            self.assertIsNotNone(library.validate_field(field, "maybe"), field)
+
+
 class CommandAndUpscaleTests(unittest.TestCase):
     def test_proton_command_includes_renpy_renderer_and_wow64(self):
         game = {

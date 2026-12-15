@@ -308,6 +308,7 @@ Dialog {
                     { idx: 5, title: qsTr("Scene & Console") }
                 ]
                 Rectangle {
+                    id: editorTab
                     required property var modelData
                     readonly property bool active: root.activeTab === modelData.idx
                     implicitWidth: tLbl.implicitWidth + 14
@@ -316,11 +317,35 @@ Dialog {
                     color: active
                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.18)
                            : (thov.hovered ? theme.surface : "transparent")
-                    border.width: 1
-                    border.color: active ? theme.accent : theme.border
+                    border.width: editorTab.activeFocus ? 2 : 1
+                    border.color: editorTab.activeFocus
+                                  ? theme.accent
+                                  : (active ? theme.accent : theme.border)
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: modelData.title
+                    Accessible.selected: active
+                    Accessible.focusable: true
+                    Keys.onReturnPressed: function(event) {
+                        root.activeTab = modelData.idx
+                        event.accepted = true
+                    }
+                    Keys.onEnterPressed: function(event) {
+                        root.activeTab = modelData.idx
+                        event.accepted = true
+                    }
+                    Keys.onSpacePressed: function(event) {
+                        root.activeTab = modelData.idx
+                        event.accepted = true
+                    }
 
                     HoverHandler { id: thov; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: root.activeTab = modelData.idx }
+                    TapHandler {
+                        onTapped: {
+                            root.activeTab = modelData.idx
+                            editorTab.forceActiveFocus()
+                        }
+                    }
 
                     Label {
                         id: tLbl
@@ -700,6 +725,7 @@ Dialog {
                                                 }
                                             }
                                             AppSwitch {
+                                                label: modelData.title
                                                 enabled: Boolean(ed && ed.connected)
                                                 checked: Boolean(root.cheats[modelData.key])
                                                 onToggled: function(val) { ed.setCheat(modelData.key, val) }
@@ -1065,6 +1091,7 @@ Dialog {
                                             color: theme.foreground
                                         }
                                         AppSwitch {
+                                            label: modelData.name
                                             enabled: Boolean(ed && ed.connected)
                                             checked: Boolean(modelData.learned)
                                             onToggled: function(val) {
@@ -1534,6 +1561,7 @@ Dialog {
                                         })
                                     }
                                     AppSwitch {
+                                        label: modelData.name
                                         enabled: Boolean(ed && ed.connected)
                                         checked: Boolean(modelData.value)
                                         onToggled: function(val) {

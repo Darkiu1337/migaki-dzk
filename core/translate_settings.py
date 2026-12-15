@@ -18,6 +18,9 @@ def _translate_imports():
 
 
 def config_path() -> str:
+    override = os.environ.get("MIGAKI_TRANSLATE_CONFIG")
+    if override:
+        return override
     return os.path.join(paths.TRANSLATE_DIR, "config.json")
 
 

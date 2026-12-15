@@ -36,7 +36,8 @@ from core import store as _store  # noqa: E402
 
 def glossary_path(gameid):
     """Per-game glossary file (auto-built, user-editable)."""
-    d = os.path.expanduser("~/.config/migaki/glossary")
+    d = os.environ.get("MIGAKI_GLOSSARY_DIR") or os.path.expanduser(
+        "~/.config/migaki/glossary")
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:

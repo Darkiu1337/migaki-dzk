@@ -15,11 +15,14 @@ Rectangle {
     required property bool selected
 
     signal clicked()
-    property string accessibleName: variantId
+    readonly property string humanName: variantId.indexOf("Clear") === 0
+                                        ? variantId.replace("_", " ")
+                                        : qsTr("Restore %1").arg(variantId.replace("_", " "))
+    property string accessibleName: humanName
 
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: accessibleName
+    Accessible.name: accessibleName.length > 0 ? accessibleName : humanName
     Accessible.description: note
     Accessible.focusable: true
     Keys.onReturnPressed: function(event) { card.clicked(); event.accepted = true }
