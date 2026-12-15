@@ -280,7 +280,8 @@ private:
     static QString normalizedFilePath(const QString &path);
     void validateGameEntryShot(const QJsonObject &entry, QString &err, QString skipGid = {}) const;
     void validateGameEntryStructure(const QJsonObject &entry, QString &err, QString skipGid = {},
-                                    bool requirePathExists = true) const;
+                                    bool requirePathExists = true,
+                                    bool checkDuplicatePath = true) const;
     void applySelection(const QString &gid, bool forceLogSignal = false);
     void resetPerGameStatus(const QString &gid);
     void refreshSelectionUiAfterFailure();
@@ -298,6 +299,7 @@ private:
     void rememberBrowseDir(const QString &path);
     void showToast(const QString &message, bool isError = false);
     static QString localizedCoreMessage(const QString &message);
+    static QString localizedModeLabel(const QString &mode);
 
     QProcessEnvironment coreEnv() const;
     bool ensureCoreWorker();
@@ -330,6 +332,7 @@ private:
     QString m_lastStoreError;
     QString m_runningName;
     QString m_runningModeLabel;
+    bool m_stopRequested = false;
     QVariantMap m_translationStatus;
     QString m_translationStatusGid;
     bool m_translationStatusLoading = false;

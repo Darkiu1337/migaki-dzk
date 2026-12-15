@@ -767,14 +767,16 @@ def toggle_tweak(
                     "the file Migaki installed."
                 ),
             }
-        # Only remove compiled artifacts if the managed .rpy is going away.
-        for ext in (".rpyc", ".rpyb"):
-            candidate = renpy_game / f"{spec.stem}{ext}"
-            if candidate.is_file():
-                try:
-                    candidate.unlink()
-                except OSError:
-                    pass
+    # Remove stale compiled artifacts for the managed tweak even if the .rpy
+    # is already gone (e.g. after a partial cleanup); a modified .rpy returns
+    # above and keeps its bytecode untouched.
+    for ext in (".rpyc", ".rpyb"):
+        candidate = renpy_game / f"{spec.stem}{ext}"
+        if candidate.is_file():
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
     try:
         if target.is_file():
             target.unlink()

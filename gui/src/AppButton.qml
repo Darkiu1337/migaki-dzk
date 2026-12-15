@@ -9,16 +9,19 @@ Item {
     property bool primary: false
     property bool danger: false
     property bool ghost: false
+    property bool compact: false
     property string tooltip: ""
+    property string accessibleName: ""
 
     signal clicked()
 
-    implicitWidth: Math.max(ghost ? 30 : 62, label.implicitWidth + (ghost ? 18 : 24))
+    implicitWidth: Math.max(compact ? (ghost ? 26 : 40) : (ghost ? 30 : 62),
+                            label.implicitWidth + (compact ? 10 : (ghost ? 18 : 24)))
     implicitHeight: 30
     opacity: enabled ? 1.0 : 0.42
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: btn.text
+    Accessible.name: btn.accessibleName.length > 0 ? btn.accessibleName : btn.text
     Accessible.description: btn.tooltip.length > 0 ? btn.tooltip : (btn.enabled ? "" : qsTr("Disabled"))
     Accessible.focusable: true
 

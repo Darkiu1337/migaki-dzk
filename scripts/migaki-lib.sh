@@ -206,16 +206,20 @@ PY
     spared="$spared$pid "
     pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
   done
-  for pid in $py_pids; do
-    case "$spared" in *" $pid "*) continue ;; esac
-    kill -TERM "$pid" 2>/dev/null || true
+  local filtered="" _pid
+  for _pid in $py_pids; do
+    case "$spared" in *" $_pid "*) continue ;; esac
+    filtered="$filtered $_pid"
+  done
+  [ -n "$filtered" ] || return 0
+  for _pid in $filtered; do
+    kill -TERM "$_pid" 2>/dev/null || true
   done
   sleep 2
-  for pid in $py_pids; do
-    case "$spared" in *" $pid "*) continue ;; esac
-    if kill -0 "$pid" 2>/dev/null; then
+  for _pid in $filtered; do
+    if kill -0 "$_pid" 2>/dev/null; then
       ak_log "cleaned stray processes matching '$token'"
-      kill -KILL "$pid" 2>/dev/null || true
+      kill -KILL "$_pid" 2>/dev/null || true
     fi
   done
   return 0

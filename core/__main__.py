@@ -128,6 +128,8 @@ def _add(args):
             "hook_mode": "unknown",
         },
     }
+    for field in list(data):
+        data[field] = library.normalize_field(field, data[field])
     reason = library.validate_entry(data)
     if reason:
         return _fail(reason)
@@ -154,6 +156,7 @@ def _set(args):
     reason = library.validate_field(args.field, args.value)
     if reason:
         return _fail(reason)
+    value = library.normalize_field(args.field, args.value)
     result = {}
 
     def _apply(games):
@@ -161,7 +164,7 @@ def _set(args):
             result["error"] = f"unknown game id '{args.gid}'"
             return
         candidate = dict(games[args.gid])
-        candidate[args.field] = args.value
+        candidate[args.field] = value
         reason = library.validate_entry(candidate, games=games, gid=args.gid)
         if reason:
             result["error"] = reason
@@ -179,6 +182,7 @@ def _tset(args):
     reason = library.validate_translate_field(args.field, args.value)
     if reason:
         return _fail(reason)
+    value = library.normalize_field(args.field, args.value)
     result = {}
 
     def _apply(games):
@@ -189,7 +193,7 @@ def _tset(args):
         if not isinstance(tr, dict):
             result["error"] = "translate field is not an object."
             return
-        tr[args.field] = args.value
+        tr[args.field] = value
 
     store.mutate_games(_apply)
     if result.get("error"):
@@ -665,10 +669,10 @@ def _translate_config_get(args):
 
 
 def _translate_config_set(args):
-    from . import translate_settings
+    from . import store, translate_settings
     try:
         cfg = translate_settings.set_config(args.key, args.value)
-    except ValueError as exc:
+    except (ValueError, store.StoreError) as exc:
         return _fail(str(exc))
     _jprint({"ok": True, "config": cfg})
     return 0

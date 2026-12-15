@@ -47,6 +47,7 @@ class SafeExtractTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, name)
             self.assertFalse((self.tmp / "escape.txt").exists())
             self.assertFalse((self.tmp / "abs.txt").exists())
+            self.assertFalse(out.exists(), "failed extraction must not leave dest")
 
     def test_zip_limits_symlink_and_size(self):
         link = self.tmp / "link.zip"
@@ -85,8 +86,11 @@ class SafeExtractTests(unittest.TestCase):
 
         good = self.tmp / "good.tar"
         with tarfile.open(good, "w") as tf:
+            root = tarfile.TarInfo("./")
+            root.type = tarfile.DIRTYPE
+            tf.addfile(root)
             data = b"ok"
-            ti = tarfile.TarInfo("dir/file.txt")
+            ti = tarfile.TarInfo("./dir/file.txt")
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
         dest = self.tmp / "goodout"

@@ -422,6 +422,7 @@ ApplicationWindow {
 
                     // Top Action Bar
                     Rectangle {
+                        objectName: "topActionBar"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 42
                         color: theme.sidebar
@@ -432,12 +433,19 @@ ApplicationWindow {
                             anchors.rightMargin: win.width < 840 ? 12 : 16
                             spacing: win.width < 840 ? 6 : 10
 
-                            Item { Layout.fillWidth: true; Layout.minimumWidth: 4 }
+                            Item {
+                                Layout.fillWidth: !backend.running
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
+                            }
 
                             Label {
                                 id: sessionLabel
                                 objectName: "sessionIndicator"
                                 visible: backend.running
+                                Layout.fillWidth: backend.running
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
                                 text: backend.running
                                       ? (backend.runningModeLabel
                                          ? qsTr("Running: %1 — %2").arg(backend.runningName || backend.runningGid).arg(backend.runningModeLabel)
@@ -457,15 +465,8 @@ ApplicationWindow {
                             }
 
                             AppButton {
-                                visible: backend.running
-                                danger: true
-                                text: qsTr("Stop")
-                                tooltip: qsTr("Stop the running game")
-                                onClicked: backend.stopGame()
-                            }
-
-                            AppButton {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
+                                compact: win.width < 760
                                 text: qsTr("Live Editor")
                                 onClicked: dialogs.openLiveEditor()
                             }
@@ -473,24 +474,28 @@ ApplicationWindow {
                             AppButton {
                                 objectName: "addGameButton"
                                 primary: true
+                                compact: win.width < 760
                                 text: qsTr("+ Add Game")
                                 onClicked: dialogs.openAdd()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: qsTr("Doctor")
                                 onClicked: dialogs.openDoctor()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: qsTr("Settings")
                                 onClicked: dialogs.openSettings()
                             }
 
                             AppButton {
                                 ghost: true
+                                compact: win.width < 760
                                 text: "?"
                                 onClicked: dialogs.toggleHelp()
                             }

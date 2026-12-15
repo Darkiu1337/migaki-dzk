@@ -592,5 +592,17 @@
   "● Connected": "● Conectado",
   "Could not stop the translation session.": "Não foi possível encerrar a sessão de tradução.",
   "Could not stop the translation session: %1": "Não foi possível encerrar a sessão de tradução: %1",
-  "glossary changed on disk; reopen the glossary": "o glossário mudou no disco; reabra o glossário"
+  "glossary changed on disk; reopen the glossary": "o glossário mudou no disco; reabra o glossário",
+  "The game crashed.": "O jogo travou.",
+  "Glossary saved.": "Glossário salvo.",
+  "Could not save glossary.": "Não foi possível salvar o glossário.",
+  "Could not save glossary: %1": "Não foi possível salvar o glossário: %1",
+  "2x upscale (%1)": "upscale 2x (%1)",
+  "shaders %1": "shaders %1",
+  "filtered + translation": "filtrado + tradução",
+  "translation (shaders off)": "tradução (shaders desligados)",
+  "setup (pick the text hook)": "configuração (escolher o hook de texto)",
+  "unfiltered A/B (no shaders, no overlay, no upscale)": "A/B sem filtros (sem shaders, sem overlay, sem upscale)",
+  "unfiltered": "sem filtros",
+  "overlay on": "overlay ativo"
 }

@@ -1024,6 +1024,22 @@ class UnRenHardeningTests(TempDirTestCase):
 
     def test_toggle_tweak_legacy_state_without_sha_and_no_state(self) -> None:
         spec = unren_tools.TWEAKS[unren_tools.TWEAK_DEV]
+        # Disabling a managed tweak whose .rpy is gone still removes stale .rpyc.
+        root0, game0 = self.make_renpy_game("unren-orphan-rpyc")
+        slug0 = unren_tools._game_key(root0, "")
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps({
+            "renpy": {slug0: {"unren": {"tweaks": {
+                unren_tools.TWEAK_DEV: {"filename": spec.filename}
+            }}}}
+        }), encoding="utf-8")
+        orphan = game0 / f"{spec.stem}.rpyc"
+        self.write(orphan, "compiled")
+        off0 = unren_tools.toggle_tweak(
+            root0, unren_tools.TWEAK_DEV, False, state_path=self.state_path)
+        self.assertTrue(off0["ok"], off0)
+        self.assertFalse(off0["active"])
+        self.assertFalse(orphan.exists())
         # Managed file with no state entry at all is recognized and removed.
         root, game = self.make_renpy_game("unren-legacy-nostate")
         target = self.write(game / spec.filename, spec.source)

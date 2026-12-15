@@ -73,6 +73,26 @@ def _is_boolish(value):
     return str(value) in ("0", "1", "true", "false", "True", "False")
 
 
+def _boolish_string(value):
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return "1" if value == 1 else "0"
+    return "1" if str(value) in ("1", "true", "True") else "0"
+
+
+def normalize_field(field, value):
+    """Normalize validated fields to the canonical string form consumers read."""
+    if field in BOOL_FIELDS or field in TRANSLATE_BOOL_FIELDS:
+        return _boolish_string(value)
+    if field == "translate" and isinstance(value, dict):
+        return {
+            k: (_boolish_string(v) if k in TRANSLATE_BOOL_FIELDS else v)
+            for k, v in value.items()
+        }
+    return value
+
+
 def validate_field(field, value):
     """None when *field*/*value* is a known valid pair, else a reason string."""
     if field == "translate":

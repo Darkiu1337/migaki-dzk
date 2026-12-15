@@ -120,13 +120,47 @@ bool RpgEditorServer::loadOrCreateToken(QString &err) {
     const QString path = qEnvironmentVariableIsSet("MIGAKI_LIVE_EDITOR_TOKEN_FILE")
         ? qEnvironmentVariable("MIGAKI_LIVE_EDITOR_TOKEN_FILE")
         : QDir::homePath() + "/.cache/migaki/live-editor.token";
-    QFile f(path);
-    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        const QString tok = QString::fromUtf8(f.readAll()).trimmed();
+    const QByteArray nativePath = QFile::encodeName(path);
+    const int existingFd = ::open(nativePath.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (existingFd >= 0) {
+        struct stat st{};
+        if (::fstat(existingFd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid()) {
+            ::close(existingFd);
+            err = QStringLiteral("unsafe Live Editor token file %1").arg(path);
+            return false;
+        }
+        if ((st.st_mode & 077) != 0 && ::fchmod(existingFd, 0600) != 0) {
+            const QString why = QString::fromLocal8Bit(std::strerror(errno));
+            ::close(existingFd);
+            err = QStringLiteral("cannot secure Live Editor token file %1: %2").arg(path, why);
+            return false;
+        }
+        QByteArray raw;
+        char buf[512];
+        while (raw.size() < 4096) {
+            const ssize_t n = ::read(existingFd, buf, sizeof(buf));
+            if (n < 0) {
+                if (errno == EINTR)
+                    continue;
+                const QString why = QString::fromLocal8Bit(std::strerror(errno));
+                ::close(existingFd);
+                err = QStringLiteral("cannot read Live Editor token file %1: %2").arg(path, why);
+                return false;
+            }
+            if (n == 0)
+                break;
+            raw.append(buf, static_cast<qsizetype>(n));
+        }
+        ::close(existingFd);
+        const QString tok = QString::fromUtf8(raw).trimmed();
         if (tok.size() >= kMinTokenLength) {
             m_token = tok;
             return true;
         }
+    } else if (errno != ENOENT) {
+        err = QStringLiteral("cannot open Live Editor token file %1: %2")
+                  .arg(path, QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
     }
     const QString tok = QUuid::createUuid().toString(QUuid::WithoutBraces)
                       + QUuid::createUuid().toString(QUuid::WithoutBraces);

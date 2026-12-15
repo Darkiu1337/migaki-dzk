@@ -15,6 +15,7 @@ Item {
     property var labelForItem: null
     property int fontSize: theme.textSize - 1
     property string placeholderText: ""
+    property string accessibleLabel: ""
 
     signal activated(int index)
 
@@ -52,7 +53,8 @@ Item {
     opacity: enabled ? 1.0 : 0.45
     activeFocusOnTab: true
     Accessible.role: Accessible.ComboBox
-    Accessible.name: root.effectiveDisplayText
+    Accessible.name: root.accessibleLabel.length > 0 ? root.accessibleLabel : root.effectiveDisplayText
+    Accessible.description: root.accessibleLabel.length > 0 ? root.effectiveDisplayText : ""
     Accessible.focusable: true
 
     function togglePopup() {

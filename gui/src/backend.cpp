@@ -12,6 +12,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -67,7 +68,10 @@ public:
                 release();
                 return false;
             }
-            QThread::msleep(15);
+            // Keep painting/timers alive while waiting; user input stays
+            // queued so no QML handler can re-enter a mutation concurrently.
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+            QThread::msleep(5);
         }
     }
 
@@ -309,7 +313,7 @@ void Backend::validateGameEntryShot(const QJsonObject &entry, QString &err, QStr
 }
 
 void Backend::validateGameEntryStructure(const QJsonObject &entry, QString &err, QString skipGid,
-                                         bool requirePathExists) const {
+                                         bool requirePathExists, bool checkDuplicatePath) const {
     err.clear();
     const QString path = entry.value("path").toString().trimmed();
     const QString runner = entry.value("runner").toString("proton");
@@ -323,13 +327,15 @@ void Backend::validateGameEntryStructure(const QJsonObject &entry, QString &err,
     }
     if (!path.isEmpty()) {
         const QString norm = normalizedFilePath(path);
-        for (auto it = m_games.begin(); it != m_games.end(); ++it) {
-            if (it.key() == skipGid)
-                continue;
-            const QString other = it.value().toObject().value("path").toString();
-            if (!other.isEmpty() && normalizedFilePath(other) == norm) {
-                err = tr("Duplicate path already in library.");
-                return;
+        if (checkDuplicatePath) {
+            for (auto it = m_games.begin(); it != m_games.end(); ++it) {
+                if (it.key() == skipGid)
+                    continue;
+                const QString other = it.value().toObject().value("path").toString();
+                if (!other.isEmpty() && normalizedFilePath(other) == norm) {
+                    err = tr("Duplicate path already in library.");
+                    return;
+                }
             }
         }
         const bool exists = QFileInfo::exists(path);
@@ -601,6 +607,11 @@ void Backend::ensureWatcherPaths() {
         return;
     const QDir dir(m_configDir);
     if (dir.exists()) {
+        // Drop any temporary ancestor watch used before the config dir existed.
+        for (const QString &watched : m_watcher->directories()) {
+            if (watched != m_configDir)
+                m_watcher->removePath(watched);
+        }
         if (!m_watcher->directories().contains(m_configDir))
             m_watcher->addPath(m_configDir);
     } else {
@@ -709,7 +720,7 @@ bool Backend::saveJsonAtomic(const QString &path, const QJsonObject &obj, bool b
         return true;
     StateFileLock lock;
     QString lockErr;
-    if (!lock.acquire(path, 3000, lockErr)) {
+    if (!lock.acquire(path, 1500, lockErr)) {
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(path).fileName(), lockErr));
     }
@@ -795,7 +806,7 @@ bool Backend::writeConfigValue(const QString &key, const QVariant &value, bool r
     const QString fileName = QFileInfo(path).fileName();
     StateFileLock lock;
     QString lockErr;
-    if (!lock.acquire(path, 3000, lockErr))
+    if (!lock.acquire(path, 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2").arg(fileName, lockErr));
     if (m_corruptPaths.contains(path))
         return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
@@ -827,7 +838,7 @@ void Backend::restoreBackup(const QString &name) {
     else if (name == "upscale") path = upscaleJsonPath();
     QString lockErr;
     StateFileLock lock;
-    if (!lock.acquire(path, 3000, lockErr)) {
+    if (!lock.acquire(path, 1500, lockErr)) {
         showStoreError(tr("Could not lock %1: %2").arg(QFileInfo(path).fileName(), lockErr));
         return;
     }
@@ -1061,6 +1072,7 @@ void Backend::resetPerGameStatus(const QString &gid) {
     m_glossaryLoading = false;
     m_glossaryError.clear();
     m_glossaryEntries.clear();
+    m_glossaryRevision.clear();
     emit glossaryChanged();
 }
 
@@ -1235,7 +1247,7 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
     }
     StateFileLock gamesLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
@@ -1290,7 +1302,9 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
 
     QString verr;
     const bool requirePath = (field == "path" || field == "runner");
-    validateGameEntryStructure(g, verr, gid, requirePath);
+    const bool pathChanged = normalizedFilePath(g.value("path").toString())
+                             != normalizedFilePath(oldEntry.value("path").toString());
+    validateGameEntryStructure(g, verr, gid, requirePath, pathChanged);
     if (!verr.isEmpty()) {
         showToast(verr, true);
         refreshSelectionUiAfterFailure();
@@ -1323,7 +1337,7 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
         return false;
     StateFileLock gamesLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
@@ -1366,7 +1380,7 @@ bool Backend::updateTranslateField(const QString &field, const QVariant &value) 
         return false;
     StateFileLock gamesLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
@@ -1401,7 +1415,7 @@ bool Backend::updateUpscaleFilter(const QString &filter) {
         return false;
     StateFileLock upscaleLock;
     QString lockErr;
-    if (!upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr))
+    if (!upscaleLock.acquire(upscaleJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(upscaleJsonPath()).fileName(), lockErr));
     if (!refetchUpscaleFromDisk()) {
@@ -1449,7 +1463,7 @@ bool Backend::updateUpscaleRender(const QString &render) {
     }
     StateFileLock upscaleLock;
     QString lockErr;
-    if (!upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr))
+    if (!upscaleLock.acquire(upscaleJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(upscaleJsonPath()).fileName(), lockErr));
     if (!refetchUpscaleFromDisk()) {
@@ -1490,7 +1504,7 @@ bool Backend::setForceGrabCursor(bool enabled) {
         return false;
     StateFileLock gamesLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
@@ -2054,7 +2068,7 @@ void Backend::redetectSelected() {
     {
         StateFileLock gamesLock;
         QString lockErr;
-        if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)) {
+        if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr)) {
             showStoreError(tr("Could not lock %1: %2")
                                .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
             refreshSelectionUiAfterFailure();
@@ -2083,7 +2097,7 @@ void Backend::redetectSelected() {
             return;
         StateFileLock gamesLock;
         QString lockErr;
-        if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)) {
+        if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr)) {
             showStoreError(tr("Could not lock %1: %2")
                                .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
             refreshSelectionUiAfterFailure();
@@ -2294,7 +2308,7 @@ bool Backend::commitAddGame() {
     }
     StateFileLock gamesLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr))
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
         return showStoreError(tr("Could not lock %1: %2")
                                   .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
     if (!refetchGamesFromDisk()) {
@@ -2366,8 +2380,8 @@ bool Backend::removeSelectedGame() {
     StateFileLock gamesLock;
     StateFileLock upscaleLock;
     QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 3000, lockErr)
-        || !upscaleLock.acquire(upscaleJsonPath(), 3000, lockErr)) {
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr)
+        || !upscaleLock.acquire(upscaleJsonPath(), 1500, lockErr)) {
         showStoreError(tr("Could not lock %1: %2")
                            .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
         return false;
@@ -2549,7 +2563,7 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
         }
 
         const bool disableVk = obj.value("disable_vkbasalt").toBool();
-        const QString modeLabel = obj.value("mode").toString(mode);
+        const QString modeLabel = localizedModeLabel(obj.value("mode").toString(mode));
         const QString gameName = m_games.value(gid).toObject().value("name").toString(gid);
 
         QProcessEnvironment env = coreEnv();
@@ -2578,6 +2592,7 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
         // Start in its own process group so Stop signals gamescope + child wrappers cleanly.
         proc->setChildProcessModifier([]() { ::setsid(); });
 
+        m_stopRequested = false;
         m_gameProc = proc;
         m_runningGid = gid;
         m_runningMode = mode;
@@ -2601,12 +2616,19 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
             if (!batch.isEmpty())
                 appendLog(batch, false, gid);
         });
-        connect(proc, &QProcess::finished, this, [this, proc, gid](int code, QProcess::ExitStatus) {
+        connect(proc, &QProcess::finished, this, [this, proc, gid](int code, QProcess::ExitStatus status) {
             if (proc->property("launchFailed").toBool()) {
                 proc->deleteLater();
                 return;
             }
-            appendLog(QString("\n[exited with code %1]\n").arg(code), true, gid);
+            const bool userStopped = m_stopRequested;
+            m_stopRequested = false;
+            if (userStopped)
+                appendLog(QStringLiteral("\n[stopped]\n"), true, gid);
+            else if (status == QProcess::CrashExit)
+                appendLog(QString("\n[crashed with code %1]\n").arg(code), true, gid);
+            else
+                appendLog(QString("\n[exited with code %1]\n").arg(code), true, gid);
             m_gameProc = nullptr;
             m_runningGid.clear();
             m_runningMode.clear();
@@ -2618,29 +2640,36 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
             syncGamesModel();
             refreshUpscaleProfile(gid, true);
             refreshTranslationStatus();
-            if (code != 0)
-                showToast(tr("Game exited with code %1.").arg(code), true);
+            if (!userStopped) {
+                if (status == QProcess::CrashExit)
+                    showToast(tr("The game crashed."), true);
+                else if (code != 0)
+                    showToast(tr("Game exited with code %1.").arg(code), true);
+            }
             proc->deleteLater();
         });
-        connect(proc, &QProcess::errorOccurred, this, [this, proc, gid](QProcess::ProcessError) {
-            if (proc->state() == QProcess::NotRunning) {
-                const QString reason = proc->errorString();
-                proc->setProperty("launchFailed", true);
-                appendLog(QString("\n[launch error: %1]\n").arg(reason), true, gid);
-                if (m_gameProc == proc) {
-                    m_gameProc = nullptr;
-                    m_runningGid.clear();
-                    m_runningMode.clear();
-                    m_runningName.clear();
-                    m_runningModeLabel.clear();
-                    m_launchLocker.reset();
-                }
-                setStatus(tr("Idle"));
-                emit runningChanged();
-                syncGamesModel();
-                showToast(tr("Failed to launch game: %1").arg(reason), true);
-                proc->deleteLater();
+        connect(proc, &QProcess::errorOccurred, this, [this, proc, gid](QProcess::ProcessError err) {
+            // A crash or a Stop also emits Crashed; only FailedToStart means
+            // the launch itself failed. Crashes are handled by finished().
+            if (err != QProcess::FailedToStart)
+                return;
+            const QString reason = proc->errorString();
+            proc->setProperty("launchFailed", true);
+            appendLog(QString("\n[launch error: %1]\n").arg(reason), true, gid);
+            if (m_gameProc == proc) {
+                m_gameProc = nullptr;
+                m_stopRequested = false;
+                m_runningGid.clear();
+                m_runningMode.clear();
+                m_runningName.clear();
+                m_runningModeLabel.clear();
+                m_launchLocker.reset();
             }
+            setStatus(tr("Idle"));
+            emit runningChanged();
+            syncGamesModel();
+            showToast(tr("Failed to launch game: %1").arg(localizedCoreMessage(reason)), true);
+            proc->deleteLater();
         });
 
         const QString prog = argv.takeFirst();
@@ -2662,6 +2691,7 @@ void Backend::killProcessGroup(QProcess *proc, int sig) {
 void Backend::stopGame() {
     if (!m_gameProc)
         return;
+    m_stopRequested = true;
     appendLog(tr("\nStopping game…\n"));
     const QString gid = m_runningGid;
     const bool wasTr = (m_runningMode == "translate" || m_runningMode == "translate-setup");
@@ -3191,6 +3221,7 @@ void Backend::refreshGlossary() {
         m_glossaryLoading = false;
         if (!ok) {
             m_glossaryError = localizedCoreMessage(err);
+            m_glossaryRevision.clear();
             emit glossaryChanged();
             return;
         }
@@ -3261,8 +3292,8 @@ void Backend::saveGlossary(const QString &json) {
                     if (!ok) {
                         const QString reason = localizedCoreMessage(err);
                         const QString msg = reason.isEmpty()
-                                                ? tr("Could not save settings.")
-                                                : tr("Could not save settings: %1").arg(reason);
+                                                ? tr("Could not save glossary.")
+                                                : tr("Could not save glossary: %1").arg(reason);
                         showToast(msg, true);
                         if (gid == m_selectedGid) {
                             m_glossaryError = msg;
@@ -3283,7 +3314,7 @@ void Backend::saveGlossary(const QString &json) {
                         m_glossaryError.clear();
                         emit glossaryChanged();
                     }
-                    showToast(tr("Translation settings saved."));
+                    showToast(tr("Glossary saved."));
                     emit glossarySaveFinished(true, QString(), gid);
                 });
 }
@@ -3372,6 +3403,38 @@ QString Backend::localizedCoreMessage(const QString &message) {
         return translated;
     }
     return message;
+}
+
+QString Backend::localizedModeLabel(const QString &mode) {
+    if (mode.isEmpty())
+        return mode;
+    const QByteArray wholeSrc = mode.toUtf8();
+    const QString wholeTranslated = QCoreApplication::translate("Backend", wholeSrc.constData());
+    if (!wholeTranslated.isEmpty() && wholeTranslated != mode)
+        return wholeTranslated;
+    const QStringList parts = mode.split(QStringLiteral(" + "));
+    QStringList rendered;
+    static const QRegularExpression upscaleRe(QStringLiteral(R"(^2x upscale \((.+)\)$)"));
+    static const QRegularExpression shadersRe(QStringLiteral(R"(^shaders (.+)$)"));
+    for (const QString &part : parts) {
+        QString translated;
+        const auto um = upscaleRe.match(part);
+        if (um.hasMatch()) {
+            translated = QCoreApplication::translate("Backend", "2x upscale (%1)")
+                             .arg(um.captured(1));
+        } else {
+            const auto sm = shadersRe.match(part);
+            if (sm.hasMatch()) {
+                translated = QCoreApplication::translate("Backend", "shaders %1")
+                                 .arg(sm.captured(1));
+            } else {
+                const QByteArray src = part.toUtf8();
+                translated = QCoreApplication::translate("Backend", src.constData());
+            }
+        }
+        rendered.append(translated.isEmpty() ? part : translated);
+    }
+    return rendered.join(QStringLiteral(" + "));
 }
 
 void Backend::showToast(const QString &message, bool isError) {

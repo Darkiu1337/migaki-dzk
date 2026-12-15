@@ -54,26 +54,16 @@ except Exception:
     raise SystemExit(1)
 PY
 }
-lib_count() {
-  need_python
-  python3 - "$LIB" <<'PY'
-import json, sys
-try:
-    data = json.load(open(sys.argv[1], encoding="utf-8"))
-    games = data.get("games") if isinstance(data, dict) else {}
-    print(len(games))
-except FileNotFoundError:
-    print(0)
-except Exception:
-    print(0)
-PY
-}
 lib_names() {
   # "id — name (runner, variant)" lines for pickers; echoes id after selection
   need_python
   core_cmd list --json | python3 -c '
 import json, sys
-data = json.load(sys.stdin)
+try:
+    data = json.load(sys.stdin)
+except Exception as exc:
+    print("error: could not read library: {}".format(exc), file=sys.stderr)
+    raise SystemExit(1)
 games = data.get("games", {})
 for gid, g in games.items():
     tr = g.get("translate") or {}
@@ -139,7 +129,19 @@ cmd_add() {
       _det="$(ak_detect_engine "$n_path")"; _r="${_det#*|}"; n_runner="${_r%%|*}"
       [ "$n_runner" = "ask" ] && n_runner="proton"
     fi
-    local new_id
+    local new_id _rec _rest _rrunner _rtarget _rsev _rmsg
+    _rec="$(ak_reconcile "$n_path" "$n_runner")"
+    _rrunner="${_rec%%|*}"; _rest="${_rec#*|}"
+    _rtarget="${_rest%%|*}"; _rest="${_rest#*|}"
+    _rsev="${_rest%%|*}"; _rmsg="${_rest#*|}"
+    if [ "$_rsev" = "warn" ]; then
+      echo "error: $_rmsg" >&2
+      return 1
+    fi
+    [ -n "$_rmsg" ] && echo "$_rmsg" >&2
+    n_runner="$_rrunner"
+    [ -n "$_rtarget" ] && n_path="$_rtarget"
+    unset _rec _rest _rrunner _rtarget _rsev _rmsg
     new_id="$(core_cmd add --name "$n_name" --runner "$n_runner" --path "$n_path" \
       --variant "$n_variant" --gpu "$n_gpu" --fps "$n_fps" --hud "$n_hud" \
       --prefix-mode "$n_prefix" --lang "$n_lang" --upscale "$n_upscale" \
@@ -280,10 +282,10 @@ cmd_list() {
     core_cmd list --json
     return 0
   fi
-  local n
-  n="$(lib_count)"
-  [ "$n" -gt 0 ] || { echo "library is empty — run: migaki add"; exit 0; }
-  lib_names
+  local names
+  names="$(lib_names)"
+  [ -n "$names" ] || { echo "library is empty — run: migaki add"; exit 0; }
+  printf '%s\n' "$names"
 }
 
 pick_game() {
@@ -339,14 +341,14 @@ cmd_edit() {
   fi
   need_gum
   local field new
-  local fields="variant gpu fps hud upscale shaders wayland wow64 renpy_renderer gl_mode prefix_mode lang gamescope_args"
+  local fields="variant gpu fps hud upscale shaders gamescope_args"
   local _erunner
   _erunner="$(lib_get runner "$id")"
-  [ "$_erunner" = "proton" ] && fields="$fields prefix_mode"
-  if [ "$_erunner" = "proton" ] || [ "$_erunner" = "native" ]; then
-    fields="$fields lang"
+  if [ "$_erunner" = "proton" ]; then
+    fields="$fields prefix_mode wayland wow64 renpy_renderer gl_mode lang translate translate_hook translate_thread"
+  elif [ "$_erunner" = "native" ]; then
+    fields="$fields gl_mode lang"
   fi
-  [ "$_erunner" = "proton" ] && fields="$fields translate translate_hook translate_thread"
   unset _erunner
   # shellcheck disable=SC2086
   field="$(gum choose --header "Edit what?" $fields)"
@@ -356,6 +358,13 @@ cmd_edit() {
     gpu) new="$(gpu_list | gum filter --header "Game GPU")"; ;;
     fps) new="$(gum input --header "FPS cap (number, vsync, or off)" --value "$(lib_get fps "$id")")" ;;
     hud) gum confirm "Show fps overlay?" && new="1" || new="0" ;;
+    upscale) gum confirm "Enable 2x upscale for this game?" && new="1" || new="0" ;;
+    shaders) gum confirm "Enable shaders for this game?" && new="1" || new="0" ;;
+    wayland) gum confirm "Enable native Wayland driver?" && new="1" || new="0" ;;
+    wow64) gum confirm "Enable Wine WoW64 (32-bit shader support)?" && new="1" || new="0" ;;
+    renpy_renderer) new="$(gum choose "auto" "gl2" "angle2" "angle" "null")" ;;
+    gl_mode) new="$(gum choose "zink" "auto")" ;;
+    gamescope_args) new="$(gum input --header "Extra gamescope args (space-separated, optional)" --value "$(lib_get gamescope_args "$id")")" ;;
     prefix_mode) gum confirm "Separate Wine prefix for this game? (default: shared)" && new="game" || new="shared" ;;
     lang)
       new="$(gum choose --header "Game language" "System default" "ja_JP.UTF-8" "zh_CN.UTF-8" "zh_TW.UTF-8" "ko_KR.UTF-8" "Custom…" | cut -d' ' -f1)"
@@ -536,7 +545,13 @@ case "${1:-menu}" in
   launch) shift; cmd_launch "${1:-}" ;;
   add) shift; cmd_add "$@" ;;
   detect) shift; cmd_detect "$@" ;;
-  doctor) shift; exec "$SCRIPT_DIR/migaki-doctor.sh" "$@" ;;
+  doctor)
+    shift
+    if [ "$JSON_MODE" = "1" ]; then
+      exec "$SCRIPT_DIR/migaki-doctor.sh" --json "$@"
+    fi
+    exec "$SCRIPT_DIR/migaki-doctor.sh" "$@"
+    ;;
   list) [ "${2:-}" = "--json" ] && JSON_MODE=1; cmd_list ;;
   remove) shift; cmd_remove "$@" ;;
   edit) shift; cmd_edit "$@" ;;

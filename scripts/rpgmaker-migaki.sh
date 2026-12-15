@@ -137,16 +137,26 @@ rpg_install_gs_fullscreen() {
 JS
 }
 rpg_stop_bridge() {
-  # Without a game id we cannot safely identify which relay belongs to this
-  # session; leave other sessions' bridges alone.
-  [ -n "$GAMEID" ] || return 0
+  # Match the relay by --gameid, falling back to --gamepath when the caller
+  # stopped without an id (both are passed at launch).
+  [ -n "$GAMEID" ] || [ -n "$GAMEPATH" ] || return 0
   local pat
-  pat="$(python3 - "$GAMEID" <<'PY'
+  pat="$(python3 - "$GAMEID" "$GAMEPATH" <<'PY'
 import re, sys
-gid = re.escape(sys.argv[1] or "game")
-print(r"[r]pgmaker_bridge\.py.*--gameid[ =]" + gid + r"""($|[[:space:]"'])""")
+gid, gp = sys.argv[1], sys.argv[2]
+def esc(s):
+    return re.sub(r"([.^$*+?{}\[\]\\|()])", r"\\\1", s)
+if gid:
+    key, val = "--gameid", gid
+elif gp:
+    key, val = "--gamepath", gp
+else:
+    raise SystemExit(0)
+print(r"[r]pgmaker_bridge\.py.*" + key + r"[ =]" + esc(val)
+      + r"""($|[[:space:]"'])""")
 PY
 )"
+  [ -n "$pat" ] || return 0
   pkill -f "$pat" 2>/dev/null || true
   sleep 0.2
   if pgrep -f "$pat" >/dev/null 2>&1; then
@@ -176,16 +186,32 @@ print(ensure_bridge_token())
 PY
 )"
   python3 - "$RPG_HOOK_SRC" "$RPG_HOOK_DST" "$_tok" <<'PY'
-import sys
+import os, sys, tempfile
 src, dst, tok = sys.argv[1], sys.argv[2], sys.argv[3]
-t = open(src, encoding="utf-8").read()
+with open(src, encoding="utf-8") as f:
+    t = f.read()
 t = t.replace("__MIGAKI_BRIDGE_TOKEN__", tok)
-open(dst, "w", encoding="utf-8").write(t)
+parent = os.path.dirname(os.path.abspath(dst))
+os.makedirs(parent, exist_ok=True)
+fd, tmp = tempfile.mkstemp(
+    prefix=os.path.basename(dst) + ".", suffix=".tmp", dir=parent)
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(t)
+    os.replace(tmp, dst)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
   unset _tok
   rpg_stop_bridge   # never two relays on :6677
   mkdir -p "$HOME/.cache/migaki"
-  nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 --gameid "$GAMEID" \
+  nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 \
+        --gameid "$GAMEID" --gamepath "$GAMEPATH" \
         >>"$HOME/.cache/migaki/rpgmaker-bridge.log" 2>&1 &
   RPG_BRIDGE_PID=$!
   ak_log "translation: hook installed, bridge on :6677 (pid $RPG_BRIDGE_PID)"

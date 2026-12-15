@@ -106,6 +106,10 @@ def main():
     sel_code = select.split(":")[-1] if select else ""
     hook_code = next((c for c in ([sel_code] if sel_code else []) + codes if c), "")
 
+    if not os.path.isfile(args.lib):
+        print(f"harvest: cannot read {args.lib}: no such file")
+        return 1
+
     result = {"found": False, "changed": False, "error": ""}
 
     def _apply(lib):

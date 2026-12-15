@@ -535,19 +535,35 @@ install__fetch_vendor() {
     done
   fi
 
-  local _zip _dest
+  local _zip _dest _done
   for _zip in "$vdir"/Textractor*.zip; do
     [ -f "$_zip" ] || continue
     _dest="$vdir/textractor-full"
-    [ -d "$_dest" ] || python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest" || { err "unsafe or corrupt Textractor archive"; return 1; }
+    _done="$_dest.complete"
+    if [ ! -f "$_done" ]; then
+      if ! python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest"; then
+        rm -rf "$_dest" "$_done"
+        err "unsafe or corrupt Textractor archive"
+        return 1
+      fi
+      : > "$_done"
+    fi
     break
   done
   for _zip in "$vdir/textractor_websocket_x86.zip" "$vdir/textractor_websocket_x64.zip"; do
     [ -f "$_zip" ] || continue
     _dest="$vdir/$(basename "${_zip%.zip}" | sed 's/^textractor_websocket_/ws-/')"
-    [ -d "$_dest" ] || python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest" || { err "unsafe or corrupt bridge archive"; return 1; }
+    _done="$_dest.complete"
+    if [ ! -f "$_done" ]; then
+      if ! python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest"; then
+        rm -rf "$_dest" "$_done"
+        err "unsafe or corrupt bridge archive"
+        return 1
+      fi
+      : > "$_done"
+    fi
   done
-  unset _zip _dest
+  unset _zip _dest _done
 }
 
 install__provision_textractor() {

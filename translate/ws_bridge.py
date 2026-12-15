@@ -280,9 +280,14 @@ class WSBridgeServer:
 
     def _handshake(self, conn):
         try:
-            conn.settimeout(HANDSHAKE_TIMEOUT)
+            deadline = time.monotonic() + HANDSHAKE_TIMEOUT
             req = b""
             while b"\r\n\r\n" not in req and len(req) < 65536:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    conn.close()
+                    return None
+                conn.settimeout(remaining)
                 chunk = conn.recv(4096)
                 if not chunk:
                     conn.close()
@@ -294,8 +299,12 @@ class WSBridgeServer:
             lines = req.decode("latin-1").split("\r\n")
             request_line = lines[0] if lines else ""
             try:
-                _method, target, _ver = request_line.split(" ", 2)
+                method, target, _ver = request_line.split(" ", 2)
             except ValueError:
+                conn.close()
+                return None
+            if method != "GET":
+                conn.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
                 conn.close()
                 return None
             parsed = urllib.parse.urlsplit(target)
@@ -320,6 +329,11 @@ class WSBridgeServer:
                     conn.sendall(b"HTTP/1.1 401 Unauthorized\r\n\r\n")
                     conn.close()
                     return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                conn.close()
+                return None
+            conn.settimeout(remaining)
             resp = ("HTTP/1.1 101 Switching Protocols\r\n"
                     "Upgrade: websocket\r\n"
                     "Connection: Upgrade\r\n"

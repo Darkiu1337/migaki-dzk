@@ -223,12 +223,18 @@ def mutate_json(path: str, mutator, default=None, *, backup: bool = True):
     with file_lock(path):
         raw, err, _ = _read_raw(path)
         if raw is None:
+            existing = None
             data = copy.deepcopy(default)
         elif err is not None:
             raise StoreError(f"{err} — restore {path}.bak or fix the file before continuing")
         else:
-            data = json.loads(raw.decode("utf-8"))
+            existing = json.loads(raw.decode("utf-8"))
+            data = copy.deepcopy(existing)
         mutator(data)
+        # A rejected/no-op mutation must neither rewrite the file nor rotate
+        # the backup history (and must not create a brand-new state file).
+        if data == existing or (existing is None and data == default):
+            return data
         _write_json_locked(path, data, backup=backup, existing_raw=raw)
         return data
 

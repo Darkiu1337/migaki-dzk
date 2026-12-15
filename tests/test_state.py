@@ -51,6 +51,12 @@ class StoreStateTests(unittest.TestCase):
         self.assertEqual(vals, [5, 4, 3, 2, 1])
         self.assertEqual(json.loads(path.read_text())["n"], 6)
 
+        # A no-op / rejected mutation must not rewrite the file or rotate history.
+        before_files = [p.read_bytes() for p in backups] + [path.read_bytes()]
+        store.mutate_json(str(path), lambda d: None, {"n": 99})
+        after_files = [p.read_bytes() for p in backups] + [path.read_bytes()]
+        self.assertEqual(after_files, before_files)
+
     def test_concurrent_process_mutations_preserve_keys(self):
         path = self.tmp / "games.json"
         jobs = []
@@ -79,16 +85,13 @@ class StoreStateTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text())["entries"]["凛桜"]["en"], "Rio")
         home = self.tmp / "home"
         home.mkdir()
-        with mock.patch.object(names, "glossary_path",
-                               return_value=str(self.tmp / "glossary" / "evil.json")):
-            self.assertEqual(names.glossary_path("../evil").rsplit("/", 1)[-1], "evil.json")
-        # Also exercise the real path helper with an isolated HOME so it can
-        # never create ~/.config/migaki/glossary.
+        # Exercise the real path helper with an isolated HOME so it can never
+        # create ~/.config/migaki/glossary or escape it.
         with mock.patch.dict(os.environ, {"HOME": str(home)}):
             p = names.glossary_path("../evil")
-        self.assertTrue(p.startswith(str(home)))
-        self.assertEqual(p.rsplit("/", 1)[-1], "evil.json")
-        self.assertTrue((home / ".config" / "migaki" / "glossary").is_dir())
+            self.assertTrue(p.startswith(str(home / ".config" / "migaki" / "glossary") + os.sep))
+            self.assertEqual(p.rsplit("/", 1)[-1], "evil.json")
+            self.assertTrue((home / ".config" / "migaki" / "glossary").is_dir())
 
     def test_concurrent_tools_state_preserves_games(self):
         state = self.tmp / "tools_state.json"
@@ -171,6 +174,17 @@ class StoreStateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         data = json.loads(lib.read_text())
         self.assertEqual(data["games"]["g1"]["translate"]["hook_code"], "H1")
+
+        # A missing library must not be created as a side effect of a failed harvest.
+        missing = self.tmp / "missing-games.json"
+        proc_missing = subprocess.run(
+            [sys.executable, str(ROOT / "translate" / "harvest-hooks.py"),
+             "--exe", str(exe), "--game", "g1", "--lib", str(missing),
+             "--prefix", str(prefix)],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(proc_missing.returncode, 1)
+        self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":

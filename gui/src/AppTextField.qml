@@ -9,6 +9,7 @@ T.TextField {
 
     property bool showClear: false
     property bool searchStyle: false
+    property string accessibleLabel: ""
 
     implicitHeight: 34
     topInset: 0
@@ -27,7 +28,9 @@ T.TextField {
     selectByMouse: true
     activeFocusOnTab: true
     Accessible.role: Accessible.EditableText
-    Accessible.name: field.placeholderText.length > 0 ? field.placeholderText : field.text
+    Accessible.name: field.accessibleLabel.length > 0
+                    ? field.accessibleLabel
+                    : (field.placeholderText.length > 0 ? field.placeholderText : field.text)
     Accessible.focusable: true
     verticalAlignment: TextInput.AlignVCenter
     clip: true

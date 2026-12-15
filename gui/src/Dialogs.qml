@@ -269,6 +269,7 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     fontSize: theme.textSize - 1
+                    accessibleLabel: qsTr("Launch Target")
                     model: backend.addDraft.candidates || []
                     textRole: "label"
                     currentIndex: {
@@ -312,6 +313,7 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     fontSize: theme.textSize - 1
+                    accessibleLabel: qsTr("Runner")
                     model: [
                         { value: "proton", label: qsTr("Proton (Windows)") },
                         { value: "rpgmaker", label: qsTr("RPG Maker (MV/MZ)") },
@@ -470,6 +472,7 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 36
                         fontSize: theme.textSize - 1
+                        accessibleLabel: qsTr("Theme")
                         model: [
                             { value: "migaki", label: qsTr("Migaki (Signature)") },
                             { value: "omarchy", label: qsTr("Omarchy (System)") }
@@ -498,6 +501,7 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: 36
                         fontSize: theme.textSize - 1
+                        accessibleLabel: qsTr("Language")
                         model: [
                             { value: "en", label: "English" },
                             { value: "pt-BR", label: "Português (Brasil)" }
@@ -526,6 +530,7 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     fontSize: theme.textSize - 1
+                    accessibleLabel: qsTr("Default Proton Build")
                     model: backend.protons
                     textRole: "label"
                     labelForItem: function(item) {
@@ -598,6 +603,7 @@ Item {
                 Label { text: qsTr("Target language"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 AppTextField {
                     Layout.fillWidth: true; implicitHeight: 32
+                    accessibleLabel: qsTr("Target language")
                     text: backend.translateConfig.tgtlang || ""
                     onEditingFinished: backend.updateTranslateConfig("tgtlang", text.trim())
                 }
@@ -605,18 +611,21 @@ Item {
                 AppTextField {
                     objectName: "translateSrcLangField"
                     Layout.fillWidth: true; implicitHeight: 32
+                    accessibleLabel: qsTr("Source language")
                     text: backend.translateConfig.srclang || ""
                     onEditingFinished: backend.updateTranslateConfig("srclang", text.trim())
                 }
                 Label { text: qsTr("Context lines"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 AppTextField {
                     Layout.fillWidth: true; implicitHeight: 32
+                    accessibleLabel: qsTr("Context lines")
                     text: backend.translateConfig.context_lines !== undefined ? String(backend.translateConfig.context_lines) : ""
                     onEditingFinished: backend.updateTranslateConfig("context_lines", text.trim())
                 }
                 Label { text: qsTr("Default DeepL browser"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 AppTextField {
                     Layout.fillWidth: true; implicitHeight: 32
+                    accessibleLabel: qsTr("Default DeepL browser")
                     placeholderText: qsTr("Auto-detect")
                     text: backend.translateConfig.brave_bin || ""
                     onEditingFinished: backend.updateTranslateConfig("brave_bin", text.trim())
@@ -648,6 +657,7 @@ Item {
                     AppTextField {
                         objectName: "settingsPrefixField"
                         Layout.fillWidth: true; implicitHeight: 32
+                        accessibleLabel: qsTr("Shared prefix")
                         text: backend.settings.prefix || ""
                         onEditingFinished: {
                             if (!backend.saveSetting("prefix", text.trim()))
@@ -662,6 +672,7 @@ Item {
                     Layout.fillWidth: true; spacing: 4
                     AppTextField {
                         Layout.fillWidth: true; implicitHeight: 32
+                        accessibleLabel: qsTr("Shader directory")
                         text: backend.settings.shader_dir || ""
                         onEditingFinished: {
                             if (!backend.saveSetting("shader_dir", text.trim()))
@@ -676,6 +687,7 @@ Item {
                     Layout.fillWidth: true; spacing: 4
                     AppTextField {
                         Layout.fillWidth: true; implicitHeight: 32
+                        accessibleLabel: qsTr("Layer directory")
                         text: backend.settings.layer_dir || ""
                         onEditingFinished: {
                             if (!backend.saveSetting("layer_dir", text.trim()))
@@ -895,6 +907,27 @@ Item {
                     id: glossList
                     objectName: "glossaryList"
                     anchors.fill: parent; anchors.margins: 6; clip: true; spacing: 4
+                    activeFocusOnTab: true
+                    focus: true
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTr("Name glossary")
+                    Keys.onUpPressed: function(event) {
+                        if (currentIndex > 0) currentIndex -= 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                        event.accepted = true
+                    }
+                    Keys.onDownPressed: function(event) {
+                        if (currentIndex < count - 1) currentIndex += 1
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                        event.accepted = true
+                    }
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Home && count > 0) {
+                            currentIndex = 0; positionViewAtIndex(0, ListView.Beginning); event.accepted = true
+                        } else if (event.key === Qt.Key_End && count > 0) {
+                            currentIndex = count - 1; positionViewAtIndex(count - 1, ListView.End); event.accepted = true
+                        }
+                    }
                     model: glossaryDialog.draft
                     delegate: RowLayout {
                         required property int index
@@ -904,6 +937,7 @@ Item {
                         Label { Layout.preferredWidth: 130; text: modelData.ja || ""; elide: Text.ElideRight; font.pixelSize: theme.textSize - 1; color: theme.foreground }
                         AppTextField {
                             Layout.fillWidth: true; implicitHeight: 30
+                            accessibleLabel: qsTr("English rendering") + " — " + (modelData.ja || "")
                             text: modelData.en || ""
                             onEditingFinished: {
                                 const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
@@ -913,6 +947,7 @@ Item {
                         }
                         AppButton {
                             text: qsTr("Delete")
+                            accessibleName: qsTr("Delete")
                             onClicked: {
                                 const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
                                 next.splice(index, 1)
@@ -936,6 +971,7 @@ Item {
                     id: newJaField
                     objectName: "glossaryNewJaField"
                     Layout.preferredWidth: 150; implicitHeight: 32
+                    accessibleLabel: qsTr("Japanese name")
                     placeholderText: qsTr("Japanese name")
                     text: glossaryDialog.newJa
                     onTextEdited: {
@@ -947,6 +983,7 @@ Item {
                     id: newEnField
                     objectName: "glossaryNewEnField"
                     Layout.fillWidth: true; implicitHeight: 32
+                    accessibleLabel: qsTr("English rendering")
                     placeholderText: qsTr("English rendering")
                     text: glossaryDialog.newEn
                     onTextEdited: {
@@ -1001,6 +1038,7 @@ Item {
                     primary: true
                     text: glossaryDialog.saving ? qsTr("Saving…") : qsTr("Save")
                     enabled: !glossaryDialog.loading && !glossaryDialog.saving
+                             && glossaryDialog.loadError.length === 0
                              && glossaryDialog.draftGid === glossaryDialog.boundGid
                              && glossaryDialog.boundGid === (backend.selectedGid || "")
                     onClicked: glossaryDialog.saveDraft()

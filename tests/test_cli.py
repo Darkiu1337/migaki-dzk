@@ -60,9 +60,13 @@ class CliValidationTests(unittest.TestCase):
         gid = json.loads(self.lib.read_text())["games"].keys().__iter__().__next__()
         self.core("set", gid, "fps", "60")
         self.core("tset", gid, "thread", "TextOutA")
+        self.core("set", gid, "hud", "true")
+        self.core("tset", gid, "enabled", "true")
         games = json.loads(self.lib.read_text())["games"]
         self.assertEqual(games[gid]["fps"], "60")
         self.assertEqual(games[gid]["translate"]["thread"], "TextOutA")
+        self.assertEqual(games[gid]["hud"], "1")
+        self.assertEqual(games[gid]["translate"]["enabled"], "1")
 
         before = self.lib.read_bytes()
         for args in (
@@ -154,7 +158,48 @@ class CliValidationTests(unittest.TestCase):
                        env=env, capture_output=True, text=True, timeout=20)
         subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "list", "--json"],
                        env=env, capture_output=True, text=True, timeout=20)
+        bad_list = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "migaki"), "list"],
+                                  env=env, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(bad_list.returncode, 0)
+        self.assertIn("invalid JSON", bad_list.stderr + bad_list.stdout)
         self.assertEqual(self.lib.read_text(encoding="utf-8"), "{broken")
+
+    def test_noninteractive_add_reconciles_renpy_launch_target(self):
+        root = self.tmp / "RenNative"
+        (root / "renpy").mkdir(parents=True)
+        (root / "game").mkdir(parents=True)
+        lib = root / "lib" / "py3-linux-x86_64"
+        lib.mkdir(parents=True)
+        sh = root / "RenNative.sh"
+        sh.write_text("#!/bin/sh\n", encoding="utf-8")
+        sh.chmod(0o755)
+        engine = lib / "RenNative"
+        engine.write_bytes(b"\x7fELF")
+        engine.chmod(0o755)
+        proc = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "migaki"), "add",
+             "--name", "Ren Native", "--path", str(root)],
+            env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        games = json.loads(self.lib.read_text(encoding="utf-8"))["games"]
+        entry = next(iter(games.values()))
+        self.assertEqual(entry["runner"], "native")
+        self.assertEqual(entry["path"], str(sh))
+
+    def test_global_json_flag_forwards_to_doctor(self):
+        scripts = self.tmp / "fake-scripts"
+        scripts.mkdir()
+        shutil.copy2(ROOT / "scripts" / "migaki", scripts / "migaki")
+        (scripts / "migaki-lib.sh").write_text("", encoding="utf-8")
+        fake_doctor = scripts / "migaki-doctor.sh"
+        fake_doctor.write_text("#!/bin/sh\necho \"doctor_args:$*\"\n", encoding="utf-8")
+        fake_doctor.chmod(0o755)
+        env = dict(os.environ, HOME=str(self.home))
+        proc = subprocess.run(["/bin/bash", str(scripts / "migaki"), "--json",
+                               "doctor", "--no-live"],
+                              env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "doctor_args:--json --no-live")
 
 
 class DetectionParityTests(unittest.TestCase):

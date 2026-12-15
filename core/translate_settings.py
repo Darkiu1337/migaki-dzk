@@ -110,7 +110,14 @@ def set_config(key: str, value) -> dict:
         os.makedirs(os.path.dirname(path), exist_ok=True)
     except OSError:
         pass
-    store.mutate_json(path, lambda data: data.__setitem__(key, coerced), {}, backup=True)
+
+    def _set(data):
+        if not isinstance(data, dict):
+            raise store.StoreError(
+                f"{path}: top-level JSON value must be an object")
+        data[key] = coerced
+
+    store.mutate_json(path, _set, {}, backup=True)
     return get_config()
 
 

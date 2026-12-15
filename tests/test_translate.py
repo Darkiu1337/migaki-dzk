@@ -113,6 +113,13 @@ class TranslateHardeningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 translate_settings.set_config("not_a_key", "x")
             self.assertEqual(json.loads(cfg.read_text())["context_lines"] if "context_lines" in json.loads(cfg.read_text()) else None, None)
+            non_object = self.tmp / "array-config.json"
+            non_object.write_text("[]", encoding="utf-8")
+            with mock.patch.object(translate_settings, "config_path", lambda: str(non_object)):
+                with self.assertRaises(Exception) as ctx:
+                    translate_settings.set_config("tgtlang", "en")
+                self.assertNotIsInstance(ctx.exception, TypeError)
+            self.assertEqual(non_object.read_text(encoding="utf-8"), "[]")
         missing = str(self.tmp / "missing-config.json")
         with mock.patch.dict(os.environ, {"MIGAKI_TRANSLATE_CONFIG": missing}):
             self.assertEqual(translate_settings.config_path(), missing)
@@ -363,6 +370,104 @@ class TranslateHardeningTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(self._dead(proc_a))
         self.assertIsNone(proc_b.poll())
+
+    def _make_fake_renpy_distro(self, name):
+        root = self.tmp / name
+        lib = root / "lib" / "py3-linux-x86_64"
+        lib.mkdir(parents=True)
+        (root / "renpy").mkdir()
+        (root / "game").mkdir()
+        engine = lib / name
+        engine.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(60)\n",
+                          encoding="utf-8")
+        engine.chmod(0o755)
+        launcher = root / f"{name}.sh"
+        launcher.write_text(
+            "#!/bin/sh\nDIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+            f"exec \"$DIR/lib/py3-linux-x86_64/{name}\" \"$@\"\n",
+            encoding="utf-8")
+        launcher.chmod(0o755)
+        return root, engine, launcher
+
+    def test_native_takeover_kills_renpy_engine_under_lib(self):
+        _, engine_a, launcher_a = self._make_fake_renpy_distro("RenA")
+        _, engine_b, _ = self._make_fake_renpy_distro("RenB")
+        old = subprocess.Popen([str(engine_a)], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        other = subprocess.Popen([str(engine_b)], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        self.addCleanup(self._stop_proc, old)
+        self.addCleanup(self._stop_proc, other)
+        time.sleep(0.2)
+        env = dict(os.environ, HOME=str(self.tmp / "home"),
+                   DISABLE_VKBASALT="1")
+        runner = subprocess.Popen(
+            ["/bin/bash", str(ROOT / "scripts" / "native-migaki.sh"),
+             "--gl", "auto", str(launcher_a)],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self._stop_proc, runner)
+        self.assertTrue(self._dead(old, timeout=8.0),
+                        "stale Ren'Py engine under lib/ was not stopped")
+        self.assertIsNone(other.poll(), "unrelated Ren'Py game was killed")
+
+    def test_rpgmaker_stop_without_gameid_ends_matching_bridge(self):
+        home = self.tmp / "home"
+        (home / ".config" / "migaki").mkdir(parents=True)
+        game_a = self.tmp / "rpgA"
+        game_b = self.tmp / "rpgB"
+        game_a.mkdir()
+        game_b.mkdir()
+        bridge_a = self._spawn_fake(
+            ["rpgmaker_bridge.py", "--port", "0", "--gameid", "gid-a",
+             "--gamepath", str(game_a)])
+        bridge_b = self._spawn_fake(
+            ["rpgmaker_bridge.py", "--port", "0", "--gameid", "gid-b",
+             "--gamepath", str(game_b)])
+        env = dict(os.environ, HOME=str(home),
+                   XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_CACHE_HOME=str(home / ".cache"))
+        res = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "rpgmaker-migaki.sh"),
+             "--stop", "--gamepath", str(game_a)],
+            env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(self._dead(bridge_a, timeout=3.0))
+        self.assertIsNone(bridge_b.poll())
+
+    def test_ws_bridge_handshake_deadline_stops_slowloris(self):
+        import ws_bridge
+        with mock.patch.object(ws_bridge, "HANDSHAKE_TIMEOUT", 0.3), \
+             mock.patch.object(ws_bridge, "MAX_CLIENTS", 2):
+            server = ws_bridge.WSBridgeServer(
+                port=0, token="secret-token", allow_unauthenticated=False).start()
+            self.addCleanup(lambda: server._sock and server._sock.close())
+            sock = socket.create_connection(("127.0.0.1", server.port), timeout=2)
+            sock.settimeout(0.05)
+            start = time.monotonic()
+            closed = False
+            while time.monotonic() - start < 1.2:
+                try:
+                    sock.sendall(b"G")
+                except OSError:
+                    closed = True
+                    break
+                try:
+                    if sock.recv(16) == b"":
+                        closed = True
+                        break
+                except socket.timeout:
+                    pass
+                time.sleep(0.05)
+            sock.close()
+            self.assertTrue(closed, "slow handshake was not closed at deadline")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with server.lock:
+                    if server._pending == 0:
+                        break
+                time.sleep(0.02)
+            with server.lock:
+                self.assertEqual(server._pending, 0)
 
     def test_vn_launch_stop_scopes_session_without_umu(self):
         home = self.tmp / "home"

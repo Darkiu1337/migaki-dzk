@@ -18,6 +18,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "backend.h"
 #include "filepicker.h"
@@ -1447,6 +1448,13 @@ private slots:
                                  1500);
         QVERIFY2(indicator->property("text").toString().contains(backend.runningModeLabel()),
                  qPrintable(indicator->property("text").toString()));
+        int visibleStopButtons = 0;
+        for (QQuickItem *item : win->findChildren<QQuickItem *>()) {
+            if (item->isVisible() && item->property("activeFocusOnTab").toBool()
+                && item->property("text").toString() == QStringLiteral("Stop"))
+                ++visibleStopButtons;
+        }
+        QCOMPARE(visibleStopButtons, 1);
 
         // Disabled actions expose a visible/accessibility reason.
         backend.selectGame(otherGid);
@@ -1462,6 +1470,133 @@ private slots:
         const QString logPath = cfg.path() + "/logs/" + sessionGid + ".log";
         QTRY_VERIFY(readTextFile(logPath).contains("[exited with code 7]"));
         QVERIFY2(warnings.isEmpty(), qPrintable("QML warnings:\n" + warnings.join("\n")));
+    }
+
+    void backendStopAndCrashAreNotLaunchFailures() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString script = gameDir.path() + "/fake-long.sh";
+        QVERIFY(writeTextFile(script, "#!/bin/sh\nsleep 30\n"));
+        QVERIFY(QFile::setPermissions(script,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Stop Game", script, "native"));
+        backend.launchSelected("normal");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.running(), 8000);
+        backend.stopGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 8000);
+        QVERIFY2(!backend.toastIsError(), qPrintable(backend.toastMessage()));
+        QVERIFY2(!backend.logText().contains("Failed to launch"), qPrintable(backend.logText()));
+        QVERIFY2(backend.logText().contains("[stopped]"), qPrintable(backend.logText()));
+
+        const QString crashScript = gameDir.path() + "/crash.sh";
+        QVERIFY(writeTextFile(crashScript, "#!/bin/sh\nkill -SEGV $$\n"));
+        QVERIFY(QFile::setPermissions(crashScript,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(addGameViaBackend(backend, "Crash Game", crashScript, "native"));
+        backend.launchSelected("normal");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.running(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError(), 1500);
+        QCOMPARE(backend.toastMessage(), QString("The game crashed."));
+        QVERIFY2(!backend.logText().contains("Failed to launch"), qPrintable(backend.logText()));
+    }
+
+    void backendAllowsNonPathEditsWithLegacyDuplicatePath() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString exe = makeExe(gameDir.path(), "Dup.exe");
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "First", exe));
+        const QString gid = backend.selectedGid();
+        const QString gamesPath = backend.gamesJsonPath();
+        QJsonObject root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+        QJsonObject games = root.value("games").toObject();
+        QJsonObject dup = games.value(gid).toObject();
+        dup.insert("name", "Second");
+        games.insert("second-legacy", dup);
+        root.insert("games", games);
+        QVERIFY(writeTextFile(gamesPath, QJsonDocument(root).toJson()));
+        backend.reloadFromDisk();
+        backend.selectGame(gid);
+        QVERIFY(backend.updateField("name", "Renamed"));
+        QVERIFY(backend.updateField("variant", "M"));
+        QVERIFY(backend.updateField("hud_extra", "fps=0"));
+        QCOMPARE(backend.selectedGame().value("name").toString(), QString("Renamed"));
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M"));
+    }
+
+    void mainWindowRunningHeaderFitsNarrowWidth() {
+        QTemporaryDir cfg;
+        QTemporaryDir gameDir;
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "pt-BR\n"));
+        const QString script = gameDir.path() + "/long-session.sh";
+        QVERIFY(writeTextFile(script, "#!/bin/sh\nsleep 30\n"));
+        QVERIFY(QFile::setPermissions(script,
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        FakeFilePicker picker;
+        Backend backend("", cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Village Chronicle MV Deluxe Edition", script, "native"));
+        Theme theme(cfg.path());
+        Translator translator(langFile);
+        QCoreApplication::installTranslator(&translator);
+        TranslatorRemover remover;
+        remover.translator = &translator;
+        QQmlApplicationEngine engine;
+        QObject::connect(&translator, &Translator::changed, &engine,
+                         &QQmlApplicationEngine::retranslate);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        win->requestActivate();
+        QTest::qWait(100);
+        backend.launchSelected("normal");
+        QTRY_VERIFY_WITH_TIMEOUT(backend.running(), 8000);
+        auto *bar = win->findChild<QQuickItem *>("topActionBar");
+        auto *indicator = win->findChild<QQuickItem *>("sessionIndicator");
+        QVERIFY(bar != nullptr);
+        QVERIFY(indicator != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(indicator->isVisible(), 1500);
+        QTest::qWait(80);
+        QVERIFY2(indicator->property("text").toString().startsWith("Em execução:"),
+                 qPrintable(indicator->property("text").toString()));
+        QVERIFY2(indicator->property("text").toString().contains("sem filtros"),
+                 qPrintable(indicator->property("text").toString()));
+        auto checkInside = [&](QQuickItem *item, const QString &label) {
+            QVERIFY2(item != nullptr && item->isVisible(), qPrintable(label));
+            const QPointF tl = item->mapToScene(QPointF(0, 0));
+            const QPointF br = item->mapToScene(QPointF(item->width(), item->height()));
+            QVERIFY2(tl.x() >= -1.0 && br.x() <= win->width() + 1.0,
+                     qPrintable(QString("%1 outside 680px window: %2..%3")
+                                    .arg(label).arg(tl.x()).arg(br.x())));
+        };
+        checkInside(indicator, "sessionIndicator");
+        auto checkButtons = [&](auto &&self, QQuickItem *node) -> void {
+            if (!node)
+                return;
+            if (node != bar && node->isVisible()
+                && node->property("activeFocusOnTab").toBool()
+                && node->property("text").isValid()
+                && !node->property("text").toString().isEmpty()) {
+                checkInside(node, node->property("text").toString());
+            }
+            for (QQuickItem *child : node->childItems())
+                self(self, child);
+        };
+        checkButtons(checkButtons, bar);
+        auto *addBtn = win->findChild<QQuickItem *>("addGameButton");
+        QVERIFY(addBtn != nullptr && addBtn->isVisible());
+        checkInside(addBtn, "addGameButton");
+        backend.stopGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 8000);
     }
 
     void glossaryDialogBindsGidAndKeepsOpenOnError() {
@@ -1550,10 +1685,10 @@ private slots:
         validDraft.append(validEntry);
         glossaryDlg->setProperty("draft", validDraft);
         const QString glossaryDir = cfg.path() + "/glossary";
-        QVERIFY(QDir().mkpath(glossaryDir));
-        const auto oldPerms = QFile::permissions(glossaryDir);
-        QVERIFY(QFile::setPermissions(glossaryDir,
-                                      QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        QVERIFY(QDir(glossaryDir).exists());
+        const QString blockedLock = glossaryDir + "/" + gidA + ".json.lock";
+        QVERIFY(QFile::remove(blockedLock) || !QFileInfo::exists(blockedLock));
+        QVERIFY(QDir().mkpath(blockedLock));
         saveSpy.clear();
         QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
         QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() == 1 || !glossaryDlg->property("saving").toBool(),
@@ -1561,7 +1696,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("saving").toBool(), 6000);
         QVERIFY2(glossaryDlg->property("visible").toBool(), "dialog closed on save error");
         QVERIFY(!glossaryDlg->property("saveError").toString().isEmpty());
-        QVERIFY(QFile::setPermissions(glossaryDir, oldPerms));
+        QVERIFY(QDir(blockedLock).removeRecursively());
 
         saveSpy.clear();
         QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
@@ -1773,6 +1908,37 @@ private slots:
             QSignalSpy shortToast(&shortToken, &RpgEditorServer::toastRequested);
             QVERIFY(!shortToken.start(0));
             QVERIFY(shortToast.count() >= 1);
+        }
+
+        // Pre-existing token files must be secured; symlink token paths rejected.
+        {
+            tokenGuard.unset();
+            QTemporaryDir tokenDir;
+            const QString existing = tokenDir.path() + "/live-editor.token";
+            QVERIFY(writeTextFile(existing, "existing-token-1234567890\n"));
+            QVERIFY(QFile::setPermissions(existing,
+                                          QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                              | QFileDevice::ReadGroup | QFileDevice::ReadOther));
+            tokenFileGuard.set(QFile::encodeName(existing));
+            RpgEditorServer secured;
+            QVERIFY(secured.start(0));
+            struct stat st{};
+            QCOMPARE(::stat(QFile::encodeName(existing).constData(), &st), 0);
+            QCOMPARE(static_cast<int>(st.st_mode & 0777), 0600);
+            secured.stop();
+
+            const QString target = tokenDir.path() + "/target.token";
+            const QString link = tokenDir.path() + "/link.token";
+            QVERIFY(writeTextFile(target, "target-token-1234567890\n"));
+            QVERIFY(::symlink(QFile::encodeName(target).constData(),
+                              QFile::encodeName(link).constData()) == 0);
+            tokenFileGuard.set(QFile::encodeName(link));
+            RpgEditorServer linked;
+            QSignalSpy linkedToast(&linked, &RpgEditorServer::toastRequested);
+            QVERIFY(!linked.start(0));
+            QVERIFY(!linked.listening());
+            QVERIFY(linkedToast.count() >= 1);
+            tokenFileGuard.unset();
         }
     }
 
