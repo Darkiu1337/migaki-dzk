@@ -563,9 +563,15 @@ class TranslateHardeningTests(unittest.TestCase):
                     "http://localhost.evil.example",
                     "http://127.0.0.1@evil.example",
                     "https://evil.example/127.0.0.1",
+                    "chrome-extension://not-a-valid-id",
+                    "chrome-extension://mnbfjcnejicgljdjlkaoedcikljlgepa:1234",
                     f"http://127.0.0.1:{server.port + 1}",
                     f"http://localhost:{server.port + 1}"):
             self.assertTrue(raw_handshake(bad).startswith(b"HTTP/1.1 403"), bad)
+        self.assertIn(b"101 Switching Protocols",
+                      raw_handshake("chrome-extension://mnbfjcnejicgljdjlkaoedcikljlgepa"))
+        self.assertIn(b"101 Switching Protocols",
+                      raw_handshake("chrome-extension://mnbfjcnejicgljdjlkaoedcikljlgepa/"))
         self.assertIn(b"101 Switching Protocols",
                       raw_handshake(f"http://127.0.0.1:{server.port}"))
         self.assertIn(b"101 Switching Protocols",

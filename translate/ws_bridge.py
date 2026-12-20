@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import select
 import socket
@@ -312,6 +313,12 @@ class WSBridgeServer:
             parsed = urllib.parse.urlsplit(o)
         except ValueError:
             return False
+        if parsed.scheme == "chrome-extension":
+            return (not parsed.username and not parsed.password
+                    and not parsed.query and not parsed.fragment
+                    and parsed.port is None
+                    and parsed.path in ("", "/")
+                    and bool(re.fullmatch(r"[a-p]{32}", parsed.hostname or "")))
         if parsed.scheme not in ("http", "https", "ws", "wss"):
             return False
         if parsed.username or parsed.password or parsed.path not in ("", "/"):

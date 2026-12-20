@@ -46,6 +46,12 @@ bool originAllowed(const QByteArray &raw, quint16 expectedPort) {
         return url.host().isEmpty() && url.port() < 0
                && (url.path().isEmpty() || url.path() == QStringLiteral("/"));
     }
+    if (scheme == QStringLiteral("chrome-extension")) {
+        static const QRegularExpression kExtIdRe(QStringLiteral("^[a-p]{32}$"));
+        return url.port() < 0
+               && (url.path().isEmpty() || url.path() == QStringLiteral("/"))
+               && kExtIdRe.match(url.host().toLower()).hasMatch();
+    }
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return false;
     const QString host = url.host().toLower();

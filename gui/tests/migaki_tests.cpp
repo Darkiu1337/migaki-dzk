@@ -1801,6 +1801,16 @@ private slots:
         checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
                         "Origin: http://127.0.0.1:1\r\n", {}),
                     "403 Forbidden");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: chrome-extension://not-a-valid-id\r\n", {}),
+                    "403 Forbidden");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: chrome-extension://mnbfjcnejicgljdjlkaoedcikljlgepa:1234\r\n", {}),
+                    "403 Forbidden");
+        checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
+                        "Origin: chrome-extension://mnbfjcnejicgljdjlkaoedcikljlgepa\r\n", {}),
+                    "101 Switching Protocols");
+        QTRY_VERIFY_WITH_TIMEOUT(!server.connected(), 2000);
         const QByteArray originHeader = "Origin: http://127.0.0.1:"
                                         + QByteArray::number(port) + "\r\n";
         checkStatus(req("GET /?token=test-token-1234567890abcdef HTTP/1.1",
