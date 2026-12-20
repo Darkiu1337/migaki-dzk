@@ -974,7 +974,7 @@ void Backend::syncGamesModel() {
         row.upscaleOn = upscaleOn;
         row.translateOn = translateOn;
         row.running = (m_gameProc != nullptr && m_runningGid == gid);
-        row.missing = (!path.isEmpty() && !QFileInfo::exists(path));
+        row.missing = (!m_demoMode && !path.isEmpty() && !QFileInfo::exists(path));
         rows.append(std::move(row));
     }
 
@@ -1008,7 +1008,7 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (!m.contains("gl_mode")) m.insert("gl_mode", "zink");
     m.insert("icon", cachedIconFor(m_selectedGid));
     const QString currentPath = g.value("path").toString();
-    m.insert("pathMissing", currentPath.isEmpty() || !QFileInfo::exists(currentPath));
+    m.insert("pathMissing", !m_demoMode && (currentPath.isEmpty() || !QFileInfo::exists(currentPath)));
 
     QVariantMap trMap = g.value("translate").toObject().toVariantMap();
     if (!trMap.contains("enabled")) trMap.insert("enabled", "0");
