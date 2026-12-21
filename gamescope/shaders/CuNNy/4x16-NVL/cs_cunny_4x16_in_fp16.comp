@@ -1,0 +1,87 @@
+// Generated from CuNNy-4x16-NVL.hlsl (Blinue/CuNNy @ 5724c10e267fcfb19d4a92384e26d813f6c3e648).
+// LGPL-3.0/GPL-3.0 upstream; see licence.txt.
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0, scalar) uniform layers_t {
+    uvec2 u_inputSize;
+    uvec2 u_outputSize;
+};
+layout(binding = 1, rgba8) writeonly uniform image2D dst0;
+layout(binding = 2, rgba8) writeonly uniform image2D dst1;
+layout(binding = 7, rgba8) writeonly uniform image2D dst2;
+layout(binding = 8, rgba8) writeonly uniform image2D dst3;
+
+layout(binding = 3) uniform sampler2D s_samplers[16];
+
+f16vec3 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
+    return f16vec3(texelFetch(s_samplers[i], p, 0).rgb);
+}
+
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
+    f16vec4 r0 = f16vec4(1.406e-02hf, -1.134e-03hf, -1.611e-02hf, -2.320e-04hf);
+    f16vec4 r1 = f16vec4(3.087e-02hf, 1.628e-03hf, 3.260e-02hf, 5.064e-03hf);
+    f16vec4 r2 = f16vec4(8.945e-03hf, 1.333e-01hf, 1.492e-02hf, -4.488e-03hf);
+    f16vec4 r3 = f16vec4(2.635e-03hf, -9.137e-03hf, -8.033e-01hf, -1.303e-02hf);
+    f16vec3 s;
+    s = fetchTex(0, c, ivec2(-1, -1), maxC);
+    r0 += f16mat3x4(7.157e-03hf, 1.490e-02hf, 8.311e-03hf, -1.157e-03hf, 6.252e-02hf, -8.575e-03hf, 4.185e-02hf, 1.996e-02hf, -3.998e-03hf, -4.913e-03hf, -2.806e-02hf, -9.369e-03hf) * s;
+    r1 += f16mat3x4(-9.445e-05hf, 5.493e-03hf, 3.455e-02hf, -1.350e-02hf, -4.914e-02hf, 1.802e-02hf, -7.098e-02hf, -2.797e-02hf, 6.551e-04hf, -1.144e-02hf, -7.462e-04hf, 5.474e-03hf) * s;
+    r2 += f16mat3x4(1.800e-02hf, 3.464e-02hf, -1.416e-02hf, -8.819e-02hf, -3.611e-02hf, 3.967e-02hf, 5.867e-03hf, 9.414e-02hf, -4.628e-02hf, -1.848e-02hf, 3.075e-04hf, -1.116e-02hf) * s;
+    r3 += f16mat3x4(-7.233e-03hf, -2.764e-02hf, -2.142e-02hf, 2.087e-02hf, 1.905e-02hf, -5.868e-02hf, -4.900e-02hf, 3.184e-02hf, 1.831e-03hf, 4.915e-03hf, 2.649e-02hf, -1.217e-02hf) * s;
+    s = fetchTex(0, c, ivec2(0, -1), maxC);
+    r0 += f16mat3x4(5.857e-03hf, 9.514e-03hf, 1.102e-02hf, -1.616e-03hf, -7.543e-02hf, -1.011e-02hf, -1.817e-02hf, -1.148e-02hf, 1.734e-03hf, 1.404e-03hf, -3.328e-03hf, 9.912e-03hf) * s;
+    r1 += f16mat3x4(-1.850e-02hf, 2.933e-01hf, -6.853e-02hf, 2.949e-02hf, -3.841e-02hf, 6.708e-01hf, 5.893e-02hf, 3.614e-01hf, 9.383e-03hf, 1.069e-01hf, 3.493e-03hf, 1.655e-03hf) * s;
+    r2 += f16mat3x4(9.473e-02hf, 4.626e-03hf, 1.054e-02hf, -1.005e-01hf, 2.881e-01hf, 8.076e-03hf, 2.435e-02hf, 1.111e-01hf, -6.196e-02hf, -7.233e-03hf, 7.476e-03hf, -6.289e-03hf) * s;
+    r3 += f16mat3x4(6.262e-03hf, 3.516e-03hf, 2.109e-02hf, 8.779e-03hf, -2.143e-02hf, 4.856e-02hf, -4.855e-02hf, -4.048e-02hf, 2.852e-03hf, -1.029e-02hf, -4.945e-02hf, -1.199e-02hf) * s;
+    s = fetchTex(0, c, ivec2(1, -1), maxC);
+    r0 += f16mat3x4(-1.176e-03hf, -2.588e-03hf, -3.174e-02hf, -6.474e-03hf, -4.673e-03hf, -2.921e-05hf, -2.364e-02hf, 2.064e-03hf, 3.611e-03hf, 3.187e-03hf, 9.060e-02hf, 6.318e-04hf) * s;
+    r1 += f16mat3x4(1.771e-02hf, 5.698e-03hf, 1.709e-02hf, -3.503e-02hf, 5.520e-03hf, 3.892e-02hf, -1.585e-02hf, -9.999e-03hf, -7.066e-03hf, -1.358e-02hf, -6.007e-04hf, 2.835e-03hf) * s;
+    r2 += f16mat3x4(1.550e-02hf, 3.339e-02hf, -1.560e-03hf, -1.513e-02hf, 7.854e-02hf, 2.149e-02hf, -2.321e-03hf, 7.129e-03hf, -1.244e-02hf, 6.597e-04hf, -5.545e-03hf, 5.801e-03hf) * s;
+    r3 += f16mat3x4(-5.756e-03hf, -9.332e-04hf, 7.462e-03hf, -2.783e-02hf, 1.247e-04hf, 1.930e-02hf, -5.367e-02hf, 6.196e-03hf, -2.841e-03hf, -2.488e-03hf, 3.808e-02hf, -6.416e-04hf) * s;
+    s = fetchTex(0, c, ivec2(-1, 0), maxC);
+    r0 += f16mat3x4(3.175e-01hf, -3.259e-02hf, 5.764e-03hf, 3.572e-01hf, 6.230e-01hf, 3.457e-02hf, -2.519e-02hf, 6.973e-01hf, 1.037e-01hf, -2.233e-03hf, 2.533e-02hf, 1.058e-01hf) * s;
+    r1 += f16mat3x4(5.013e-02hf, 2.124e-03hf, -3.317e-02hf, 1.362e-02hf, 8.784e-02hf, -3.546e-02hf, 1.501e-01hf, -3.481e-02hf, 1.142e-02hf, 1.639e-02hf, 1.085e-02hf, -5.622e-03hf) * s;
+    r2 += f16mat3x4(1.018e-01hf, 1.750e-02hf, 9.937e-02hf, 9.039e-01hf, 1.865e-01hf, 2.924e-02hf, -1.143e-02hf, -8.926e-01hf, -5.468e-02hf, -3.759e-02hf, -1.213e-02hf, 2.427e-02hf) * s;
+    r3 += f16mat3x4(-1.728e-02hf, -2.822e-01hf, -7.844e-02hf, -5.404e-02hf, -5.536e-02hf, -5.129e-01hf, 1.272e-02hf, -4.425e-02hf, -5.391e-03hf, -6.419e-02hf, -2.723e-02hf, 1.895e-02hf) * s;
+    s = fetchTex(0, c, ivec2(0, 0), maxC);
+    r0 += f16mat3x4(-3.135e-01hf, 1.039e-01hf, -2.092e-02hf, -3.584e-01hf, -6.341e-01hf, -8.082e-02hf, -2.023e-02hf, -6.899e-01hf, -9.937e-02hf, -1.752e-02hf, 1.861e-02hf, -1.137e-01hf) * s;
+    r1 += f16mat3x4(-1.899e-01hf, -2.959e-01hf, 4.434e-01hf, 4.040e-02hf, 4.209e-01hf, -6.660e-01hf, -3.923e-01hf, -1.362e-01hf, -1.875e-02hf, -9.937e-02hf, 7.274e-03hf, -1.664e-02hf) * s;
+    r2 += f16mat3x4(-1.285e-02hf, -3.076e-01hf, -2.356e-02hf, 1.420e-02hf, -1.861e-01hf, -2.874e-01hf, -9.692e-02hf, 7.617e-03hf, 1.460e-01hf, 1.130e-01hf, -1.789e-02hf, -3.112e-02hf) * s;
+    r3 += f16mat3x4(-3.037e-01hf, 2.982e-01hf, 4.015e-01hf, -2.343e-01hf, -5.697e-01hf, 5.332e-01hf, 9.464e-01hf, -5.139e-01hf, -7.152e-02hf, 7.354e-02hf, 4.921e-02hf, -3.209e-02hf) * s;
+    s = fetchTex(0, c, ivec2(1, 0), maxC);
+    r0 += f16mat3x4(2.575e-02hf, 4.951e-01hf, 7.005e-02hf, 7.335e-03hf, -2.310e-02hf, -4.872e-01hf, 2.339e-01hf, -9.570e-03hf, 1.262e-03hf, -1.385e-02hf, 1.686e-01hf, 5.026e-03hf) * s;
+    r1 += f16mat3x4(7.112e-02hf, -1.259e-02hf, -4.966e-02hf, -3.044e-02hf, -6.528e-02hf, -3.708e-02hf, 2.255e-01hf, 1.337e-02hf, 1.147e-02hf, 1.541e-02hf, 2.419e-04hf, -5.793e-04hf) * s;
+    r2 += f16mat3x4(-1.679e-01hf, 4.385e-02hf, 4.834e-02hf, -3.524e-02hf, -2.842e-01hf, -1.049e-02hf, 1.458e-03hf, 3.501e-02hf, 4.593e-02hf, -1.034e-02hf, 9.453e-03hf, -2.663e-03hf) * s;
+    r3 += f16mat3x4(7.414e-03hf, -8.961e-03hf, -9.222e-03hf, -1.505e-03hf, 7.776e-03hf, 3.633e-03hf, -1.130e-01hf, -3.001e-02hf, 1.463e-02hf, -7.014e-03hf, -6.145e-02hf, -1.919e-02hf) * s;
+    s = fetchTex(0, c, ivec2(-1, 1), maxC);
+    r0 += f16mat3x4(5.313e-03hf, -9.997e-03hf, -3.144e-02hf, 1.395e-02hf, 1.068e-01hf, 3.945e-05hf, -4.951e-02hf, 1.874e-03hf, -6.101e-03hf, 1.351e-02hf, 1.806e-02hf, -9.222e-03hf) * s;
+    r1 += f16mat3x4(-2.050e-02hf, -1.242e-02hf, 5.457e-03hf, 1.360e-02hf, -2.155e-02hf, 5.849e-03hf, -4.120e-02hf, -2.882e-03hf, -5.776e-03hf, -5.614e-03hf, -4.758e-03hf, 2.753e-03hf) * s;
+    r2 += f16mat3x4(2.717e-02hf, 2.725e-02hf, -9.739e-02hf, -8.745e-02hf, 3.573e-02hf, 2.733e-02hf, 2.979e-02hf, 1.004e-01hf, 9.685e-03hf, 4.758e-03hf, -1.871e-03hf, -1.864e-02hf) * s;
+    r3 += f16mat3x4(2.245e-02hf, -1.159e-02hf, 4.099e-02hf, -2.380e-02hf, 2.692e-02hf, -1.038e-01hf, -2.480e-02hf, -3.101e-03hf, -4.996e-03hf, 2.104e-03hf, 1.954e-02hf, -3.133e-02hf) * s;
+    s = fetchTex(0, c, ivec2(0, 1), maxC);
+    r0 += f16mat3x4(-3.370e-02hf, -7.489e-01hf, 9.913e-03hf, -3.727e-03hf, -2.200e-02hf, 7.189e-01hf, 8.426e-02hf, -1.251e-02hf, 3.844e-03hf, 7.860e-03hf, 1.343e-01hf, 1.060e-02hf) * s;
+    r1 += f16mat3x4(2.718e-02hf, 1.739e-02hf, -1.048e-01hf, -6.029e-03hf, 5.644e-03hf, 5.693e-03hf, 1.256e-01hf, 4.214e-02hf, 3.031e-03hf, -6.308e-03hf, -1.031e-02hf, 7.556e-03hf) * s;
+    r2 += f16mat3x4(-8.227e-02hf, -2.763e-02hf, 2.261e-01hf, -7.162e-02hf, 1.635e-03hf, 4.283e-02hf, 9.947e-02hf, 7.666e-02hf, 2.887e-02hf, 7.367e-03hf, 1.854e-02hf, -4.228e-03hf) * s;
+    r3 += f16mat3x4(3.075e-01hf, 2.363e-02hf, -6.788e-02hf, 2.479e-01hf, 5.996e-01hf, 4.575e-02hf, -4.749e-02hf, 4.628e-01hf, 6.661e-02hf, -5.581e-03hf, -3.518e-02hf, 6.356e-02hf) * s;
+    s = fetchTex(0, c, ivec2(1, 1), maxC);
+    r0 += f16mat3x4(4.938e-03hf, 1.720e-01hf, -1.095e-04hf, -6.701e-03hf, -1.233e-02hf, -1.695e-01hf, -1.677e-01hf, 3.480e-03hf, 1.336e-03hf, 1.412e-02hf, -7.429e-01hf, 3.504e-04hf) * s;
+    r1 += f16mat3x4(3.460e-02hf, 2.450e-03hf, -8.434e-02hf, -1.975e-02hf, 2.967e-03hf, -1.477e-04hf, 9.797e-02hf, 1.727e-02hf, 7.965e-03hf, -1.813e-03hf, 1.288e-03hf, -6.565e-04hf) * s;
+    r2 += f16mat3x4(-1.458e-02hf, 3.034e-02hf, 4.005e-03hf, -4.391e-02hf, -8.667e-02hf, 3.182e-04hf, -7.493e-02hf, 2.559e-02hf, -4.620e-02hf, -4.471e-03hf, 7.274e-03hf, 1.621e-02hf) * s;
+    r3 += f16mat3x4(-6.385e-03hf, -1.216e-02hf, 7.528e-03hf, 1.992e-02hf, -1.993e-03hf, 6.777e-03hf, -2.777e-02hf, 9.337e-02hf, -2.772e-03hf, 1.418e-03hf, 2.503e-02hf, 7.394e-03hf) * s;
+    r0 = max(r0, f16vec4(0.0hf));
+    imageStore(dst0, c, vec4(r0));
+    r1 = max(r1, f16vec4(0.0hf));
+    imageStore(dst1, c, vec4(r1));
+    r2 = max(r2, f16vec4(0.0hf));
+    imageStore(dst2, c, vec4(r2));
+    r3 = max(r3, f16vec4(0.0hf));
+    imageStore(dst3, c, vec4(r3));
+}

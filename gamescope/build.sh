@@ -52,6 +52,12 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$PREFIX" ] || { usage >&2; die "--prefix is required"; }
+# Resolve relative --prefix before `cd "$SOURCE"` below, otherwise the build
+# installs into the working checkout (and gets deleted with AUTO_SOURCE!).
+case "$PREFIX" in
+  /*) ;;
+  *) PREFIX="$(pwd -P)/$PREFIX" ;;
+esac
 case "$JOBS" in ''|*[!0-9]*) die "--jobs must be a number" ;; esac
 [ -f "$BASE_FILE" ] || die "missing $BASE_FILE"
 

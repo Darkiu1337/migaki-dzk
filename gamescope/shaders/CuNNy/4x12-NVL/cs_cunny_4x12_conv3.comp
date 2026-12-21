@@ -9,9 +9,9 @@ layout(binding = 0, scalar) uniform layers_t {
     uvec2 u_inputSize;
     uvec2 u_outputSize;
 };
-layout(binding = 1, rgba16f) writeonly uniform image2D dst0;
-layout(binding = 2, rgba16f) writeonly uniform image2D dst1;
-layout(binding = 7, rgba16f) writeonly uniform image2D dst2;
+layout(binding = 1, rgba8) writeonly uniform image2D dst0;
+layout(binding = 2, rgba8) writeonly uniform image2D dst1;
+layout(binding = 7, rgba8) writeonly uniform image2D dst2;
 
 layout(binding = 3) uniform sampler2D s_samplers[16];
 

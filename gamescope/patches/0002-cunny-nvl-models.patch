@@ -1,5 +1,5 @@
 diff --git c/src/Backends/DRMBackend.cpp w/src/Backends/DRMBackend.cpp
-index f81474f..bb32d27 100644
+index f81474f7..bb32d272 100644
 --- c/src/Backends/DRMBackend.cpp
 +++ w/src/Backends/DRMBackend.cpp
 @@ -3488,6 +3488,7 @@ namespace gamescope
@@ -11,7 +11,7 @@ index f81474f..bb32d27 100644
  			bNeedsFullComposite |= bNeedsCompositeFromFilter;
  			bNeedsFullComposite |= !k_bUseCursorPlane && bDrewCursor;
 diff --git c/src/Backends/OpenVRBackend.cpp w/src/Backends/OpenVRBackend.cpp
-index be57e18..fe5679a 100644
+index be57e185..fe5679a0 100644
 --- c/src/Backends/OpenVRBackend.cpp
 +++ w/src/Backends/OpenVRBackend.cpp
 @@ -1545,6 +1545,7 @@ namespace gamescope
@@ -23,7 +23,7 @@ index be57e18..fe5679a 100644
          bNeedsFullComposite |= bNeedsCompositeFromFilter;
          bNeedsFullComposite |= g_bColorSliderInUse;
 diff --git c/src/Backends/WaylandBackend.cpp w/src/Backends/WaylandBackend.cpp
-index e932fd9..1826083 100644
+index e932fd98..18260831 100644
 --- c/src/Backends/WaylandBackend.cpp
 +++ w/src/Backends/WaylandBackend.cpp
 @@ -1064,6 +1064,7 @@ namespace gamescope
@@ -35,7 +35,7 @@ index e932fd9..1826083 100644
              bNeedsFullComposite |= bNeedsCompositeFromFilter;
              bNeedsFullComposite |= g_bColorSliderInUse;
 diff --git c/src/main.cpp w/src/main.cpp
-index 1e7be92..21118c6 100644
+index 1e7be92e..21118c6e 100644
 --- c/src/main.cpp
 +++ w/src/main.cpp
 @@ -172,10 +172,14 @@ const char usage[] =
@@ -70,7 +70,7 @@ index 1e7be92..21118c6 100644
  		fprintf( stderr, "gamescope: invalid value for --filter\n" );
  		exit(1);
 diff --git c/src/main.hpp w/src/main.hpp
-index fcc9f2a..5fd94bd 100644
+index fcc9f2aa..5fd94bdc 100644
 --- c/src/main.hpp
 +++ w/src/main.hpp
 @@ -37,9 +37,26 @@ enum class GamescopeUpscaleFilter : uint32_t
@@ -101,10 +101,10 @@ index fcc9f2a..5fd94bd 100644
  {
      // Could do nearest someday... AMDGPU DC supports custom tap placement to an extent.
 diff --git c/src/meson.build w/src/meson.build
-index cb2e2bc..a8faec1 100644
+index cb2e2bc1..5d49d89d 100644
 --- c/src/meson.build
 +++ w/src/meson.build
-@@ -71,6 +71,34 @@ shader_src = [
+@@ -71,6 +71,62 @@ shader_src = [
    'shaders/cs_nis_fp16.comp',
    'shaders/cs_rgb_to_nv12.comp',
    'shaders/Anime4k/CNN_x2_UL/cs_anime4k_2x_cnn_ul.comp',
@@ -136,14 +136,42 @@ index cb2e2bc..a8faec1 100644
 +  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv7.comp',
 +  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv8.comp',
 +  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_out.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_in_fp16.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_conv1_fp16.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_conv2_fp16.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_conv3_fp16.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_conv4_fp16.comp',
++  'shaders/CuNNy/4x12-NVL/cs_cunny_4x12_out_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_in_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_conv1_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_conv2_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_conv3_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_conv4_fp16.comp',
++  'shaders/CuNNy/4x16-NVL/cs_cunny_4x16_out_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_in_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_conv1_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_conv2_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_conv3_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_conv4_fp16.comp',
++  'shaders/CuNNy/4x24-NVL/cs_cunny_4x24_out_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_in_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv1_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv2_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv3_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv4_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv5_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv6_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv7_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv8_fp16.comp',
++  'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_out_fp16.comp',
  ]
  
  spirv_shaders = glsl_generator.process(shader_src)
 diff --git c/src/rendervulkan.cpp w/src/rendervulkan.cpp
-index ffdf96e..1c0a46d 100644
+index ffdf96e8..1d932912 100644
 --- c/src/rendervulkan.cpp
 +++ w/src/rendervulkan.cpp
-@@ -49,6 +49,34 @@
+@@ -49,6 +49,62 @@
  #include "cs_nis_fp16.h"
  #include "cs_rgb_to_nv12.h"
  #include "cs_anime4k_2x_cnn_ul.h"
@@ -175,19 +203,38 @@ index ffdf96e..1c0a46d 100644
 +#include "cs_cunny_8x32_conv7.h"
 +#include "cs_cunny_8x32_conv8.h"
 +#include "cs_cunny_8x32_out.h"
++#include "cs_cunny_4x12_in_fp16.h"
++#include "cs_cunny_4x12_conv1_fp16.h"
++#include "cs_cunny_4x12_conv2_fp16.h"
++#include "cs_cunny_4x12_conv3_fp16.h"
++#include "cs_cunny_4x12_conv4_fp16.h"
++#include "cs_cunny_4x12_out_fp16.h"
++#include "cs_cunny_4x16_in_fp16.h"
++#include "cs_cunny_4x16_conv1_fp16.h"
++#include "cs_cunny_4x16_conv2_fp16.h"
++#include "cs_cunny_4x16_conv3_fp16.h"
++#include "cs_cunny_4x16_conv4_fp16.h"
++#include "cs_cunny_4x16_out_fp16.h"
++#include "cs_cunny_4x24_in_fp16.h"
++#include "cs_cunny_4x24_conv1_fp16.h"
++#include "cs_cunny_4x24_conv2_fp16.h"
++#include "cs_cunny_4x24_conv3_fp16.h"
++#include "cs_cunny_4x24_conv4_fp16.h"
++#include "cs_cunny_4x24_out_fp16.h"
++#include "cs_cunny_8x32_in_fp16.h"
++#include "cs_cunny_8x32_conv1_fp16.h"
++#include "cs_cunny_8x32_conv2_fp16.h"
++#include "cs_cunny_8x32_conv3_fp16.h"
++#include "cs_cunny_8x32_conv4_fp16.h"
++#include "cs_cunny_8x32_conv5_fp16.h"
++#include "cs_cunny_8x32_conv6_fp16.h"
++#include "cs_cunny_8x32_conv7_fp16.h"
++#include "cs_cunny_8x32_conv8_fp16.h"
++#include "cs_cunny_8x32_out_fp16.h"
  
  #define A_CPU
  #include "shaders/ffx_a.h"
-@@ -315,6 +343,8 @@ bool CVulkanDevice::BInit(VkInstance instance, VkSurfaceKHR surface)
- 		return false;
- 	if (!createAnime4kULPipelines())
- 		return false;
-+	if (!createCunnyPipelines())
-+		return false;
- 	if (!createScratchResources())
- 		return false;
- 
-@@ -776,7 +806,7 @@ bool CVulkanDevice::createLayouts()
+@@ -776,7 +832,7 @@ bool CVulkanDevice::createLayouts()
  	for (auto& sampler : ycbcrSamplers)
  		sampler = m_ycbcrSampler;
  
@@ -196,7 +243,7 @@ index ffdf96e..1c0a46d 100644
  		VkDescriptorSetLayoutBinding {
  			.binding = 0,
  			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-@@ -801,6 +831,36 @@ bool CVulkanDevice::createLayouts()
+@@ -801,6 +857,36 @@ bool CVulkanDevice::createLayouts()
  			.descriptorCount = 1,
  			.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
  		},
@@ -233,7 +280,7 @@ index ffdf96e..1c0a46d 100644
  		VkDescriptorSetLayoutBinding {
  			.binding = 3,
  			.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-@@ -912,7 +972,7 @@ bool CVulkanDevice::createPools()
+@@ -912,7 +998,7 @@ bool CVulkanDevice::createPools()
  		},
  		{
  			VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -242,42 +289,76 @@ index ffdf96e..1c0a46d 100644
  		},
  		{
  			VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-@@ -964,6 +1024,34 @@ bool CVulkanDevice::createShaders()
+@@ -964,6 +1050,68 @@ bool CVulkanDevice::createShaders()
  	}
  	SHADER(RGB_TO_NV12, cs_rgb_to_nv12);
  	SHADER(ANIME4K_2X_CNN_UL, cs_anime4k_2x_cnn_ul);
-+	SHADER(CUNNY_4X12_IN, cs_cunny_4x12_in);
-+	SHADER(CUNNY_4X12_CONV1, cs_cunny_4x12_conv1);
-+	SHADER(CUNNY_4X12_CONV2, cs_cunny_4x12_conv2);
-+	SHADER(CUNNY_4X12_CONV3, cs_cunny_4x12_conv3);
-+	SHADER(CUNNY_4X12_CONV4, cs_cunny_4x12_conv4);
-+	SHADER(CUNNY_4X12_OUT, cs_cunny_4x12_out);
-+	SHADER(CUNNY_4X16_IN, cs_cunny_4x16_in);
-+	SHADER(CUNNY_4X16_CONV1, cs_cunny_4x16_conv1);
-+	SHADER(CUNNY_4X16_CONV2, cs_cunny_4x16_conv2);
-+	SHADER(CUNNY_4X16_CONV3, cs_cunny_4x16_conv3);
-+	SHADER(CUNNY_4X16_CONV4, cs_cunny_4x16_conv4);
-+	SHADER(CUNNY_4X16_OUT, cs_cunny_4x16_out);
-+	SHADER(CUNNY_4X24_IN, cs_cunny_4x24_in);
-+	SHADER(CUNNY_4X24_CONV1, cs_cunny_4x24_conv1);
-+	SHADER(CUNNY_4X24_CONV2, cs_cunny_4x24_conv2);
-+	SHADER(CUNNY_4X24_CONV3, cs_cunny_4x24_conv3);
-+	SHADER(CUNNY_4X24_CONV4, cs_cunny_4x24_conv4);
-+	SHADER(CUNNY_4X24_OUT, cs_cunny_4x24_out);
-+	SHADER(CUNNY_8X32_IN, cs_cunny_8x32_in);
-+	SHADER(CUNNY_8X32_CONV1, cs_cunny_8x32_conv1);
-+	SHADER(CUNNY_8X32_CONV2, cs_cunny_8x32_conv2);
-+	SHADER(CUNNY_8X32_CONV3, cs_cunny_8x32_conv3);
-+	SHADER(CUNNY_8X32_CONV4, cs_cunny_8x32_conv4);
-+	SHADER(CUNNY_8X32_CONV5, cs_cunny_8x32_conv5);
-+	SHADER(CUNNY_8X32_CONV6, cs_cunny_8x32_conv6);
-+	SHADER(CUNNY_8X32_CONV7, cs_cunny_8x32_conv7);
-+	SHADER(CUNNY_8X32_CONV8, cs_cunny_8x32_conv8);
-+	SHADER(CUNNY_8X32_OUT, cs_cunny_8x32_out);
++	if (m_bSupportsFp16)
++	{
++		SHADER(CUNNY_4X12_IN, cs_cunny_4x12_in_fp16);
++		SHADER(CUNNY_4X12_CONV1, cs_cunny_4x12_conv1_fp16);
++		SHADER(CUNNY_4X12_CONV2, cs_cunny_4x12_conv2_fp16);
++		SHADER(CUNNY_4X12_CONV3, cs_cunny_4x12_conv3_fp16);
++		SHADER(CUNNY_4X12_CONV4, cs_cunny_4x12_conv4_fp16);
++		SHADER(CUNNY_4X12_OUT, cs_cunny_4x12_out_fp16);
++		SHADER(CUNNY_4X16_IN, cs_cunny_4x16_in_fp16);
++		SHADER(CUNNY_4X16_CONV1, cs_cunny_4x16_conv1_fp16);
++		SHADER(CUNNY_4X16_CONV2, cs_cunny_4x16_conv2_fp16);
++		SHADER(CUNNY_4X16_CONV3, cs_cunny_4x16_conv3_fp16);
++		SHADER(CUNNY_4X16_CONV4, cs_cunny_4x16_conv4_fp16);
++		SHADER(CUNNY_4X16_OUT, cs_cunny_4x16_out_fp16);
++		SHADER(CUNNY_4X24_IN, cs_cunny_4x24_in_fp16);
++		SHADER(CUNNY_4X24_CONV1, cs_cunny_4x24_conv1_fp16);
++		SHADER(CUNNY_4X24_CONV2, cs_cunny_4x24_conv2_fp16);
++		SHADER(CUNNY_4X24_CONV3, cs_cunny_4x24_conv3_fp16);
++		SHADER(CUNNY_4X24_CONV4, cs_cunny_4x24_conv4_fp16);
++		SHADER(CUNNY_4X24_OUT, cs_cunny_4x24_out_fp16);
++		SHADER(CUNNY_8X32_IN, cs_cunny_8x32_in_fp16);
++		SHADER(CUNNY_8X32_CONV1, cs_cunny_8x32_conv1_fp16);
++		SHADER(CUNNY_8X32_CONV2, cs_cunny_8x32_conv2_fp16);
++		SHADER(CUNNY_8X32_CONV3, cs_cunny_8x32_conv3_fp16);
++		SHADER(CUNNY_8X32_CONV4, cs_cunny_8x32_conv4_fp16);
++		SHADER(CUNNY_8X32_CONV5, cs_cunny_8x32_conv5_fp16);
++		SHADER(CUNNY_8X32_CONV6, cs_cunny_8x32_conv6_fp16);
++		SHADER(CUNNY_8X32_CONV7, cs_cunny_8x32_conv7_fp16);
++		SHADER(CUNNY_8X32_CONV8, cs_cunny_8x32_conv8_fp16);
++		SHADER(CUNNY_8X32_OUT, cs_cunny_8x32_out_fp16);
++	}
++	else
++	{
++		SHADER(CUNNY_4X12_IN, cs_cunny_4x12_in);
++		SHADER(CUNNY_4X12_CONV1, cs_cunny_4x12_conv1);
++		SHADER(CUNNY_4X12_CONV2, cs_cunny_4x12_conv2);
++		SHADER(CUNNY_4X12_CONV3, cs_cunny_4x12_conv3);
++		SHADER(CUNNY_4X12_CONV4, cs_cunny_4x12_conv4);
++		SHADER(CUNNY_4X12_OUT, cs_cunny_4x12_out);
++		SHADER(CUNNY_4X16_IN, cs_cunny_4x16_in);
++		SHADER(CUNNY_4X16_CONV1, cs_cunny_4x16_conv1);
++		SHADER(CUNNY_4X16_CONV2, cs_cunny_4x16_conv2);
++		SHADER(CUNNY_4X16_CONV3, cs_cunny_4x16_conv3);
++		SHADER(CUNNY_4X16_CONV4, cs_cunny_4x16_conv4);
++		SHADER(CUNNY_4X16_OUT, cs_cunny_4x16_out);
++		SHADER(CUNNY_4X24_IN, cs_cunny_4x24_in);
++		SHADER(CUNNY_4X24_CONV1, cs_cunny_4x24_conv1);
++		SHADER(CUNNY_4X24_CONV2, cs_cunny_4x24_conv2);
++		SHADER(CUNNY_4X24_CONV3, cs_cunny_4x24_conv3);
++		SHADER(CUNNY_4X24_CONV4, cs_cunny_4x24_conv4);
++		SHADER(CUNNY_4X24_OUT, cs_cunny_4x24_out);
++		SHADER(CUNNY_8X32_IN, cs_cunny_8x32_in);
++		SHADER(CUNNY_8X32_CONV1, cs_cunny_8x32_conv1);
++		SHADER(CUNNY_8X32_CONV2, cs_cunny_8x32_conv2);
++		SHADER(CUNNY_8X32_CONV3, cs_cunny_8x32_conv3);
++		SHADER(CUNNY_8X32_CONV4, cs_cunny_8x32_conv4);
++		SHADER(CUNNY_8X32_CONV5, cs_cunny_8x32_conv5);
++		SHADER(CUNNY_8X32_CONV6, cs_cunny_8x32_conv6);
++		SHADER(CUNNY_8X32_CONV7, cs_cunny_8x32_conv7);
++		SHADER(CUNNY_8X32_CONV8, cs_cunny_8x32_conv8);
++		SHADER(CUNNY_8X32_OUT, cs_cunny_8x32_out);
++	}
  #undef SHADER
  
  	for (uint32_t i = 0; i < shaderInfos.size(); i++)
-@@ -1023,6 +1111,54 @@ bool CVulkanDevice::createAnime4kULPipelines()
+@@ -1023,6 +1171,72 @@ bool CVulkanDevice::createAnime4kULPipelines()
  	return true;
  }
  
@@ -299,40 +380,71 @@ index ffdf96e..1c0a46d 100644
 +	{ { SHADER_TYPE_CUNNY_8X32_IN, SHADER_TYPE_CUNNY_8X32_CONV1, SHADER_TYPE_CUNNY_8X32_CONV2, SHADER_TYPE_CUNNY_8X32_CONV3, SHADER_TYPE_CUNNY_8X32_CONV4, SHADER_TYPE_CUNNY_8X32_CONV5, SHADER_TYPE_CUNNY_8X32_CONV6, SHADER_TYPE_CUNNY_8X32_CONV7, SHADER_TYPE_CUNNY_8X32_CONV8, SHADER_TYPE_CUNNY_8X32_OUT }, 10, 8 },
 +};
 +
-+bool CVulkanDevice::createCunnyPipelines()
++bool CVulkanDevice::ensureCunnyPipelines(uint32_t model)
 +{
-+	for ( uint32_t model = 0; model < k_nCunnyModels; model++ )
-+	{
-+		const CunnyModel_t &desc = kCunnyModels[ model ];
-+		for ( uint32_t pass = 0; pass < desc.passCount; pass++ )
-+		{
-+			VkComputePipelineCreateInfo pipelineInfo = {
-+				.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-+				.stage = {
-+					.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-+					.stage = VK_SHADER_STAGE_COMPUTE_BIT,
-+					.module = m_shaderModules[ desc.passes[ pass ] ],
-+					.pName = "main",
-+				},
-+				.layout = m_pipelineLayout
-+			};
++	if ( model >= k_nCunnyModels )
++		return false;
++	if ( m_cunnyPipelinesReady[ model ].load( std::memory_order_acquire ) )
++		return true;
 +
-+			VkResult res = vk.CreateComputePipelines(device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_cunnyPipelines[ model ][ pass ]);
-+			if ( res != VK_SUCCESS )
-+			{
-+				vk_errorf(res, "vkCreateComputePipelines failed for CuNNy model %u pass %u", model, pass);
-+				return false;
-+			}
++	std::lock_guard<std::mutex> lock( m_pipelineMutex );
++	if ( m_cunnyPipelinesReady[ model ].load( std::memory_order_relaxed ) )
++		return true;
++
++	const CunnyModel_t &desc = kCunnyModels[ model ];
++	for ( uint32_t pass = 0; pass < desc.passCount; pass++ )
++	{
++		VkComputePipelineCreateInfo pipelineInfo = {
++			.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
++			.stage = {
++				.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++				.stage = VK_SHADER_STAGE_COMPUTE_BIT,
++				.module = m_shaderModules[ desc.passes[ pass ] ],
++				.pName = "main",
++			},
++			.layout = m_pipelineLayout
++		};
++
++		VkResult res;
++		{
++			std::lock_guard<std::mutex> compileLock( m_vkCompileMutex );
++			res = vk.CreateComputePipelines(device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_cunnyPipelines[ model ][ pass ]);
++		}
++		if ( res != VK_SUCCESS )
++		{
++			vk_errorf(res, "vkCreateComputePipelines failed for CuNNy model %u pass %u", model, pass);
++			return false;
 +		}
 +	}
 +
++	m_cunnyPipelinesReady[ model ].store( true, std::memory_order_release );
 +	return true;
++}
++
++VkPipeline CVulkanDevice::cunnyPipeline(uint32_t model, uint32_t pass)
++{
++	if ( !ensureCunnyPipelines( model ) )
++		return VK_NULL_HANDLE;
++	return m_cunnyPipelines[ model ][ pass ];
 +}
 +
  bool CVulkanDevice::createScratchResources()
  {
  	std::vector<VkDescriptorSetLayout> descriptorSetLayouts(m_descriptorSets.size(), m_descriptorSetLayout);
-@@ -1222,7 +1358,9 @@ void CVulkanDevice::compileAllPipelines()
+@@ -1209,7 +1423,11 @@ VkPipeline CVulkanDevice::compilePipeline(uint32_t layerCount, uint32_t ycbcrMas
+ 
+ 	VkPipeline result;
+ 
+-	VkResult res = vk.CreateComputePipelines(device(), VK_NULL_HANDLE, 1, &computePipelineCreateInfo, nullptr, &result);
++	VkResult res;
++	{
++		std::lock_guard<std::mutex> compileLock(m_vkCompileMutex);
++		res = vk.CreateComputePipelines(device(), VK_NULL_HANDLE, 1, &computePipelineCreateInfo, nullptr, &result);
++	}
+ 	if (res != VK_SUCCESS) {
+ 		vk_errorf( res, "vkCreateComputePipelines failed" );
+ 		return VK_NULL_HANDLE;
+@@ -1222,7 +1440,9 @@ void CVulkanDevice::compileAllPipelines()
  {
  	pthread_setname_np( pthread_self(), "gamescope-shdr" );
  
@@ -343,7 +455,7 @@ index ffdf96e..1c0a46d 100644
  #define SHADER(type, layer_count, max_ycbcr, blur_layers) pipelineInfos[SHADER_TYPE_##type] = {SHADER_TYPE_##type, layer_count, max_ycbcr, blur_layers}
  	SHADER(BLIT, k_nMaxLayers, k_nMaxYcbcrMask_ToPreCompile, 1);
  	SHADER(BLUR, k_nMaxLayers, k_nMaxYcbcrMask_ToPreCompile, k_nMaxBlurLayers);
-@@ -1232,6 +1370,35 @@ void CVulkanDevice::compileAllPipelines()
+@@ -1232,6 +1452,35 @@ void CVulkanDevice::compileAllPipelines()
  	SHADER(EASU, 1, 1, 1);
  	SHADER(NIS, 1, 1, 1);
  	SHADER(RGB_TO_NV12, 1, 1, 1);
@@ -379,7 +491,7 @@ index ffdf96e..1c0a46d 100644
  #undef SHADER
  
  	for (auto& info : pipelineInfos) {
-@@ -1662,6 +1829,20 @@ void CVulkanCmdBuffer::bindTargets(gamescope::Rc<CVulkanTexture> target0, gamesc
+@@ -1662,6 +1911,20 @@ void CVulkanCmdBuffer::bindTargets(gamescope::Rc<CVulkanTexture> target0, gamesc
  		m_textureRefs.emplace_back(std::move(target2));
  }
  
@@ -400,7 +512,7 @@ index ffdf96e..1c0a46d 100644
  void CVulkanCmdBuffer::clearState()
  {
  	for (auto& texture : m_boundTextures)
-@@ -1708,7 +1889,9 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1708,7 +1971,9 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  
  	VkDescriptorSet descriptorSet = m_device->descriptorSet();
  
@@ -411,7 +523,7 @@ index ffdf96e..1c0a46d 100644
  	std::array<VkDescriptorImageInfo, VKR_SAMPLER_SLOTS> imageDescriptors = {};
  	std::array<VkDescriptorImageInfo, VKR_SAMPLER_SLOTS> ycbcrImageDescriptors = {};
  	std::array<VkDescriptorImageInfo, VKR_TARGET_SLOTS> targetDescriptors = {};
-@@ -1716,7 +1899,12 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1716,7 +1981,12 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  	std::array<VkDescriptorImageInfo, VKR_LUT3D_COUNT> lut3DDescriptor = {};
  	VkDescriptorBufferInfo scratchDescriptor = {};
  
@@ -425,7 +537,7 @@ index ffdf96e..1c0a46d 100644
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
  		.dstBinding = 0,
-@@ -1726,37 +1914,22 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1726,37 +1996,22 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pBufferInfo = &scratchDescriptor,
  	};
  
@@ -478,7 +590,7 @@ index ffdf96e..1c0a46d 100644
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
  		.dstBinding = 3,
-@@ -1766,7 +1939,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1766,7 +2021,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pImageInfo = imageDescriptors.data(),
  	};
  
@@ -487,7 +599,7 @@ index ffdf96e..1c0a46d 100644
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
  		.dstBinding = 4,
-@@ -1776,7 +1949,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1776,7 +2031,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pImageInfo = ycbcrImageDescriptors.data(),
  	};
  
@@ -496,7 +608,7 @@ index ffdf96e..1c0a46d 100644
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
  		.dstBinding = 5,
-@@ -1786,7 +1959,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1786,7 +2041,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		.pImageInfo = shaperLutDescriptor.data(),
  	};
  
@@ -505,7 +617,7 @@ index ffdf96e..1c0a46d 100644
  		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
  		.dstSet = descriptorSet,
  		.dstBinding = 6,
-@@ -1856,7 +2029,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
+@@ -1856,7 +2111,7 @@ void CVulkanCmdBuffer::dispatch(uint32_t x, uint32_t y, uint32_t z)
  		}
  	}
  
@@ -514,7 +626,7 @@ index ffdf96e..1c0a46d 100644
  
  	m_device->vk.CmdBindDescriptorSets(m_cmdBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_device->pipelineLayout(), 0, 1, &descriptorSet, 0, nullptr);
  
-@@ -3596,6 +3769,48 @@ static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t
+@@ -3596,6 +3851,48 @@ static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t
  }
  
  
@@ -536,13 +648,13 @@ index ffdf96e..1c0a46d 100644
 +    createFlags.bStorage = true;
 +    for (uint32_t tex = 0; tex < targets; tex++) {
 +        g_output.cunnyA[tex] = new CVulkanTexture();
-+        if (!g_output.cunnyA[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR16161616F, createFlags, nullptr))
++        if (!g_output.cunnyA[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
 +        {
 +            vk_log.errorf("failed to create cunny A[%u] buffer", tex);
 +            return;
 +        }
 +        g_output.cunnyB[tex] = new CVulkanTexture();
-+        if (!g_output.cunnyB[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR16161616F, createFlags, nullptr))
++        if (!g_output.cunnyB[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
 +        {
 +            vk_log.errorf("failed to create cunny B[%u] buffer", tex);
 +            return;
@@ -556,14 +668,14 @@ index ffdf96e..1c0a46d 100644
 +        return;
 +    }
 +
-+    vk_log.infof("[cunny] input %ux%u cnn %ux%u", width, height, outWidth, outHeight);
++    vk_log.infof("[cunny] input %ux%u cnn %ux%u fp16=%d fmt=rgba8", width, height, outWidth, outHeight, g_device.supportsFp16() ? 1 : 0);
 +}
 +
 +
  static bool init_nis_data()
  {
  	// Create the NIS images
-@@ -4299,6 +4514,105 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+@@ -4299,6 +4596,105 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
  		cmdBuffer->uploadConstants<BlitPushData_t>(&anime4kFrameInfo);
  		cmdBuffer->dispatch(div_roundup(currentOutputWidth, pixelsPerGroup), div_roundup(currentOutputHeight, pixelsPerGroup));
  	}
@@ -670,7 +782,7 @@ index ffdf96e..1c0a46d 100644
  	{
  		update_tmp_images(currentOutputWidth, currentOutputHeight);
 diff --git c/src/rendervulkan.hpp w/src/rendervulkan.hpp
-index b2b6132..233830a 100644
+index b2b61324..a9f5c8c8 100644
 --- c/src/rendervulkan.hpp
 +++ w/src/rendervulkan.hpp
 @@ -277,11 +277,19 @@ enum AlphaBlendingMode_t
@@ -744,7 +856,7 @@ index b2b6132..233830a 100644
  	VkSampler sampler(SamplerState key);
  	VkPipeline pipeline(ShaderType type, uint32_t layerCount = 1, uint32_t ycbcrMask = 0, uint32_t blur_layers = 0, uint32_t colorspace_mask = 0, uint32_t output_eotf = EOTF_Gamma22, bool itm_enable = false);
  	VkPipeline anime4kULPipeline(uint32_t pass) { return m_anime4kULPipelines[pass]; }
-+	VkPipeline cunnyPipeline(uint32_t model, uint32_t pass) { return m_cunnyPipelines[model][pass]; }
++	VkPipeline cunnyPipeline(uint32_t model, uint32_t pass);
  	int32_t findMemoryType( VkMemoryPropertyFlags properties, uint32_t requiredTypeBits );
  	std::unique_ptr<CVulkanCmdBuffer> commandBuffer();
  	uint64_t submit( std::unique_ptr<CVulkanCmdBuffer> cmdBuf);
@@ -752,19 +864,22 @@ index b2b6132..233830a 100644
  	bool createPools();
  	bool createShaders();
  	bool createAnime4kULPipelines();
-+	bool createCunnyPipelines();
++	bool ensureCunnyPipelines(uint32_t model);
  	bool createScratchResources();
  	VkPipeline compilePipeline(uint32_t layerCount, uint32_t ycbcrMask, ShaderType type, uint32_t blur_layer_count, uint32_t composite_debug, uint32_t colorspace_mask, uint32_t output_eotf, bool itm_enable);
  	void compileAllPipelines();
-@@ -885,6 +928,7 @@ protected:
+@@ -885,7 +928,10 @@ protected:
  	std::array<VkShaderModule, SHADER_TYPE_COUNT> m_shaderModules;
  	std::unordered_map<PipelineInfo_t, VkPipeline> m_pipelineMap;
  	VkPipeline m_anime4kULPipelines[9] = {};
 +	VkPipeline m_cunnyPipelines[k_nCunnyModels][k_nCunnyMaxPasses] = {};
++	std::atomic<bool> m_cunnyPipelinesReady[k_nCunnyModels] = {};
  	std::mutex m_pipelineMutex;
++	std::mutex m_vkCompileMutex;
  
  	static constexpr uint32_t k_uMaxConcurrentSubmits = 8;
-@@ -946,6 +990,7 @@ public:
+ 
+@@ -946,6 +992,7 @@ public:
  	void setSamplerUnnormalized(uint32_t slot, bool unnormalized);
  	void bindTarget(gamescope::Rc<CVulkanTexture> target);
  	void bindTargets(gamescope::Rc<CVulkanTexture> target0, gamescope::Rc<CVulkanTexture> target1, gamescope::Rc<CVulkanTexture> target2);
@@ -773,7 +888,7 @@ index b2b6132..233830a 100644
  	template<class PushData, class... Args>
  	void uploadConstants(Args&&... args);
 diff --git c/src/shaders/descriptor_set.h w/src/shaders/descriptor_set.h
-index f80379e..02c7976 100644
+index f80379ef..02c79766 100644
 --- c/src/shaders/descriptor_set.h
 +++ w/src/shaders/descriptor_set.h
 @@ -51,6 +51,11 @@ layout(binding = 2, rgba8) writeonly uniform image2D dst_chroma;
@@ -789,7 +904,7 @@ index f80379e..02c7976 100644
  layout(binding = 3) uniform sampler2D s_samplers[VKR_SAMPLER_SLOTS];
  layout(binding = 4) uniform sampler2D s_ycbcr_samplers[VKR_SAMPLER_SLOTS];
 diff --git c/src/shaders/descriptor_set_constants.h w/src/shaders/descriptor_set_constants.h
-index 38b50e4..b8d9d40 100644
+index 38b50e4a..b8d9d40a 100644
 --- c/src/shaders/descriptor_set_constants.h
 +++ w/src/shaders/descriptor_set_constants.h
 @@ -1,7 +1,7 @@
@@ -802,7 +917,7 @@ index 38b50e4..b8d9d40 100644
  #define VKR_MAX_LAYERS 6u
  
 diff --git c/src/steamcompmgr.cpp w/src/steamcompmgr.cpp
-index e8fde9f..10229c5 100644
+index e8fde9f3..10229c57 100644
 --- c/src/steamcompmgr.cpp
 +++ w/src/steamcompmgr.cpp
 @@ -2605,6 +2605,8 @@ paint_all( global_focus_t *pFocus, bool async )
@@ -831,3 +946,9 @@ index e8fde9f..10229c5 100644
  			globalScaleRatio = flOldGlobalScale;
  			zoomScaleRatio = flOldZoomScale;
  			flOldOverscanScale = flOldOverscanScale;
+diff --git c/subprojects/wlroots w/subprojects/wlroots
+--- c/subprojects/wlroots
++++ w/subprojects/wlroots
+@@ -1 +1 @@
+-Subproject commit 54e844748029d4874e14d0c086d50092c04c8899
++Subproject commit 54e844748029d4874e14d0c086d50092c04c8899-dirty

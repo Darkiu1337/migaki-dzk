@@ -50,6 +50,18 @@ layout(binding = 0, scalar) uniform layers_t {
 };
 """
 
+PREAMBLE_FP16 = """#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0, scalar) uniform layers_t {
+    uvec2 u_inputSize;
+    uvec2 u_outputSize;
+};
+"""
+
 RE_L_PASS = re.compile(r'^//!PASS\s+(\d+)')
 RE_L_DESC = re.compile(r'^//!DESC\s+(.*)$')
 RE_L_IN = re.compile(r'^//!IN\s+(.*)$')
@@ -154,27 +166,47 @@ def parse(path):
     return passes
 
 
-def relu_expr(name):
-    return '    %s = max(%s, vec4(0.0));\n' % (name, name)
+def _fmt_lit(val, fp16):
+    if not fp16:
+        return val
+    # Append 'hf' (half-float literal) for GL_EXT_shader_explicit_arithmetic_types_float16.
+    s = val.strip()
+    if s.endswith('f') or s.endswith('F'):
+        s = s[:-1]
+    if '.' not in s and 'e' not in s and 'E' not in s:
+        s += '.0'
+    return s + 'hf'
+
+
+def relu_expr(name, fp16=False):
+    vt = 'f16vec4' if fp16 else 'vec4'
+    z = '0.0hf' if fp16 else '0.0'
+    return '    %s = max(%s, %s(%s));\n' % (name, name, vt, z)
 
 
 def target_decls(slots):
-    """One writeonly storage image per RGBA target, at gamescope's bindings."""
+    """One writeonly storage image per RGBA target, at gamescope's bindings.
+    Uses rgba8 to match upstream CuNNy HLSL (//!FORMAT R8G8B8A8_UNORM)."""
     if slots > len(TARGET_BINDINGS):
         raise SystemExit('%d targets do not fit the %d reserved bindings'
                          % (slots, len(TARGET_BINDINGS)))
-    return ['layout(binding = %d, rgba16f) writeonly uniform image2D dst%d;\n'
+    return ['layout(binding = %d, rgba8) writeonly uniform image2D dst%d;\n'
             % (binding, i) for i, binding in enumerate(TARGET_BINDINGS[:slots])]
 
 
-def _emit_grouped_terms(p, groups, fetch_type, mat_type, out, bias_init=False):
+def _emit_grouped_terms(p, groups, fetch_type, mat_type, out, bias_init=False, fp16=False):
     """Emit accumulation loops ordered outer-by-(sampler, dx, dy) so every
     input texel is fetched and clamped once instead of once per output group."""
+    vt4 = 'f16vec4' if fp16 else 'vec4'
+    ft = ('f16' + fetch_type) if fp16 else fetch_type
+    mt = ('f16' + mat_type) if fp16 else mat_type
+    z = '0.0hf' if fp16 else '0.0'
     for group in groups:
         if bias_init and group in p.bias:
-            out.append('    vec4 r%d = vec4(%s);\n' % (group, ', '.join(p.bias[group])))
+            bvals = ', '.join(_fmt_lit(v, fp16) for v in p.bias[group])
+            out.append('    %s r%d = %s(%s);\n' % (vt4, group, vt4, bvals))
         else:
-            out.append('    vec4 r%d = vec4(0.0);\n' % group)
+            out.append('    %s r%d = %s(%s);\n' % (vt4, group, vt4, z))
 
     # Collect unique (sampler, dx, dy) taps in first-seen order and preserve
     # per-group term ordering whenever all groups share the same tap sequence.
@@ -189,46 +221,53 @@ def _emit_grouped_terms(p, groups, fetch_type, mat_type, out, bias_init=False):
             tap_terms[key].append((group, kind, values))
 
     expected_kind = 'M3x4' if mat_type == 'mat3x4' else 'M4'
-    out.append('    %s s;\n' % fetch_type)
+    out.append('    %s s;\n' % ft)
     for sampler, dx, dy in ordered_taps:
         out.append('    s = fetchTex(%d, c, ivec2(%d, %d), maxC);\n' % (sampler, dx, dy))
         for group, kind, values in tap_terms[(sampler, dx, dy)]:
             assert kind == expected_kind
-            out.append('    r%d += %s(%s) * s;\n' % (group, mat_type, ', '.join(values)))
+            fvals = ', '.join(_fmt_lit(v, fp16) for v in values)
+            out.append('    r%d += %s(%s) * s;\n' % (group, mt, fvals))
 
 
-def gen_in(p, path, slots, header):
+def gen_in(p, path, slots, header, fp16=False):
     groups = sorted(p.terms)
     if groups != list(range(slots)):
         raise SystemExit('pass 1 writes groups %r, expected 0..%d' % (groups, slots - 1))
     if list(p.inputs) != ['INPUT']:
         raise SystemExit('pass 1 inputs %r' % p.inputs)
-    out = [header, PREAMBLE]
+    ft3 = 'f16vec3' if fp16 else 'vec3'
+    out = [header, PREAMBLE_FP16 if fp16 else PREAMBLE]
     out.extend(target_decls(slots))
+    fetch_body = (
+        '%s(texelFetch(s_samplers[i], p, 0).rgb)' % ft3
+        if fp16 else 'texelFetch(s_samplers[i], p, 0).rgb'
+    )
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec3 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+%s fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
     ivec2 p = clamp(c + o, ivec2(0), maxC);
-    return texelFetch(s_samplers[i], p, 0).rgb;
+    return %s;
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
     ivec2 maxC = ivec2(u_inputSize) - 1;
-''')
-    _emit_grouped_terms(p, groups, 'vec3', 'mat3x4', out, bias_init=True)
+''' % (ft3, fetch_body))
+    _emit_grouped_terms(p, groups, 'vec3', 'mat3x4', out, bias_init=True, fp16=fp16)
     for group in groups:
         name = 'r%d' % group
         if group in p.relu:
-            out.append(relu_expr(name))
-        out.append('    imageStore(dst%d, c, %s);\n' % (group, name))
+            out.append(relu_expr(name, fp16=fp16))
+        store_val = ('vec4(%s)' % name) if fp16 else name
+        out.append('    imageStore(dst%d, c, %s);\n' % (group, store_val))
     out.append('}\n')
     write(path, out)
 
 
-def gen_conv(p, path, slots, header):
+def gen_conv(p, path, slots, header, fp16=False):
     groups = sorted(p.terms)
     if groups != list(range(slots)):
         raise SystemExit('pass %d writes groups %r, expected 0..%d'
@@ -236,32 +275,38 @@ def gen_conv(p, path, slots, header):
     if len(p.inputs) != slots:
         raise SystemExit('pass %d reads %d textures, expected %d'
                          % (p.number, len(p.inputs), slots))
-    out = [header, PREAMBLE]
+    ft4 = 'f16vec4' if fp16 else 'vec4'
+    out = [header, PREAMBLE_FP16 if fp16 else PREAMBLE]
     out.extend(target_decls(slots))
+    fetch_body = (
+        '%s(texelFetch(s_samplers[i], p, 0))' % ft4
+        if fp16 else 'texelFetch(s_samplers[i], p, 0)'
+    )
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec4 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+%s fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
     ivec2 p = clamp(c + o, ivec2(0), maxC);
-    return texelFetch(s_samplers[i], p, 0);
+    return %s;
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
     ivec2 maxC = ivec2(u_inputSize) - 1;
-''')
-    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True)
+''' % (ft4, fetch_body))
+    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True, fp16=fp16)
     for group in groups:
         name = 'r%d' % group
         if group in p.relu:
-            out.append(relu_expr(name))
-        out.append('    imageStore(dst%d, c, %s);\n' % (group, name))
+            out.append(relu_expr(name, fp16=fp16))
+        store_val = ('vec4(%s)' % name) if fp16 else name
+        out.append('    imageStore(dst%d, c, %s);\n' % (group, store_val))
     out.append('}\n')
     write(path, out)
 
 
-def gen_out(p, path, slots, header):
+def gen_out(p, path, slots, header, fp16=False):
     groups = sorted(p.terms)
     if groups != [0, 1, 2]:
         raise SystemExit('out-shuffle groups %r' % groups)
@@ -270,33 +315,42 @@ def gen_out(p, path, slots, header):
                          % (len(p.inputs), slots))
     # The out-shuffle fetches the untouched original through the next sampler.
     original_sampler = slots
+    ft4 = 'f16vec4' if fp16 else 'vec4'
+    fetch_body = (
+        '%s(texelFetch(s_samplers[i], p, 0))' % ft4
+        if fp16 else 'texelFetch(s_samplers[i], p, 0)'
+    )
 
-    out = [header, PREAMBLE]
+    out = [header, PREAMBLE_FP16 if fp16 else PREAMBLE]
     out.append('layout(binding = 1, rgba8) writeonly uniform image2D dst;\n')
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec4 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+%s fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
     ivec2 p = clamp(c + o, ivec2(0), maxC);
-    return texelFetch(s_samplers[i], p, 0);
+    return %s;
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
     ivec2 maxC = ivec2(u_inputSize) - 1;
-''')
-    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True)
+''' % (ft4, fetch_body))
+    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True, fp16=fp16)
+    res_expr = (
+        'vec3(float(r0[k]), float(r1[k]), float(r2[k]))'
+        if fp16 else 'vec3(r0[k], r1[k], r2[k])'
+    )
     out.append('''
     for (int k = 0; k < 4; k++) {
         ivec2 oc = c * 2 + ivec2(k & 1, k >> 1);
         vec2 uv = (vec2(oc) + vec2(0.5)) / vec2(u_outputSize);
         vec3 orig = texture(s_samplers[%d], uv).rgb;
-        vec3 v = orig + vec3(r0[k], r1[k], r2[k]);
+        vec3 v = orig + %s;
         imageStore(dst, oc, vec4(clamp(v, 0.0, 1.0), 1.0));
     }
 }
-''' % original_sampler)
+''' % (original_sampler, res_expr))
     write(path, out)
 
 
@@ -317,6 +371,7 @@ def main():
     args = sys.argv[1:]
     model = None
     outdir = None
+    fp16 = False
     while args and args[0].startswith('--'):
         if args[0] == '--model':
             model = args[1]
@@ -324,6 +379,9 @@ def main():
         elif args[0] == '--out':
             outdir = args[1]
             del args[:2]
+        elif args[0] == '--fp16':
+            fp16 = True
+            del args[:1]
         else:
             raise SystemExit('unknown option %r' % args[0])
     source = args[0] if args else None
@@ -358,11 +416,12 @@ def main():
     # The file name is the GLSL->header stem gamescope's build generates, so it
     # carries the model: four models cannot all ship `cs_cunny_in`.
     prefix = 'cs_cunny_%s_' % model.lower().replace('-nvl', '').replace('-', '')
-    gen_in(passes[0], os.path.join(outdir, prefix + 'in.comp'), slots, header)
+    suffix = '_fp16' if fp16 else ''
+    gen_in(passes[0], os.path.join(outdir, prefix + 'in' + suffix + '.comp'), slots, header, fp16=fp16)
     for index, p in enumerate(conv):
-        gen_conv(p, os.path.join(outdir, prefix + 'conv%d.comp' % (index + 1)),
-                 slots, header)
-    gen_out(passes[-1], os.path.join(outdir, prefix + 'out.comp'), slots, header)
+        gen_conv(p, os.path.join(outdir, prefix + 'conv%d%s.comp' % (index + 1, suffix)),
+                 slots, header, fp16=fp16)
+    gen_out(passes[-1], os.path.join(outdir, prefix + 'out' + suffix + '.comp'), slots, header, fp16=fp16)
 
 
 if __name__ == '__main__':
