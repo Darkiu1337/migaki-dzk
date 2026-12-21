@@ -62,7 +62,13 @@ Item {
         font.pixelSize: Math.max(11, theme.textSize - 1)
         font.weight: (btn.primary || btn.danger) ? Font.DemiBold : Font.Medium
         color: {
-            if (btn.danger) return "#ffffff"
+            if (btn.danger) {
+                const c = theme.danger
+                const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
+                          + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
+                          + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
+                return lum > 0.179 ? "#050505" : "#ffffff"
+            }
             if (btn.primary) return theme.accentForeground
             if (btn.ghost) return hover.hovered ? theme.foreground : theme.muted
             return theme.foreground

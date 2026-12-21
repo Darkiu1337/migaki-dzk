@@ -2622,7 +2622,14 @@ ApplicationWindow {
                 text: backend.toastMessage
                 font.pixelSize: theme.textSize - 2
                 font.weight: Font.DemiBold
-                color: backend.toastIsError ? "#ffffff" : theme.accentForeground
+                color: {
+                    if (!backend.toastIsError) return theme.accentForeground
+                    const c = theme.danger
+                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
+                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
+                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
+                    return lum > 0.179 ? "#050505" : "#ffffff"
+                }
             }
         }
     }

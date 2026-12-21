@@ -197,13 +197,15 @@ private slots:
         QCOMPARE(pal.light, true);
         QCOMPARE(pal.colors.value("accent"), QColor("#1e66f5"));
 
-        // Signature Migaki mode overrides system gray/accent with icon-matched palette.
+        // Signature Migaki Crimson mode overrides system gray/accent with Near-OLED + scarlet.
         theme.setMode("migaki");
         QCOMPARE(theme.mode(), QString("migaki"));
         QCOMPARE(theme.light(), false);
-        QCOMPARE(theme.accent(), QColor("#22D3EE"));
-        QCOMPARE(theme.accentSecondary(), QColor("#A855F7"));
-        QCOMPARE(theme.background(), QColor("#0B0A14"));
+        QCOMPARE(theme.accent(), QColor("#C8323C"));
+        QCOMPARE(theme.accentSecondary(), QColor("#D46238"));
+        QCOMPARE(theme.background(), QColor("#070707"));
+        QCOMPARE(theme.accentForeground(), QColor("#FFFFFF"));
+        QCOMPARE(theme.radius(), 5);
     }
 
     void translatorSwitchesLanguages() {

@@ -14,31 +14,31 @@
 
 namespace {
 
-// Signature Migaki palette derived directly from migaki.svg:
-// deep midnight obsidian-indigo surfaces with luminous cyan (#22D3EE) and
-// amethyst violet (#A855F7) accents — zero muddy neutral gray.
+// Signature Migaki Crimson palette:
+// near-OLED neutral black surfaces with refined scarlet (#C8323C)
+// and muted ember (#D46238) secondary accents.
 const QHash<QString, QColor> &migakiPalette() {
     static const QHash<QString, QColor> colors{
-        {"accent", QColor("#22D3EE")},
-        {"accent_hover", QColor("#3CE0F8")},
-        {"accent_secondary", QColor("#A855F7")},
-        {"background", QColor("#0B0A14")},
-        {"sidebar", QColor("#100E1D")},
-        {"surface", QColor("#151226")},
-        {"surface_raised", QColor("#1D1934")},
-        {"surface_hover", QColor("#262144")},
-        {"border", QColor("#2A2447")},
-        {"border_strong", QColor("#3C3463")},
-        {"foreground", QColor("#EEF1FF")},
-        {"selection", QColor("#2A2349")},
-        {"muted", QColor("#928DB5")},
-        {"red", QColor("#F43F5E")},
-        {"green", QColor("#34D399")},
-        {"yellow", QColor("#FBBF24")},
-        {"orange", QColor("#FB923C")},
-        {"blue", QColor("#60A5FA")},
-        {"magenta", QColor("#A855F7")},
-        {"cyan", QColor("#22D3EE")},
+        {"accent", QColor("#C8323C")},
+        {"accent_hover", QColor("#DB4650")},
+        {"accent_secondary", QColor("#D46238")},
+        {"background", QColor("#070707")},
+        {"sidebar", QColor("#030303")},
+        {"surface", QColor("#0E0E0E")},
+        {"surface_raised", QColor("#151515")},
+        {"surface_hover", QColor("#1E1E1E")},
+        {"border", QColor("#242424")},
+        {"border_strong", QColor("#363636")},
+        {"foreground", QColor("#FAFAFA")},
+        {"selection", QColor("#1E1E1E")},
+        {"muted", QColor("#8E8E8E")},
+        {"red", QColor("#C8323C")},
+        {"green", QColor("#00E676")},
+        {"yellow", QColor("#FFD600")},
+        {"orange", QColor("#FF6D00")},
+        {"blue", QColor("#2979FF")},
+        {"magenta", QColor("#D500F9")},
+        {"cyan", QColor("#00E5FF")},
     };
     return colors;
 }
@@ -279,17 +279,17 @@ void Theme::rebuildCache() {
         m_surfaceHover = p.value("surface_hover");
         m_border = p.value("border");
         m_borderStrong = p.value("border_strong");
-        m_scrim = QColor(6, 5, 13, 178);
+        m_scrim = QColor(0, 0, 0, 200);
         m_foreground = p.value("foreground");
         m_muted = p.value("muted");
         m_success = p.value("green");
         m_warning = p.value("yellow");
         m_danger = p.value("red");
-        m_dangerHover = QColor("#FB7185");
-        m_accentForeground = QColor("#06131A");
-        m_effectiveRadius = 8;
-        m_radiusSm = 6;
-        m_radiusLg = 12;
+        m_dangerHover = QColor("#DB4650");
+        m_accentForeground = QColor("#FFFFFF");
+        m_effectiveRadius = 5;
+        m_radiusSm = 4;
+        m_radiusLg = 6;
     } else {
         m_light = m_omarchyLight;
         m_accent = color("accent");

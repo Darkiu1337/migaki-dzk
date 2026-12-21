@@ -9,7 +9,7 @@
 #include <QTimer>
 #include <QVariantMap>
 
-// Manages Migaki's signature visual identity palette (derived from migaki.svg)
+// Manages Migaki's signature Near-OLED black & signal-red palette (Migaki Crimson)
 // with optional live Omarchy theme tracking, typography tokens, and surface hierarchy.
 class Theme : public QObject {
     Q_OBJECT

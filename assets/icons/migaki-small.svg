@@ -1,24 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><defs>
   <radialGradient id="badgeGrad" cx="0.5" cy="0.42" r="0.72">
-    <stop offset="0" stop-color="#1A1730"/>
-    <stop offset="1" stop-color="#12101A"/>
+    <stop offset="0" stop-color="#141414"/>
+    <stop offset="1" stop-color="#050505"/>
   </radialGradient>
   <linearGradient id="scleraGrad" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#2C2546"/>
-    <stop offset="1" stop-color="#191529"/>
+    <stop offset="0" stop-color="#222222"/>
+    <stop offset="1" stop-color="#101010"/>
   </linearGradient>
   <linearGradient id="irisGrad" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#22D3EE"/>
-    <stop offset="1" stop-color="#A855F7"/>
+    <stop offset="0" stop-color="#C8323C"/>
+    <stop offset="1" stop-color="#D46238"/>
   </linearGradient>
   <linearGradient id="seamGrad" gradientUnits="userSpaceOnUse"
                   x1="128.0" y1="0" x2="128.0" y2="256">
-    <stop offset="0" stop-color="#22D3EE" stop-opacity="0"/>
-    <stop offset="0.18" stop-color="#22D3EE" stop-opacity="1"/>
-    <stop offset="0.82" stop-color="#22D3EE" stop-opacity="1"/>
-    <stop offset="1" stop-color="#22D3EE" stop-opacity="0"/>
+    <stop offset="0" stop-color="#C8323C" stop-opacity="0"/>
+    <stop offset="0.18" stop-color="#C8323C" stop-opacity="1"/>
+    <stop offset="0.82" stop-color="#C8323C" stop-opacity="1"/>
+    <stop offset="1" stop-color="#C8323C" stop-opacity="0"/>
   </linearGradient>
   <clipPath id="almond"><path d="M 30 130 C 56 56 200 56 226 130 C 198 190 58 190 30 130 Z"/></clipPath>
   <clipPath id="clipL"><path d="M -12 -12.0 L 131.0 -12.0 L 131.0 268.0 L -12 268.0 Z"/></clipPath>
   <clipPath id="clipR"><path d="M 125.0 -12.0 L 268 -12.0 L 268 268.0 L 125.0 268.0 Z"/></clipPath>
-</defs><rect x="4" y="4" width="248" height="248" rx="56" fill="url(#badgeGrad)"/><rect x="4" y="4" width="248" height="248" rx="56" fill="none" stroke="#22D3EE" stroke-width="2" opacity="0.18"/><g clip-path="url(#clipL)"><g transform="translate(128 128) scale(1.12) translate(-128 -128)"><path d="M 30 130 C 56 56 200 56 226 130 C 198 190 58 190 30 130 Z" fill="#2B2542"/><g clip-path="url(#almond)"><circle cx="128" cy="126" r="46" fill="#4A4368"/><circle cx="128" cy="126" r="14" fill="#171428"/></g><path d="M 20 134 C 48 48 208 48 240 126" fill="none" stroke="#26223C" stroke-width="15" stroke-linecap="round"/><path d="M 32 132 C 58 190 198 190 226 132" fill="none" stroke="#26223C" stroke-width="4" stroke-linecap="round" opacity="0.5"/></g></g><g clip-path="url(#clipR)"><g transform="translate(128 128) scale(1.12) translate(-128 -128)"><path d="M 30 130 C 56 56 200 56 226 130 C 198 190 58 190 30 130 Z" fill="url(#scleraGrad)"/><g clip-path="url(#almond)"><circle cx="128" cy="126" r="46" fill="url(#irisGrad)"/><circle cx="128" cy="126" r="14" fill="#0B0A12"/><circle cx="108" cy="106" r="17" fill="#EAFBFF" opacity="0.95"/></g><path d="M 20 134 C 48 48 208 48 240 126" fill="none" stroke="#0B0A12" stroke-width="15" stroke-linecap="round"/><path d="M 32 132 C 58 190 198 190 226 132" fill="none" stroke="#0B0A12" stroke-width="4" stroke-linecap="round" opacity="0.5"/></g></g><line x1="128.0" y1="12.0" x2="128.0" y2="244.0" stroke="url(#seamGrad)" stroke-width="2.0" stroke-linecap="round" opacity="0.95"/></svg>
+</defs><rect x="4" y="4" width="248" height="248" rx="56" fill="url(#badgeGrad)"/><rect x="4" y="4" width="248" height="248" rx="56" fill="none" stroke="#C8323C" stroke-width="2" opacity="0.22"/><g clip-path="url(#clipL)"><g transform="translate(128 128) scale(1.12) translate(-128 -128)"><path d="M 30 130 C 56 56 200 56 226 130 C 198 190 58 190 30 130 Z" fill="#1F1F1F"/><g clip-path="url(#almond)"><circle cx="128" cy="126" r="46" fill="#5C262B"/><circle cx="128" cy="126" r="14" fill="#050505"/></g><path d="M 20 134 C 48 48 208 48 240 126" fill="none" stroke="#0E0E0E" stroke-width="15" stroke-linecap="round"/><path d="M 32 132 C 58 190 198 190 226 132" fill="none" stroke="#0E0E0E" stroke-width="4" stroke-linecap="round" opacity="0.5"/></g></g><g clip-path="url(#clipR)"><g transform="translate(128 128) scale(1.12) translate(-128 -128)"><path d="M 30 130 C 56 56 200 56 226 130 C 198 190 58 190 30 130 Z" fill="url(#scleraGrad)"/><g clip-path="url(#almond)"><circle cx="128" cy="126" r="46" fill="url(#irisGrad)"/><circle cx="128" cy="126" r="14" fill="#050505"/><circle cx="108" cy="106" r="17" fill="#FFF2F3" opacity="0.95"/></g><path d="M 20 134 C 48 48 208 48 240 126" fill="none" stroke="#050505" stroke-width="15" stroke-linecap="round"/><path d="M 32 132 C 58 190 198 190 226 132" fill="none" stroke="#050505" stroke-width="4" stroke-linecap="round" opacity="0.5"/></g></g><line x1="128.0" y1="12.0" x2="128.0" y2="244.0" stroke="url(#seamGrad)" stroke-width="2.0" stroke-linecap="round" opacity="0.95"/></svg>

@@ -474,7 +474,7 @@ Item {
                         fontSize: theme.textSize - 1
                         accessibleLabel: qsTr("Theme")
                         model: [
-                            { value: "migaki", label: qsTr("Migaki (Signature)") },
+                            { value: "migaki", label: qsTr("Migaki Crimson") },
                             { value: "omarchy", label: qsTr("Omarchy (System)") }
                         ]
                         textRole: "label"
