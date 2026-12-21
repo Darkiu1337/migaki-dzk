@@ -65,7 +65,7 @@ def clean_ja(msg):
 
 
 def listen(url, hook_filter="", raw=False, pipe=False, on_message=None,
-           thread="*", on_tagged=None):
+           thread="*", on_tagged=None, on_status=None):
     """If on_message is given, call on_message(ja_text) per cleaned message
     (deduped) instead of printing; used by the overlay's embedded pipeline.
     If on_tagged is given, call on_tagged(meta, ja_text) instead (meta is the
@@ -77,45 +77,57 @@ def listen(url, hook_filter="", raw=False, pipe=False, on_message=None,
     display_url = redact_ws_url(url)
     token = dict(parse_qsl(urlsplit(url).query)).get("token", "")
     ws = websocket.create_connection(url, timeout=None, suppress_origin=True)
+    if on_status is not None:
+        try:
+            on_status(True)
+        except Exception:
+            pass
     print(f"hook [{_ts()}] connected to {display_url}", flush=True)
     last = ("", "")
-    while True:
-        try:
-            msg = ws.recv()
-        except Exception as e:
-            # Timestamped: drop timing is the first clue when diagnosing
-            # silent textboxes (transport flap vs no sentences).
-            err = str(e).replace(token, "***") if token else str(e)
-            print(f"hook [{_ts()}] connection closed: {err}", flush=True)
-            return
-        if raw:
-            print(f"RAW: {msg}", flush=True)
-            continue
-        if pipe or on_message or on_tagged:
-            meta, text = parse_thread(msg)
-            if not thread_match(meta, resolve_thread(thread)):
+    try:
+        while True:
+            try:
+                msg = ws.recv()
+            except Exception as e:
+                # Timestamped: drop timing is the first clue when diagnosing
+                # silent textboxes (transport flap vs no sentences).
+                err = str(e).replace(token, "***") if token else str(e)
+                print(f"hook [{_ts()}] connection closed: {err}", flush=True)
+                return
+            if raw:
+                print(f"RAW: {msg}", flush=True)
                 continue
-            ja = clean_ja(text)
-            key = (meta["number"] if meta else "", ja)
-            if ja and key != last:
-                last = key
-                if on_tagged:
-                    on_tagged(meta, ja)
-                elif on_message:
-                    on_message(ja)
-                else:
-                    print(f"JA: {ja}", flush=True)
-            continue
-        try:
-            obj = json.loads(msg)
-        except Exception:
-            print(f"TEXT: {msg}", flush=True)
-            continue
-        text = obj.get("text") or obj.get("sentence") or msg
-        hook = obj.get("hook") or obj.get("name") or obj.get("thread") or ""
-        if hook_filter and hook_filter not in str(hook):
-            continue
-        print(f"[{hook}] {text}", flush=True)
+            if pipe or on_message or on_tagged:
+                meta, text = parse_thread(msg)
+                if not thread_match(meta, resolve_thread(thread)):
+                    continue
+                ja = clean_ja(text)
+                key = (meta["number"] if meta else "", ja)
+                if ja and key != last:
+                    last = key
+                    if on_tagged:
+                        on_tagged(meta, ja)
+                    elif on_message:
+                        on_message(ja)
+                    else:
+                        print(f"JA: {ja}", flush=True)
+                continue
+            try:
+                obj = json.loads(msg)
+            except Exception:
+                print(f"TEXT: {msg}", flush=True)
+                continue
+            text = obj.get("text") or obj.get("sentence") or msg
+            hook = obj.get("hook") or obj.get("name") or obj.get("thread") or ""
+            if hook_filter and hook_filter not in str(hook):
+                continue
+            print(f"[{hook}] {text}", flush=True)
+    finally:
+        if on_status is not None:
+            try:
+                on_status(False)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -24,16 +24,53 @@ esac
 # User config (~/.config/migaki/config.json, optional). Keys: prefix, proton,
 # layer_dir, shader_dir, wow64, wayland. Missing file/keys fall back to builtins below.
 MIGAKI_CONFIG="$HOME/.config/migaki/config.json"
-ak_config_get() {
-  python3 - "$MIGAKI_CONFIG" "$1" "$2" <<'PY' 2>/dev/null || printf '%s' "${2:-}"
+_MIGAKI_CFG_CACHE_PATH=""
+_MIGAKI_CFG_LOADED=0
+_MIGAKI_CFG_KEYS=""
+ak_config_load_once() {
+  if [ "$_MIGAKI_CFG_LOADED" = "1" ] && [ "$_MIGAKI_CFG_CACHE_PATH" = "$MIGAKI_CONFIG" ]; then
+    return 0
+  fi
+  _MIGAKI_CFG_CACHE_PATH="$MIGAKI_CONFIG"
+  _MIGAKI_CFG_LOADED=1
+  _MIGAKI_CFG_KV="$(python3 - "$MIGAKI_CONFIG" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
-    val = data.get(sys.argv[2], sys.argv[3])
-    print("" if val is None else val)
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, (dict, list)):
+                continue
+            s = "" if v is None else str(v)
+            if "\n" not in s and "\x1f" not in s and "\x1e" not in s:
+                sys.stdout.write(f"{k}\x1f{s}\x1e")
 except Exception:
-    print(sys.argv[3])
+    pass
 PY
+)"
+}
+
+ak_config_get() {
+  local key="$1" default="${2:-}"
+  ak_config_load_once
+  if [ -n "$_MIGAKI_CFG_KV" ]; then
+    local rest="$_MIGAKI_CFG_KV" entry ek ev
+    while [ -n "$rest" ]; do
+      entry="${rest%%$'\x1e'*}"
+      if [ "$entry" = "$rest" ]; then
+        rest=""
+      else
+        rest="${rest#*$'\x1e'}"
+      fi
+      ek="${entry%%$'\x1f'*}"
+      if [ "$ek" = "$key" ]; then
+        ev="${entry#*$'\x1f'}"
+        printf '%s' "$ev"
+        return 0
+      fi
+    done
+  fi
+  printf '%s' "$default"
 }
 
 # Shader dir: explicit env wins, then config shader_dir, then the repo checkout
@@ -187,41 +224,21 @@ ak_kill_strays() {
   # Clean up only processes of this game/session: matching the full game path
   # in argv (Unix or Wine separators) or an NW.js child whose cwd is the game
   # directory. Never kills generic processes like every NW.js app.
-  local token="$1" pids pid spared
+  local token="$1"
   [ -n "$token" ] || return 0
   case "$token" in
     "nw --ozone-platform") return 0 ;;
   esac
-  local py_pids
-  py_pids="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$token" <<'PY' 2>/dev/null || true
+  local _killed
+  _killed="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$token" <<'PY' 2>/dev/null || true
 import sys
 from core import process
-print(" ".join(str(p) for p in process.find_strays(sys.argv[1])))
+print("1" if process.kill_strays(sys.argv[1]) else "")
 PY
 )"
-  [ -n "$py_pids" ] || return 0
-  spared=" "
-  pid=$$
-  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
-    spared="$spared$pid "
-    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
-  done
-  local filtered="" _pid
-  for _pid in $py_pids; do
-    case "$spared" in *" $_pid "*) continue ;; esac
-    filtered="$filtered $_pid"
-  done
-  [ -n "$filtered" ] || return 0
-  for _pid in $filtered; do
-    kill -TERM "$_pid" 2>/dev/null || true
-  done
-  sleep 2
-  for _pid in $filtered; do
-    if kill -0 "$_pid" 2>/dev/null; then
-      ak_log "cleaned stray processes matching '$token'"
-      kill -KILL "$_pid" 2>/dev/null || true
-    fi
-  done
+  if [ "$_killed" = "1" ]; then
+    ak_log "cleaned stray processes matching '$token'"
+  fi
   return 0
 }
 
@@ -286,6 +303,39 @@ EOF
 # vulkaninfo deviceType picks real discrete GPUs; the ICD fallback only
 # yields vendor substrings, which is all DXVK_FILTER_DEVICE_NAME needs.
 ak_discrete_gpu_name() {
+  # Check cached GPU list keyed by DRM sysfs fingerprint before invoking vulkaninfo
+  # (avoids both startup latency and waking a sleeping dGPU when already cached).
+  local _cache="$HOME/.cache/migaki/gpus.json"
+  if [ -f "$_cache" ]; then
+    local _cached
+    _cached="$(python3 - "$_cache" <<'PY' 2>/dev/null || true
+import glob, json, os, sys
+cache_path = sys.argv[1]
+try:
+    parts = []
+    for d in sorted(glob.glob("/sys/class/drm/card*/device")):
+        vp, dp = os.path.join(d, "vendor"), os.path.join(d, "device")
+        if os.path.isfile(vp) and os.path.isfile(dp):
+            v = open(vp).read().strip().lower().removeprefix("0x")
+            dev = open(dp).read().strip().lower().removeprefix("0x")
+            parts.append(f"{v}:{dev}")
+    fp = ",".join(parts)
+    data = json.load(open(cache_path, encoding="utf-8"))
+    if isinstance(data, dict) and data.get("fingerprint") == fp:
+        gpus = data.get("gpus") or []
+        disc = [g.get("name", "") for g in gpus if isinstance(g, dict) and g.get("type") == "DISCRETE_GPU" and g.get("name")]
+        nvidia = [n for n in disc if "NVIDIA" in n]
+        if nvidia or disc:
+            print((nvidia or disc)[0])
+except Exception:
+    pass
+PY
+)"
+    if [ -n "$_cached" ]; then
+      printf '%s' "$_cached"
+      return 0
+    fi
+  fi
   if command -v vulkaninfo >/dev/null 2>&1; then
     local pick
     pick="$(vulkaninfo --summary 2>/dev/null | python3 -c '
@@ -348,16 +398,17 @@ ak_display_gpu_vendor() {
 # actually driving a display. Prints one vendor token per line (deduped).
 # Empty when sysfs has no DRM connectors; callers fall back to the GLX vendor.
 ak_connector_gpu_vendors() {
-  local d card vend st
+  local d card vend st en
   for d in /sys/class/drm/card*-*; do
     [ -f "$d/status" ] || continue
-    st="$(cat "$d/status" 2>/dev/null)"
+    IFS= read -r st < "$d/status" 2>/dev/null || continue
     [ "$st" = "connected" ] || continue
-    if [ -f "$d/enabled" ] && [ "$(cat "$d/enabled" 2>/dev/null)" != "enabled" ]; then
-      continue
+    if [ -f "$d/enabled" ]; then
+      IFS= read -r en < "$d/enabled" 2>/dev/null || en=""
+      [ "$en" = "enabled" ] || continue
     fi
     card="${d##*/}"; card="${card%%-*}"
-    vend="$(cat "/sys/class/drm/$card/device/vendor" 2>/dev/null)"
+    IFS= read -r vend < "/sys/class/drm/$card/device/vendor" 2>/dev/null || continue
     case "$vend" in
       0x10de) printf 'nvidia\n' ;;
       0x1002) printf 'amd\n' ;;

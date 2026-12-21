@@ -147,7 +147,41 @@ class HyprlandPlacement(Placement):
     def _want_pinned(active_ws, home_ws, keepontop):
         return bool(keepontop and home_ws is not None and active_ws == home_ws)
 
+    def _ipc_socket_path(self):
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        if not sig:
+            return None
+        xdg = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        sock_path = os.path.join(xdg, "hypr", sig, ".socket.sock")
+        return sock_path if os.path.exists(sock_path) else None
+
+    def _ipc(self, command, timeout=2.0):
+        import socket
+        sock_path = self._ipc_socket_path()
+        if not sock_path:
+            return None
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(timeout)
+                s.connect(sock_path)
+                s.sendall(command.encode("utf-8"))
+                chunks = []
+                while True:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+            return b"".join(chunks).decode("utf-8", "replace")
+        except OSError:
+            return None
+
     def _json(self, *args):
+        raw = self._ipc("j/" + " ".join(args))
+        if raw is not None:
+            try:
+                return json.loads(raw)
+            except ValueError:
+                pass
         r = _run(["hyprctl", *args, "-j"])
         try:
             return json.loads(r.stdout) if r else None
@@ -219,7 +253,8 @@ class HyprlandPlacement(Placement):
             _log(f"dropped forbidden dispatch: {cmd}")
             return
         _log(f"hyprctl dispatch {cmd}")
-        _run(["hyprctl", "dispatch", cmd], timeout=5)
+        if self._ipc("dispatch " + cmd) is None:
+            _run(["hyprctl", "dispatch", cmd], timeout=5)
 
     def _float(self):
         self._dispatch('hl.dsp.window.float({window="title:^' + TITLE

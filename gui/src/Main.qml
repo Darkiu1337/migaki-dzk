@@ -45,15 +45,14 @@ ApplicationWindow {
     }
     Component.onCompleted: {
         backend.previewActive = (activeTab === 3)
-        backend.refreshTranslationStatus()
-        backend.refreshTranslateConfig()
-        backend.refreshGlossary()
     }
 
     Timer {
         interval: 5000
         repeat: true
-        running: win.activeTab === 2 && !win.typing
+        running: win.activeTab === 2 && !win.typing && win.visible
+                 && win.curGame.runner !== "native"
+                 && !!win.curGame.translate && win.curGame.translate.enabled === "1"
         onTriggered: backend.refreshTranslationStatus()
     }
 

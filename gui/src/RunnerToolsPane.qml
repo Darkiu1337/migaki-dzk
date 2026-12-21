@@ -124,9 +124,7 @@ ColumnLayout {
     }
 
     function applyHudPreset(name) {
-        const vals = hudPresetValues(name)
-        for (const key in vals)
-            backend.updateField(key, vals[key])
+        backend.updateFields(hudPresetValues(name))
     }
 
     readonly property string hudPreset: {

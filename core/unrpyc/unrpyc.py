@@ -246,7 +246,7 @@ def main():
                         help="instead of decompiling, pretty print the ast to a file")
 
     parser.add_argument('-p', '--processes', dest='processes', action='store', type=int,
-                        choices=range(1, cc_num), default=cc_num - 1 if cc_num > 2 else 1,
+                        choices=range(1, max(2, cc_num + 1)), default=cc_num - 1 if cc_num > 2 else 1,
                         help="use the specified number or processes to decompile."
                         "Defaults to the amount of hw threads available minus one, disabled when muliprocessing is unavailable.")
 

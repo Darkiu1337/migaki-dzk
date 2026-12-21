@@ -329,12 +329,8 @@ def detect_engine(target: str | Path) -> tuple[str, str, str, str, str]:
     return ("unknown", "ask", "low", d, "No recognizable game markers")
 
 
-def launch_target(target: str | Path) -> str:
-    """Resolve the concrete launch target for a game path."""
-    t = str(target or "").strip()
-    if not t:
-        return ""
-    engine, runner, _conf, root, _detail = detect_engine(t)
+def _launch_target_from_detection(t: str, detected: tuple) -> str:
+    engine, runner, _conf, root, _detail = detected
     if engine == "renpy-native":
         return renpy_launcher(root) or t
     if engine == "rpgmaker-mv":
@@ -429,16 +425,16 @@ def reconcile(path: str | Path, runner: str) -> dict:
     return {"runner": out_runner, "target": target, "severity": sev, "message": msg}
 
 
-def launch_candidates(path: str | Path) -> list[dict]:
-    """Return selectable launch targets `{label, path, runner}` when multiple exist.
-
-    Covers RPG Maker MV/MZ folders with patched/translated executables (e.g. `Game_en.exe`
-    alongside `Game.exe`) as well as multi-executable Windows/Ren'Py folders.
-    """
+def launch_target(path: str | Path) -> str:
+    """Resolve the exact path that should be passed to the runner for *path*."""
     t = str(path or "").strip()
-    if not t or not os.path.exists(t):
-        return []
-    engine, _runner, _conf, root, _detail = detect_engine(t)
+    if not t:
+        return ""
+    return _launch_target_from_detection(t, detect_engine(t))
+
+
+def _launch_candidates_from_detection(t: str, detected: tuple) -> list[dict]:
+    engine, _runner, _conf, root, _detail = detected
     if not root or not os.path.isdir(root):
         return []
 
@@ -473,13 +469,28 @@ def launch_candidates(path: str | Path) -> list[dict]:
     return []
 
 
+def launch_candidates(path: str | Path) -> list[dict]:
+    """Return selectable launch targets `{label, path, runner}` when multiple exist.
+
+    Covers RPG Maker MV/MZ folders with patched/translated executables (e.g. `Game_en.exe`
+    alongside `Game.exe`) as well as multi-executable Windows/Ren'Py folders.
+    """
+    t = str(path or "").strip()
+    if not t or not os.path.exists(t):
+        return []
+    return _launch_candidates_from_detection(t, detect_engine(t))
+
+
 def detect_summary(path: str | Path) -> dict:
     """Full structured detection result for the GUI and CLI."""
-    engine, runner, confidence, root, detail = detect_engine(path)
-    target = launch_target(path) if path else ""
+    t = str(path or "").strip()
+    detected = detect_engine(path)
+    engine, runner, confidence, root, detail = detected
+    target = _launch_target_from_detection(t, detected) if t else ""
     arch = pe_arch(target) if target and os.path.isfile(target) else ""
     is_rpgmaker = engine == "rpgmaker-mv"
     is_renpy = engine in ("renpy-native", "renpy-windows", "renpy-unknown")
+    cands = _launch_candidates_from_detection(t, detected) if (t and os.path.exists(t)) else []
     return {
         "engine": engine,
         "runner": runner,
@@ -488,7 +499,7 @@ def detect_summary(path: str | Path) -> dict:
         "detail": detail,
         "target": target,
         "arch": arch,
-        "candidates": launch_candidates(path) if path else [],
+        "candidates": cands,
         "supports_rpgmaker_tools": is_rpgmaker,
         "supports_renpy_tools": is_renpy,
     }

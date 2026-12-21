@@ -121,10 +121,11 @@ if [ -z "$GAMEID" ]; then
 fi
 
 # Prefix: explicit flag > config > mode default (shared keeps one for all).
+_CFG_PREFIX="$(ak_config_get prefix "")"
 if [ -n "$PREFIX_FLAG" ]; then
   PREFIX="$PREFIX_FLAG"
-elif [ -n "$(ak_config_get prefix "")" ]; then
-  PREFIX="$(ak_config_get prefix "")"
+elif [ -n "$_CFG_PREFIX" ]; then
+  PREFIX="$_CFG_PREFIX"
 elif [ "$PMODE" = "game" ]; then
   PREFIX="$MIGAKI_RUNTIME_DIR/prefixes/$GAMEID"
 elif [ "$PMODE" = "shared" ]; then

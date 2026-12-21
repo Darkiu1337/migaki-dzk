@@ -503,8 +503,10 @@ bool RpgEditorServer::tryCompleteHandshake() {
 }
 
 void RpgEditorServer::drainFrames() {
-    while (m_client && m_recvBuf.size() >= 2) {
-        const auto *b = reinterpret_cast<const unsigned char *>(m_recvBuf.constData());
+    qsizetype offset = 0;
+    const qsizetype total = m_recvBuf.size();
+    while (m_client && total - offset >= 2) {
+        const auto *b = reinterpret_cast<const unsigned char *>(m_recvBuf.constData() + offset);
         const bool fin = (b[0] & 0x80) != 0;
         const quint8 opcode = b[0] & 0x0F;
         const bool masked = (b[1] & 0x80) != 0;
@@ -512,40 +514,41 @@ void RpgEditorServer::drainFrames() {
         qsizetype pos = 2;
 
         if (payloadLen == 126) {
-            if (m_recvBuf.size() < pos + 2)
-                return;
+            if (total - offset < pos + 2)
+                break;
             quint16 v = 0;
-            std::memcpy(&v, m_recvBuf.constData() + pos, 2);
+            std::memcpy(&v, b + pos, 2);
             payloadLen = qFromBigEndian(v);
             pos += 2;
         } else if (payloadLen == 127) {
-            if (m_recvBuf.size() < pos + 8)
-                return;
+            if (total - offset < pos + 8)
+                break;
             quint64 v = 0;
-            std::memcpy(&v, m_recvBuf.constData() + pos, 8);
+            std::memcpy(&v, b + pos, 8);
             payloadLen = qFromBigEndian(v);
             pos += 8;
         }
 
         // Reject oversized frames before allocating/buffering them.
         if (payloadLen > static_cast<quint64>(kMaxFrameBytes)) {
+            m_recvBuf.clear();
             rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
             return;
         }
 
         unsigned char maskKey[4] = {0, 0, 0, 0};
         if (masked) {
-            if (m_recvBuf.size() < pos + 4)
-                return;
-            std::memcpy(maskKey, m_recvBuf.constData() + pos, 4);
+            if (total - offset < pos + 4)
+                break;
+            std::memcpy(maskKey, b + pos, 4);
             pos += 4;
         }
 
-        if (static_cast<quint64>(m_recvBuf.size() - pos) < payloadLen)
-            return;
+        if (static_cast<quint64>(total - offset - pos) < payloadLen)
+            break;
 
-        QByteArray payload = m_recvBuf.mid(pos, static_cast<qsizetype>(payloadLen));
-        m_recvBuf.remove(0, pos + static_cast<qsizetype>(payloadLen));
+        QByteArray payload = m_recvBuf.mid(offset + pos, static_cast<qsizetype>(payloadLen));
+        offset += pos + static_cast<qsizetype>(payloadLen);
 
         if (masked) {
             for (qsizetype i = 0; i < payload.size(); ++i)
@@ -553,6 +556,7 @@ void RpgEditorServer::drainFrames() {
         }
 
         if (opcode == 0x8) { // Close
+            m_recvBuf.remove(0, offset);
             m_client->write(encodeTextFrame({}, 0x8));
             m_client->close();
             return;
@@ -573,6 +577,7 @@ void RpgEditorServer::drainFrames() {
             m_fragBuf.append(payload);
         }
         if (m_fragBuf.size() > kMaxFrameBytes) {
+            m_recvBuf.clear();
             rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
             return;
         }
@@ -583,6 +588,12 @@ void RpgEditorServer::drainFrames() {
             m_fragOpcode = 0;
             handleTextMessage(complete);
         }
+    }
+    if (offset > 0) {
+        if (offset >= m_recvBuf.size())
+            m_recvBuf.clear();
+        else
+            m_recvBuf.remove(0, offset);
     }
 }
 

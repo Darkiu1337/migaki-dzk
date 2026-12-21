@@ -201,22 +201,19 @@ PIXEL_PREAMBLE = ("\tint2 pix = int2(uv * float2(BUFFER_WIDTH, BUFFER_HEIGHT));\
 # ---------------------------------------------------------------- gather block emitter
 
 def emit_gather(tex, nch, arrtype):
-    """Emit 4 gather groups filling src[4][4] for output pixel block base b=pix."""
+    """Emit a 3x3 point-sampled neighborhood around pix (matching the exact
+    coordinates used by the (i,j)=(1,1) iteration of Magpie's 4x4 gather block,
+    without fetching the 7 unused outer texels)."""
     samp = tex_to_sampler(tex)
-    comp = ["x", "y", "z", "w"]
-    chan = list(range(nch))
-    vardecls = ", ".join(f"src{a}{b}" for a in range(4) for b in range(4))
-    lines = [f"\t{arrtype} {vardecls};"]
-    for (ox, oy) in [(0, 0), (0, 2), (2, 0), (2, 2)]:
-        lines.append(f"\tfloat2 tpos_{ox}_{oy} = (float2(pix) + float2({ox}, {oy})) * rcp;")
-        for c in chan:
-            lines.append(f"\tfloat4 g{ox}_{oy}_{comp[c]} = tex2Dgather({samp}, tpos_{ox}_{oy}, {c});")
-        vals = lambda k: ", ".join(f"g{ox}_{oy}_{comp[c]}.{k}" for c in chan)
-        # swizzle: [i][j]=w, [i][j+1]=x, [i+1][j]=z, [i+1][j+1]=y
-        lines.append(f"\tsrc{ox}{oy} = {arrtype}({vals('w')});")
-        lines.append(f"\tsrc{ox}{oy + 1} = {arrtype}({vals('x')});")
-        lines.append(f"\tsrc{ox + 1}{oy} = {arrtype}({vals('z')});")
-        lines.append(f"\tsrc{ox + 1}{oy + 1} = {arrtype}({vals('y')});")
+    swz = ".rgb" if nch == 3 else ""
+    lines = []
+    for a in range(3):
+        for b in range(3):
+            ox = f"{a - 1}.5" if a >= 1 else "-0.5"
+            oy = f"{b - 1}.5" if b >= 1 else "-0.5"
+            lines.append(
+                f"\t{arrtype} src{a}{b} = tex2Dlod({samp}, float4((float2(pix) + float2({ox}, {oy})) * rcp, 0, 0)){swz};"
+            )
     return "\n".join(lines)
 
 # ---------------------------------------------------------------- pass transformers

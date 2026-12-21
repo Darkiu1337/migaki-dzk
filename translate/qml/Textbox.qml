@@ -42,8 +42,21 @@ ApplicationWindow {
         color: withAlpha(sys.window, backend.panelAlpha)
 
         HoverHandler {
-            onHoveredChanged: backend.pointerAt(-1, -1, hovered)
-            onPointChanged: backend.pointerAt(point.position.x, point.position.y, true)
+            property int _lastZone: -1
+            onHoveredChanged: {
+                _lastZone = -1
+                backend.pointerAt(-1, -1, hovered)
+            }
+            onPointChanged: {
+                const y = point.position.y
+                const top = Math.max(32, titlebarRect.height)
+                const bot = panel.height - 40
+                const zone = (y < top || y > bot) ? 1 : 0
+                if (zone !== _lastZone) {
+                    _lastZone = zone
+                    backend.pointerAt(point.position.x, y, true)
+                }
+            }
         }
 
         ColumnLayout {

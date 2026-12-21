@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <vector>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/types.h>
@@ -106,16 +107,9 @@ bool isBenignLogLine(const QString &line) {
         || (low.contains("wayland_object.cc") && low.contains("binding to"));
 }
 
-bool rotateJsonBackup(const QString &path) {
-    QFile cur(path);
-    if (!cur.exists() || !cur.open(QIODevice::ReadOnly))
+bool rotateJsonBackupBytes(const QString &path, const QByteArray &raw) {
+    if (raw.isEmpty())
         return false;
-    const QByteArray raw = cur.readAll();
-    cur.close();
-    QJsonParseError perr{};
-    const auto doc = QJsonDocument::fromJson(raw, &perr);
-    if (perr.error != QJsonParseError::NoError || !doc.isObject())
-        return false; // never destroy a valid backup with a corrupt current file
     const QString bak = path + ".bak";
     for (int i = 4; i >= 1; --i) {
         const QString src = (i == 1) ? bak : QString("%1.%2").arg(bak).arg(i - 1);
@@ -600,7 +594,6 @@ void Backend::setupWatcher() {
         });
     }
     ensureWatcherPaths();
-    refreshDiskSnapshot();
 }
 
 void Backend::ensureWatcherPaths() {
@@ -658,6 +651,7 @@ void Backend::reloadFromDisk() {
         return;
     m_toolsCache.clear();
     m_upscaleProfiles.clear();
+    m_missingCache.clear();
     const QString keepSel = m_selectedGid;
     loadStores();
     applyLoadedSettings();
@@ -669,12 +663,9 @@ void Backend::reloadFromDisk() {
     if (!m_selectedGid.isEmpty())
         refreshUpscaleProfile(m_selectedGid, true);
     refreshTranslateConfig();
-    refreshGlossary();
-    refreshTranslationStatus();
     m_previewDirty = true;
     if (m_previewActive)
         refreshPreview();
-    emit selectionChanged();
     emit toolsChanged();
 }
 
@@ -737,10 +728,24 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
                                   .arg(fileName));
     }
     const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
-    if (QFileInfo::exists(path)) {
-        QJsonObject probe;
-        QString probeErr;
-        if (!readJsonObjectChecked(path, probe, probeErr)) {
+    QByteArray existingRaw;
+    bool hadExisting = false;
+    QFile existing(path);
+    if (existing.exists()) {
+        hadExisting = true;
+        if (!existing.open(QIODevice::ReadOnly)) {
+            if (!m_corruptPaths.contains(path)) {
+                m_corruptPaths.insert(path);
+                emit storesChanged();
+            }
+            return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
+                                      .arg(fileName));
+        }
+        existingRaw = existing.readAll();
+        existing.close();
+        QJsonParseError perr{};
+        const auto doc = QJsonDocument::fromJson(existingRaw, &perr);
+        if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
             if (!m_corruptPaths.contains(path)) {
                 m_corruptPaths.insert(path);
                 emit storesChanged();
@@ -749,16 +754,15 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
                                       .arg(fileName));
         }
         // Identical saves must not rewrite the file or rotate backup history.
-        QFile existing(path);
-        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == payload)
+        if (existingRaw == payload)
             return true;
     }
     if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
         return showStoreError(tr("Could not save %1: %2")
                                   .arg(fileName, QStringLiteral("cannot create directory")));
     }
-    if (backup && QFileInfo::exists(path))
-        rotateJsonBackup(path);
+    if (backup && hadExisting)
+        rotateJsonBackupBytes(path, existingRaw);
     QSaveFile out(path);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly))
@@ -974,7 +978,17 @@ void Backend::syncGamesModel() {
         row.upscaleOn = upscaleOn;
         row.translateOn = translateOn;
         row.running = (m_gameProc != nullptr && m_runningGid == gid);
-        row.missing = (!m_demoMode && !path.isEmpty() && !QFileInfo::exists(path));
+        bool missing = false;
+        if (!m_demoMode && !path.isEmpty()) {
+            auto cit = m_missingCache.constFind(gid);
+            if (cit != m_missingCache.constEnd() && cit.value().first == path) {
+                missing = cit.value().second;
+            } else {
+                missing = !QFileInfo::exists(path);
+                m_missingCache.insert(gid, {path, missing});
+            }
+        }
+        row.missing = missing;
         rows.append(std::move(row));
     }
 
@@ -1323,6 +1337,8 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
     }
     const bool sidebarChanged = (field == "name" || field == "runner" || field == "path"
                                  || field == "variant" || field == "shaders" || field == "upscale");
+    if (field == "path" || field == "runner")
+        m_missingCache.remove(gid);
     if (sidebarChanged)
         syncGamesModel();
     rebuildSelectedGameCache(true);
@@ -1330,6 +1346,75 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
     if (field == "path" || field == "runner")
         refreshSelectedToolsInternal(true);
     if (field == "upscale" || field == "path" || field == "runner")
+        refreshUpscaleProfile(gid, true);
+    return true;
+}
+
+bool Backend::updateFields(const QVariantMap &fields) {
+    if (fields.isEmpty())
+        return true;
+    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
+        return false;
+    if (fields.contains("name") && fields.value("name").toString().trimmed().isEmpty()) {
+        showToast(tr("Give the game a name."), true);
+        refreshSelectionUiAfterFailure();
+        return false;
+    }
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+    if (!refetchGamesFromDisk()) {
+        refreshSelectionUiAfterFailure();
+        return false;
+    }
+    if (!m_games.contains(m_selectedGid)) {
+        refreshSelectionUiAfterFailure();
+        return false;
+    }
+    const QString gid = m_selectedGid;
+    const QJsonObject oldEntry = m_games.value(gid).toObject();
+    QJsonObject g = oldEntry;
+    bool sidebarChanged = false;
+    bool toolsChangedFlag = false;
+    bool upscaleChanged = false;
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        const QString &field = it.key();
+        g.insert(field, QJsonValue::fromVariant(it.value()));
+        if (field == "name" || field == "runner" || field == "path"
+            || field == "variant" || field == "shaders" || field == "upscale") {
+            sidebarChanged = true;
+        }
+        if (field == "path" || field == "runner")
+            toolsChangedFlag = true;
+        if (field == "upscale" || field == "path" || field == "runner")
+            upscaleChanged = true;
+    }
+    QString verr;
+    const bool pathChanged = normalizedFilePath(g.value("path").toString())
+                             != normalizedFilePath(oldEntry.value("path").toString());
+    validateGameEntryStructure(g, verr, gid, toolsChangedFlag, pathChanged);
+    if (!verr.isEmpty()) {
+        showToast(verr, true);
+        refreshSelectionUiAfterFailure();
+        return false;
+    }
+    m_games.insert(gid, g);
+    if (!saveGamesStoreLocked()) {
+        m_games.insert(gid, oldEntry);
+        refreshSelectionUiAfterFailure();
+        return false;
+    }
+    if (toolsChangedFlag)
+        m_missingCache.remove(gid);
+    if (sidebarChanged)
+        syncGamesModel();
+    rebuildSelectedGameCache(true);
+    schedulePreviewRefresh();
+    if (toolsChangedFlag)
+        refreshSelectedToolsInternal(true);
+    if (upscaleChanged)
         refreshUpscaleProfile(gid, true);
     return true;
 }
@@ -2730,8 +2815,9 @@ QString Backend::logDirectory() const {
 }
 
 QString Backend::logPathFor(const QString &gid) const {
+    static const QRegularExpression kUnsafeChars("[^A-Za-z0-9._-]+");
     QString safe = gid;
-    safe.replace(QRegularExpression("[^A-Za-z0-9._-]+"), "-");
+    safe.replace(kUnsafeChars, "-");
     if (safe.isEmpty() || safe == "." || safe == "..")
         safe = "game";
     return logDirectory() + "/" + safe + ".log";
@@ -2752,24 +2838,31 @@ QString Backend::readLogFor(const QString &gid) const {
 void Backend::writeLogFor(const QString &gid, const QString &text, bool append) {
     if (m_demoMode || gid.isEmpty())
         return;
-    QDir().mkpath(logDirectory());
-    const QString path = logPathFor(gid);
     const QByteArray bytes = text.toUtf8();
-    constexpr qint64 kMax = 1024 * 1024;
     if (append && bytes.isEmpty())
         return;
+    const QString dir = logDirectory();
+    if (m_ensuredLogDir != dir) {
+        QDir().mkpath(dir);
+        m_ensuredLogDir = dir;
+    }
+    const QString path = logPathFor(gid);
+    constexpr qint64 kMax = 1024 * 1024;
+    QIODevice::OpenMode mode = QIODevice::WriteOnly | QIODevice::Truncate;
     if (append) {
-        QFileInfo fi(path);
-        if (fi.exists() && fi.size() + bytes.size() > kMax) {
+        const QFileInfo fi(path);
+        const bool exists = fi.exists();
+        const qint64 curSize = exists ? fi.size() : 0;
+        if (exists && curSize + bytes.size() > kMax) {
             const QString old = path + ".1";
             QFile::remove(old);
             QFile::rename(path, old);
+        } else if (exists && curSize <= kMax) {
+            mode = QIODevice::WriteOnly | QIODevice::Append;
         }
     }
     QFile f(path);
-    if (!f.open((append && f.exists() && f.size() <= kMax)
-                    ? (QIODevice::WriteOnly | QIODevice::Append)
-                    : (QIODevice::WriteOnly | QIODevice::Truncate)))
+    if (!f.open(mode))
         return;
     f.write(bytes);
     f.close();
@@ -3031,9 +3124,14 @@ void Backend::stopThreadPicker() {
         return;
     QProcess *proc = m_threadsProc;
     m_threadsProc = nullptr;
+    QPointer<QProcess> guard(proc);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            proc, &QObject::deleteLater);
     proc->terminate();
-    if (!proc->waitForFinished(300))
-        proc->kill();
+    QTimer::singleShot(300, this, [guard]() {
+        if (guard && guard->state() != QProcess::NotRunning)
+            guard->kill();
+    });
     emit threadsChanged();
 }
 
@@ -3394,11 +3492,18 @@ QString Backend::localizedCoreMessage(const QString &message) {
         {"^invalid entries JSON: (.+)$", "invalid entries JSON: %1", true},
         {"^could not save glossary: (.+)$", "could not save glossary: %1", true},
     };
-    for (const Pattern &p : patterns) {
-        const QRegularExpression re(QString::fromLatin1(p.regex));
-        const auto match = re.match(message);
+    static const std::vector<QRegularExpression> compiled = []() {
+        std::vector<QRegularExpression> out;
+        out.reserve(std::size(patterns));
+        for (const Pattern &p : patterns)
+            out.emplace_back(QString::fromLatin1(p.regex));
+        return out;
+    }();
+    for (size_t i = 0; i < std::size(patterns); ++i) {
+        const auto match = compiled[i].match(message);
         if (!match.hasMatch())
             continue;
+        const Pattern &p = patterns[i];
         QString translated = trKey(p.key);
         if (translated.isEmpty())
             translated = QString::fromLatin1(p.key);

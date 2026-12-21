@@ -167,6 +167,36 @@ def target_decls(slots):
             % (binding, i) for i, binding in enumerate(TARGET_BINDINGS[:slots])]
 
 
+def _emit_grouped_terms(p, groups, fetch_type, mat_type, out, bias_init=False):
+    """Emit accumulation loops ordered outer-by-(sampler, dx, dy) so every
+    input texel is fetched and clamped once instead of once per output group."""
+    for group in groups:
+        if bias_init and group in p.bias:
+            out.append('    vec4 r%d = vec4(%s);\n' % (group, ', '.join(p.bias[group])))
+        else:
+            out.append('    vec4 r%d = vec4(0.0);\n' % group)
+
+    # Collect unique (sampler, dx, dy) taps in first-seen order and preserve
+    # per-group term ordering whenever all groups share the same tap sequence.
+    ordered_taps = []
+    tap_terms = {}
+    for group in groups:
+        for sampler, dx, dy, kind, values in p.terms[group]:
+            key = (sampler, dx, dy)
+            if key not in tap_terms:
+                ordered_taps.append(key)
+                tap_terms[key] = []
+            tap_terms[key].append((group, kind, values))
+
+    expected_kind = 'M3x4' if mat_type == 'mat3x4' else 'M4'
+    out.append('    %s s;\n' % fetch_type)
+    for sampler, dx, dy in ordered_taps:
+        out.append('    s = fetchTex(%d, c, ivec2(%d, %d), maxC);\n' % (sampler, dx, dy))
+        for group, kind, values in tap_terms[(sampler, dx, dy)]:
+            assert kind == expected_kind
+            out.append('    r%d += %s(%s) * s;\n' % (group, mat_type, ', '.join(values)))
+
+
 def gen_in(p, path, slots, header):
     groups = sorted(p.terms)
     if groups != list(range(slots)):
@@ -178,24 +208,19 @@ def gen_in(p, path, slots, header):
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec3 fetchTex(int i, ivec2 c, ivec2 o) {
-    ivec2 p = clamp(c + o, ivec2(0), ivec2(u_inputSize) - 1);
+vec3 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
     return texelFetch(s_samplers[i], p, 0).rgb;
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
 ''')
+    _emit_grouped_terms(p, groups, 'vec3', 'mat3x4', out, bias_init=True)
     for group in groups:
         name = 'r%d' % group
-        out.append('    vec4 %s = vec4(0.0);\n' % name)
-        for sampler, dx, dy, kind, values in p.terms[group]:
-            assert kind == 'M3x4'
-            out.append('    %s += mat3x4(%s) * fetchTex(%d, c, ivec2(%d, %d));\n'
-                       % (name, ', '.join(values), sampler, dx, dy))
-        if group in p.bias:
-            out.append('    %s += vec4(%s);\n' % (name, ', '.join(p.bias[group])))
         if group in p.relu:
             out.append(relu_expr(name))
         out.append('    imageStore(dst%d, c, %s);\n' % (group, name))
@@ -216,24 +241,19 @@ def gen_conv(p, path, slots, header):
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec4 fetchTex(int i, ivec2 c, ivec2 o) {
-    ivec2 p = clamp(c + o, ivec2(0), ivec2(u_inputSize) - 1);
+vec4 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
     return texelFetch(s_samplers[i], p, 0);
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
 ''')
+    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True)
     for group in groups:
         name = 'r%d' % group
-        out.append('    vec4 %s = vec4(0.0);\n' % name)
-        for sampler, dx, dy, kind, values in p.terms[group]:
-            assert kind == 'M4'
-            out.append('    %s += mat4(%s) * fetchTex(%d, c, ivec2(%d, %d));\n'
-                       % (name, ', '.join(values), sampler, dx, dy))
-        if group in p.bias:
-            out.append('    %s += vec4(%s);\n' % (name, ', '.join(p.bias[group])))
         if group in p.relu:
             out.append(relu_expr(name))
         out.append('    imageStore(dst%d, c, %s);\n' % (group, name))
@@ -256,22 +276,17 @@ def gen_out(p, path, slots, header):
     out.append('''
 layout(binding = 3) uniform sampler2D s_samplers[16];
 
-vec4 fetchTex(int i, ivec2 c, ivec2 o) {
-    ivec2 p = clamp(c + o, ivec2(0), ivec2(u_inputSize) - 1);
+vec4 fetchTex(int i, ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
     return texelFetch(s_samplers[i], p, 0);
 }
 
 void main() {
     ivec2 c = ivec2(gl_GlobalInvocationID.xy);
     if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
 ''')
-    for group in groups:
-        name = 'r%d' % group
-        out.append('    vec4 %s = vec4(0.0);\n' % name)
-        for sampler, dx, dy, kind, values in p.terms[group]:
-            assert kind == 'M4'
-            out.append('    %s += mat4(%s) * fetchTex(%d, c, ivec2(%d, %d));\n'
-                       % (name, ', '.join(values), sampler, dx, dy))
+    _emit_grouped_terms(p, groups, 'vec4', 'mat4', out, bias_init=True)
     out.append('''
     for (int k = 0; k < 4; k++) {
         ivec2 oc = c * 2 + ivec2(k & 1, k >> 1);

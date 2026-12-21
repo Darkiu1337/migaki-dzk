@@ -222,7 +222,7 @@ def _game_key(game_dir: str | Path, game_id: str = "") -> str:
     return slugify(Path(game_dir).name)
 
 
-def _safe_dest_path(dest_root: Path, rel_name: str) -> Path | None:
+def _safe_dest_path(dest_root: Path, rel_name: str, resolved_root: Path | None = None) -> Path | None:
     """Resolve an archive member path inside ``dest_root``, blocking traversal."""
     cleaned = rel_name.replace("\\", "/").lstrip("/")
     if not cleaned:
@@ -230,10 +230,10 @@ def _safe_dest_path(dest_root: Path, rel_name: str) -> Path | None:
     parts = [p for p in cleaned.split("/") if p not in ("", ".")]
     if not parts or any(p == ".." for p in parts):
         return None
-    resolved_root = dest_root.resolve()
-    target = (resolved_root / Path(*parts)).resolve()
+    root = resolved_root if resolved_root is not None else dest_root.resolve()
+    target = (root / Path(*parts)).resolve()
     try:
-        target.relative_to(resolved_root)
+        target.relative_to(root)
     except ValueError:
         return None
     return target
@@ -385,11 +385,13 @@ def extract_rpa_archive(
             "errors": [f"{src.name}: {exc}"],
         }
 
+    resolved_dest = dest.resolve()
+    created_dirs: set[Path] = set()
     with open(src, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         archive_size = handle.tell()
         for member, spans in index.items():
-            target = _safe_dest_path(dest, member)
+            target = _safe_dest_path(dest, member, resolved_root=resolved_dest)
             if target is None:
                 errors.append(f"{src.name}: skipped unsafe path '{member}'")
                 continue
@@ -406,7 +408,10 @@ def extract_rpa_archive(
             if bad_span:
                 continue
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
+                parent = target.parent
+                if parent not in created_dirs:
+                    parent.mkdir(parents=True, exist_ok=True)
+                    created_dirs.add(parent)
                 with open(target, "wb") as out:
                     for off, length, prefix in spans:
                         if prefix:
@@ -595,7 +600,8 @@ def decompile_rpyc_files(
         dst = _target_rpy_for(src)
         before_mtime[src] = dst.stat().st_mtime if dst.is_file() else None
 
-    cmd = [sys.executable, "-O", str(UNRPYC_SCRIPT), "--init-offset", "-p", "1"]
+    procs = max(1, min((os.cpu_count() or 2) - 1, 8, len(to_process)))
+    cmd = [sys.executable, "-O", str(UNRPYC_SCRIPT), "--init-offset", "-p", str(procs)]
     if overwrite:
         cmd.append("-c")
     if try_harder:
@@ -866,12 +872,39 @@ def status(
             },
         }
 
-    rpas = list_rpa_archives(renpy_game)
-    rpycs = list_rpyc_files(renpy_game)
-    rpys = [
-        p for p in renpy_game.rglob("*.rpy")
-        if p.is_file() and p.stem not in _MANAGED_SKIP_STEMS
-    ]
+    # Single os.scandir pass instead of 4 separate rglob() walks.
+    rpas: list[Path] = []
+    rpycs: list[Path] = []
+    rpys: list[Path] = []
+    stack = [str(renpy_game)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            name_l = entry.name.lower()
+                            if name_l.endswith(".rpa"):
+                                if name_l != URM_FILENAME.lower():
+                                    rpas.append(Path(entry.path))
+                            elif name_l.endswith((".rpyc", ".rpymc")):
+                                p = Path(entry.path)
+                                if p.stem not in _MANAGED_SKIP_STEMS:
+                                    rpycs.append(p)
+                            elif name_l.endswith(".rpy"):
+                                p = Path(entry.path)
+                                if p.stem not in _MANAGED_SKIP_STEMS:
+                                    rpys.append(p)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    rpas.sort()
+    rpycs.sort()
+    rpys.sort()
 
     tweaks_map: dict[str, dict] = {}
     active_count = 0

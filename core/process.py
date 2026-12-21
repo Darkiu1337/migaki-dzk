@@ -94,6 +94,7 @@ def find_strays(token):
         return []
     token_path = token if ("/" in token or "\\" in token) else ""
     real_token = os.path.realpath(token_path) if token_path else ""
+    check_cwd = bool(real_token and os.path.isdir(real_token))
     me = os.getpid()
     try:
         regex = re.compile(pat)
@@ -110,16 +111,15 @@ def find_strays(token):
             continue
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+                raw_cmd = f.read()
         except OSError:
             continue
-        matched = bool(cmd and pat in cmd)
-        if not matched and regex is not None:
-            matched = bool(regex.search(cmd))
-        if not matched and real_token:
+        cmd = raw_cmd.replace(b"\x00", b" ").decode("utf-8", "replace")
+        matched = bool(regex is not None and regex.search(cmd))
+        if not matched and check_cwd and _is_nw_runtime(pid):
             try:
                 cwd = os.readlink(f"/proc/{pid}/cwd")
-                if os.path.realpath(cwd) == real_token and _is_nw_runtime(pid):
+                if os.path.realpath(cwd) == real_token:
                     matched = True
             except OSError:
                 pass
@@ -128,9 +128,9 @@ def find_strays(token):
     return found
 
 
-def kill_strays(token):
-    """TERM, grace wait, then KILL leftovers. Never kills ancestors. Returns
-    True if anything was found."""
+def kill_strays(token, grace=2.0):
+    """TERM, grace wait (polling early exit), then KILL leftovers. Never kills
+    ancestors. Returns True if anything was found."""
     spared = _ancestor_pids()
     pids = [p for p in find_strays(token) if p not in spared]
     if not pids:
@@ -140,11 +140,13 @@ def kill_strays(token):
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    time.sleep(2)
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while time.monotonic() < deadline:
+        if not any(_pid_alive(p) for p in pids):
+            return True
+        time.sleep(0.05)
     for pid in pids:
-        try:
-            os.kill(pid, 0)
-        except OSError:
+        if not _pid_alive(pid):
             continue
         try:
             os.kill(pid, signal.SIGKILL)
@@ -393,7 +395,7 @@ def prefix_has_other_session(prefix, ignore_pids=()):
     rp = os.path.realpath(os.path.expanduser(str(prefix)))
     ignored = set(_ancestor_pids()) | set(int(p) for p in (ignore_pids or ()))
     for pid in _iter_pids():
-        if pid in ignored or not _pid_alive(pid):
+        if pid in ignored:
             continue
         env = _proc_environ(pid)
         wp = env.get("WINEPREFIX")
@@ -403,6 +405,8 @@ def prefix_has_other_session(prefix, ignore_pids=()):
             if os.path.realpath(wp) != rp:
                 continue
         except (OSError, ValueError):
+            continue
+        if not _pid_alive(pid):
             continue
         argv = _proc_argv(pid)
         names = {
@@ -444,14 +448,24 @@ def translate_bridge_ok(url="ws://127.0.0.1:6677"):
         return False
 
 
+_TEXTBOX_CMDLINE_RE = re.compile(r"textbox\.py --start-workers")
+
+
 def textbox_pids():
     """PIDs of a running textbox backend (workers = owns the translator)."""
-    try:
-        out = subprocess.run(["pgrep", "-f", r"[t]extbox\.py --start-workers"],
-                             capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [p for p in (x.strip() for x in out.splitlines()) if p]
+    me = os.getpid()
+    found = []
+    for pid in _iter_pids():
+        if pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if _TEXTBOX_CMDLINE_RE.search(cmd):
+            found.append(str(pid))
+    return found
 
 
 def _translate_config_path():
@@ -689,19 +703,23 @@ def stop_session(game_path, timeout=90, runner="proton", gid=""):
     # must end it or it keeps translating/re-showing after Stop.
     textbox = textbox_pids()
     if textbox:
+        tb_ints = []
         for p in textbox:
             try:
-                os.kill(int(p), signal.SIGTERM)
+                pid = int(p)
+                tb_ints.append(pid)
+                os.kill(pid, signal.SIGTERM)
             except (OSError, ValueError):
                 pass
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and textbox_pids():
+        while time.monotonic() < deadline and any(_pid_alive(pid) for pid in tb_ints):
             time.sleep(0.05)
-        for p in textbox_pids():
-            try:
-                os.kill(int(p), signal.SIGKILL)
-            except (OSError, ValueError):
-                pass
+        for pid in tb_ints:
+            if _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
         if textbox_pids() and not error:
             error = "textbox backend still running after stop"
     return {"ok": not error, "error": error}

@@ -160,6 +160,52 @@ def decrypt_bytes(
     raise ValueError("Encryption key is required to decrypt audio files.")
 
 
+def decrypt_file(
+    src: Path,
+    dest: Path,
+    *,
+    ext: str,
+    hex_key: str = "",
+    ignore_fake_header: bool = False,
+) -> None:
+    """Stream-decrypt an RPG Maker MV/MZ asset file directly to *dest* atomically."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    ext_low = ext.lower()
+    with open(src, "rb") as fin:
+        head = fin.read(HEADER_LEN * 2)
+        if len(head) < HEADER_LEN * 2:
+            raise ValueError("File is too small to be an encrypted RPG Maker asset.")
+        if not ignore_fake_header and head[:HEADER_LEN] != FAKE_HEADER:
+            raise ValueError(
+                "Fake RPGMV header mismatch (enable 'Ignore fake header' if this game uses a custom header)."
+            )
+        enc_block = head[HEADER_LEN:]
+        if hex_key and _HEX_KEY_RE.match(hex_key.strip()):
+            key_bytes = bytes.fromhex(hex_key.strip())
+            dec_head = bytes(a ^ b for a, b in zip(enc_block, key_bytes))
+        elif ext_low in IMAGE_EXT_MAP:
+            dec_head = PNG_HEADER
+        else:
+            raise ValueError("Encryption key is required to decrypt audio files.")
+
+        tmp = dest.with_name(f".{dest.name}.migaki.tmp")
+        try:
+            with open(tmp, "wb") as fout:
+                fout.write(dec_head)
+                while True:
+                    chunk = fin.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fout.write(chunk)
+            os.replace(tmp, dest)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+
 def encrypt_bytes(data: bytes, hex_key: str) -> bytes:
     """Encrypt standard PNG/OGG/M4A bytes into RPG Maker MV/MZ format (useful for tests)."""
     if not _HEX_KEY_RE.match(hex_key.strip()):
@@ -401,14 +447,13 @@ def decrypt_folders(
             continue
 
         try:
-            raw = fpath.read_bytes()
-            plain = decrypt_bytes(
-                raw,
+            decrypt_file(
+                fpath,
+                dest_file,
                 ext=ext,
                 hex_key=hex_key,
                 ignore_fake_header=ignore_fake_header,
             )
-            _atomic_write(dest_file, plain)
             decrypted += 1
             counts[0] += 1
         except Exception as exc:

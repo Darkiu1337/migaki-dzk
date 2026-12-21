@@ -150,6 +150,7 @@ public:
     Q_INVOKABLE void reloadFromDisk();
 
     Q_INVOKABLE bool updateField(const QString &field, const QVariant &value);
+    Q_INVOKABLE bool updateFields(const QVariantMap &fields);
     Q_INVOKABLE bool selectLaunchTarget(const QString &path, const QString &runner);
     Q_INVOKABLE bool updateTranslateField(const QString &field, const QVariant &value);
     Q_INVOKABLE bool updateUpscaleFilter(const QString &filter);
@@ -415,4 +416,6 @@ private:
 
     QVariantMap m_addDraft;
     QSet<QString> m_iconAttempted;
+    mutable QHash<QString, QPair<QString, bool>> m_missingCache;
+    mutable QString m_ensuredLogDir;
 };

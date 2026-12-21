@@ -83,17 +83,17 @@ def file_lock(path: str, timeout: float = 10.0):
             os.close(fd)
 
 
-def _read_raw(path: str) -> tuple[bytes | None, str | None, bool]:
-    """Return ``(raw_bytes, parse_error, backup_valid)`` for *path*."""
+def _read_parsed(path: str) -> tuple[bytes | None, object, str | None, bool]:
+    """Return ``(raw_bytes, parsed_obj, parse_error, backup_valid)`` for *path*."""
     try:
         with open(path, "rb") as f:
             raw = f.read()
     except FileNotFoundError:
-        return None, None, False
+        return None, None, None, False
     except OSError as exc:
-        return None, f"cannot read {path}: {exc}", False
+        return None, None, f"cannot read {path}: {exc}", False
     try:
-        json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         bak = path + ".bak"
         backup_valid = False
@@ -104,8 +104,14 @@ def _read_raw(path: str) -> tuple[bytes | None, str | None, bool]:
                 backup_valid = True
             except (OSError, UnicodeDecodeError, ValueError):
                 backup_valid = False
-        return raw, f"invalid JSON in {path}: {exc}", backup_valid
-    return raw, None, False
+        return raw, None, f"invalid JSON in {path}: {exc}", backup_valid
+    return raw, parsed, None, False
+
+
+def _read_raw(path: str) -> tuple[bytes | None, str | None, bool]:
+    """Return ``(raw_bytes, parse_error, backup_valid)`` for *path*."""
+    raw, _parsed, err, backup_valid = _read_parsed(path)
+    return raw, err, backup_valid
 
 
 def read_json_state(path: str, default=None):
@@ -115,12 +121,10 @@ def read_json_state(path: str, default=None):
     file is missing or invalid, so callers can distinguish "absent" from
     "corrupt" and offer explicit recovery instead of silently resetting.
     """
-    raw, err, backup_valid = _read_raw(path)
-    if raw is None:
+    raw, parsed, err, backup_valid = _read_parsed(path)
+    if raw is None or err is not None:
         return copy.deepcopy(default), err, backup_valid
-    if err is not None:
-        return copy.deepcopy(default), err, backup_valid
-    return json.loads(raw.decode("utf-8")), None, backup_valid
+    return parsed, None, backup_valid
 
 
 def load_backup(path: str, default=None):
@@ -140,7 +144,7 @@ def load_json(path: str, default=None, *, strict: bool = False, recover: bool = 
     instead of silently returning *default*.  With ``recover=True`` a valid
     ``.bak`` is returned when the main file is corrupt.
     """
-    raw, err, backup_valid = _read_raw(path)
+    raw, parsed, err, backup_valid = _read_parsed(path)
     if raw is None:
         return copy.deepcopy(default)
     if err is not None:
@@ -149,17 +153,18 @@ def load_json(path: str, default=None, *, strict: bool = False, recover: bool = 
         if strict:
             raise StoreError(err)
         return copy.deepcopy(default)
-    return json.loads(raw.decode("utf-8"))
+    return parsed
 
 
-def _rotate_backup(path: str, raw: bytes) -> None:
+def _rotate_backup(path: str, raw: bytes, *, validated: bool = False) -> None:
     """Write validated existing bytes into ``.bak`` and rotate older copies."""
     if not raw:
         return
-    try:
-        json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return  # never replace a good backup with a corrupt current file
+    if not validated:
+        try:
+            json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return  # never replace a good backup with a corrupt current file
     bak = path + ".bak"
     try:
         for i in range(_BACKUP_SLOTS - 1, 0, -1):
@@ -178,7 +183,8 @@ def _rotate_backup(path: str, raw: bytes) -> None:
 
 
 def _write_json_locked(path: str, data, *, backup: bool = True,
-                       existing_raw: bytes | None = None) -> None:
+                       existing_raw: bytes | None = None,
+                       existing_validated: bool = False) -> None:
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
     if backup:
@@ -189,7 +195,7 @@ def _write_json_locked(path: str, data, *, backup: bool = True,
             except OSError:
                 existing_raw = None
         if existing_raw is not None:
-            _rotate_backup(path, existing_raw)
+            _rotate_backup(path, existing_raw, validated=existing_validated)
     payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
                                suffix=".tmp", dir=parent)
@@ -237,21 +243,23 @@ def mutate_json(path: str, mutator, default=None, *, backup: bool = True):
     object.
     """
     with file_lock(path):
-        raw, err, _ = _read_raw(path)
+        raw, parsed, err, _ = _read_parsed(path)
         if raw is None:
             existing = None
             data = copy.deepcopy(default)
         elif err is not None:
             raise StoreError(f"{err} — restore {path}.bak or fix the file before continuing")
         else:
-            existing = json.loads(raw.decode("utf-8"))
+            existing = parsed
             data = copy.deepcopy(existing)
         mutator(data)
         # A rejected/no-op mutation must neither rewrite the file nor rotate
         # the backup history (and must not create a brand-new state file).
         if data == existing or (existing is None and data == default):
             return data
-        _write_json_locked(path, data, backup=backup, existing_raw=raw)
+        _write_json_locked(
+            path, data, backup=backup, existing_raw=raw, existing_validated=(raw is not None)
+        )
         return data
 
 

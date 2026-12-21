@@ -83,6 +83,7 @@ PLUGIN_SOURCE = r"""/*:
     window.__MigakiHideTextboxLoaded = true;
 
     var togglePending = false;
+    var hiddenCount = 0;
 
     function isHideKey(event) {
         if (!event || event.repeat || event.ctrlKey || event.altKey || event.metaKey) {
@@ -241,6 +242,7 @@ PLUGIN_SOURCE = r"""/*:
 
         msgWin._migakiHidden = true;
         msgWin._migakiSaved = saved;
+        hiddenCount++;
     }
 
     function enforceHidden(msgWin) {
@@ -267,6 +269,9 @@ PLUGIN_SOURCE = r"""/*:
             return;
         }
         msgWin._migakiHidden = false;
+        if (hiddenCount > 0) {
+            hiddenCount--;
+        }
         var saved = msgWin._migakiSaved || [];
         msgWin._migakiSaved = null;
         for (var i = 0; i < saved.length; i++) {
@@ -356,6 +361,9 @@ PLUGIN_SOURCE = r"""/*:
         var _Scene_Base_update = Scene_Base.prototype.update;
         Scene_Base.prototype.update = function() {
             _Scene_Base_update.call(this);
+            if (!hiddenCount && !togglePending) {
+                return;
+            }
             var msgWin = getActiveMessageWindow();
             if (msgWin && msgWin._migakiHidden) {
                 enforceHidden(msgWin);

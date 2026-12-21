@@ -86,19 +86,33 @@ def _write_secure_token(path: str, token: str) -> None:
         raise
 
 
+_TOKEN_CACHE = {"path": "", "sig": None, "token": ""}
+
+
 def get_bridge_token(create: bool = False) -> str:
     env = os.environ.get("MIGAKI_BRIDGE_TOKEN", "")
     if env:
         return env
     path = bridge_token_path()
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size, st.st_mode)
+        if _TOKEN_CACHE["path"] == path and _TOKEN_CACHE["sig"] == sig and _TOKEN_CACHE["token"]:
+            return _TOKEN_CACHE["token"]
+    except OSError:
+        sig = None
     tok = _read_secure_token(path)
     if tok:
+        if sig is not None:
+            _TOKEN_CACHE.update(path=path, sig=sig, token=tok)
         return tok
     if not create:
         return ""
     tok = secrets.token_hex(24)
     try:
         _write_secure_token(path, tok)
+        st = os.stat(path)
+        _TOKEN_CACHE.update(path=path, sig=(st.st_mtime_ns, st.st_size, st.st_mode), token=tok)
     except OSError:
         pass
     return tok
@@ -216,7 +230,11 @@ class _Client:
                 mask = self._recv_exact(4) if masked else b""
                 payload = self._recv_exact(ln) if ln else b""
                 if masked and payload:
-                    payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+                    n = len(payload)
+                    mask_full = (mask * ((n + 3) // 4))[:n]
+                    payload = (
+                        int.from_bytes(payload, "big") ^ int.from_bytes(mask_full, "big")
+                    ).to_bytes(n, "big")
                 if opcode == 0x8:  # close
                     break
                 if opcode == 0x9:  # ping -> pong (echo, capped)

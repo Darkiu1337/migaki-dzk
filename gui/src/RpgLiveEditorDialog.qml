@@ -1505,9 +1505,11 @@ Dialog {
                         clip: true
                         spacing: 4
                         model: {
-                            const _s = ed ? ed.switches : []
-                            const _v = ed ? ed.variables : []
-                            const _ss = ed ? ed.selfSwitches : []
+                            if (ed) {
+                                if (root.svMode === "variables") { const _v = ed.variables }
+                                else if (root.svMode === "self") { const _ss = ed.selfSwitches }
+                                else { const _s = ed.switches }
+                            }
                             return root.filteredSwitchesOrVars()
                         }
 

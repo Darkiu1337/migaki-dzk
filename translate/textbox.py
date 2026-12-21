@@ -113,12 +113,16 @@ class Backend(QObject):
     chromeAutoHideChanged = Signal()
     chromeVisibleChanged = Signal()
     cornerRadiusChanged = Signal()
+    _pendingReady = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pairs = PairModel(self)
         self.pending = deque()
         self.ja_queue = deque()
+        self._ja_event = threading.Event()
+        self._hook_connected = False
+        self._games_json_stat = None
         self.translator = None
         self.glossary = None
         self.last_ja = ""
@@ -303,9 +307,7 @@ class Backend(QObject):
         # raises/keeps above. Top-off un-raises (also neutralizes a stale rule).
         # The backend is stacking-only: it never focuses or moves the window.
         self._sync_top_deferred()
-        self.drain_timer = QTimer(self)
-        self.drain_timer.timeout.connect(self.drain)
-        self.drain_timer.start(120)
+        self._pendingReady.connect(self.drain)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.poll_status)
         self.status_timer.start(2000)
@@ -649,6 +651,19 @@ class Backend(QObject):
         except Exception:
             pass
 
+    def _enqueue_ja(self, ja):
+        self.ja_queue.append(ja)
+        self._ja_event.set()
+
+    def _enqueue_pending(self, item):
+        self.pending.append(item)
+        self._pendingReady.emit()
+
+    def _set_status(self, text):
+        if text != self._status_text:
+            self._status_text = text
+            self.statusTextChanged.emit()
+
     # ---- live thread sync (pick a hook without restarting) ----
     def sync_thread(self):
         """Follow this game's stored translate.thread live, so the Setup picker
@@ -656,7 +671,12 @@ class Backend(QObject):
         if not self.gameid:
             return
         try:
-            from core import store
+            from core import paths, store
+            st = os.stat(paths.GAMES_JSON)
+            sig = (st.st_mtime_ns, st.st_size)
+            if sig == self._games_json_stat:
+                return
+            self._games_json_stat = sig
             games = store.load_games()
             tr = (games.get(self.gameid) or {}).get("translate") or {}
             thread = (tr.get("thread") or "").strip() or "*"
@@ -666,9 +686,8 @@ class Backend(QObject):
             return
         self.thread = thread
         self.last_ja = ""  # do not suppress the new thread's first line
-        self._status_text = (f"● live (thread {thread})" if thread != "*"
-                             else "● live (auto)")
-        self.statusTextChanged.emit()
+        self._set_status(f"● live (thread {thread})" if thread != "*"
+                         else "● live (auto)")
 
     # ---- pipeline (hook thread -> translator thread -> GUI model) ----
     def ensure_workers(self):
@@ -693,26 +712,34 @@ class Backend(QObject):
         threading.Thread(target=self.hook_loop, daemon=True).start()
         threading.Thread(target=self.translate_loop, daemon=True).start()
 
+    def _on_hook_status(self, connected):
+        self._hook_connected = bool(connected)
+        self._enqueue_pending((None, None))  # refresh status text on GUI thread
+
     def hook_loop(self):
         import time as _time
         from hook_client import listen
         while True:
             try:
                 listen(CONFIG.get("hook_url", "ws://localhost:6677"),
-                       on_message=self.ja_queue.append,
+                       on_message=self._enqueue_ja,
+                       on_status=self._on_hook_status,
                        thread=lambda: self.thread)
             except Exception as e:
-                self.pending.append((None, f"[hook error: {e}]"))
+                self._hook_connected = False
+                self._enqueue_pending((None, f"[hook error: {e}]"))
             _time.sleep(5)
 
     def translate_loop(self):
-        import time as _time
         while True:
+            self._ja_event.wait()
             try:
                 ja = self.ja_queue.popleft()
             except IndexError:
-                _time.sleep(0.1)
+                self._ja_event.clear()
                 continue
+            if not self.ja_queue:
+                self._ja_event.clear()
             if ja == self.last_ja:
                 continue
             self.last_ja = ja
@@ -722,35 +749,33 @@ class Backend(QObject):
                 out, via = f"[translation failed: {e}]", "none"
             if via == "skip":
                 continue  # furigana reading line: consumed, not shown
-            self.pending.append((ja, out))
+            self._enqueue_pending((ja, out))
 
     def drain(self):
         while self.pending:
             item = self.pending.popleft()
             try:
                 if item[0] is None:
-                    self._status_text = item[1]
-                    self.statusTextChanged.emit()
+                    if item[1] is None:
+                        self.poll_status()
+                    else:
+                        self._set_status(item[1])
                 else:
                     ja, out = item
                     self.append_pair(ja, out)
-                    self._status_text = "● live"
-                    self.statusTextChanged.emit()
+                    self._set_status("● live")
             except Exception as e:
-                self._status_text = f"● display error: {e}"
-                self.statusTextChanged.emit()
+                self._set_status(f"● display error: {e}")
 
     def poll_status(self):
-        if core_process.translate_bridge_ok():
+        if self._hook_connected:
             if not self.pending:
                 if self.thread not in ("", "*"):
-                    self._status_text = f"● live (thread {self.thread})"
+                    self._set_status(f"● live (thread {self.thread})")
                 else:
-                    self._status_text = "● live (:6677)"
-                self.statusTextChanged.emit()
-        else:
-            self._status_text = "● stopped"
-            self.statusTextChanged.emit()
+                    self._set_status("● live (:6677)")
+        elif self.translator is not None:
+            self._set_status("● stopped")
 
 
 def self_test(backend, window):
@@ -870,6 +895,8 @@ def self_test(backend, window):
     # Synthetic hover must reach pointerAt through the QML HoverHandler.
     from PySide6.QtTest import QTest
     from PySide6.QtCore import QPoint as _QPoint
+    QTest.mouseMove(window, _QPoint(window.width() // 2, window.height() // 2))
+    QTest.qWait(50)
     QTest.mouseMove(window, _QPoint(10, 10))
     QTest.qWait(250)
     assert backend._pointer_inside is True, "hover handler must report window entry"
@@ -1005,8 +1032,10 @@ def self_test(backend, window):
             _world["pinned"] = True
         return None
 
+    _orig_ipc = _hy._ipc
     try:
         _pm._run = _fake_run
+        _hy._ipc = lambda *a, **kw: None
         _hy._json = lambda *a: (
             [{"pid": os.getpid(), "workspace": {"id": _world["ws"]},
               "pinned": _world["pinned"], "floating": True}]
@@ -1064,6 +1093,7 @@ def self_test(backend, window):
         assert _calls == [], "focus/move/cursor dispatches must be dropped"
     finally:
         _pm._run = _real_run
+        _hy._ipc = _orig_ipc
 
     # GNOME: the only side effect is the state file (never activate/warp).
     _gn = _pm.GnomePlacement()

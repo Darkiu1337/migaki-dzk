@@ -860,7 +860,6 @@ Item {
             glossaryDialog.loadError = ""
             glossaryDialog.newJa = ""
             glossaryDialog.newEn = ""
-            backend.refreshGlossary()
             glossaryDialog.syncFromBackend()
             Qt.callLater(function() {
                 newJaField.forceActiveFocus()
@@ -869,7 +868,6 @@ Item {
         }
         onClosed: {
             glossaryDialog.saving = false
-            backend.refreshGlossary()
         }
 
         Connections {

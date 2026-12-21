@@ -942,12 +942,18 @@
         if (val === null) return "null";
         var t = typeof val;
         if (t === "string" || t === "number" || t === "boolean") return String(val);
-        try {
-            var seen = [];
+        try:
+            var seen = typeof Set === "function" ? new Set() : null;
+            var seenArr = seen ? null : [];
             var json = JSON.stringify(val, function(k, v) {
                 if (typeof v === "object" && v !== null) {
-                    if (seen.indexOf(v) !== -1) return "[Circular]";
-                    seen.push(v);
+                    if (seen) {
+                        if (seen.has(v)) return "[Circular]";
+                        seen.add(v);
+                    } else {
+                        if (seenArr.indexOf(v) !== -1) return "[Circular]";
+                        seenArr.push(v);
+                    }
                 }
                 return v;
             }, 2);
@@ -1403,7 +1409,11 @@
                 if (msg && typeof msg === "object") handleCommand(msg);
             } catch (e) {}
         };
-        ws.onclose = function() { ws = null; scheduleReconnect(); };
+        ws.onclose = function() {
+            ws = null;
+            if (snapshotTimer) { clearInterval(snapshotTimer); snapshotTimer = null; }
+            scheduleReconnect();
+        };
         ws.onerror = function() {};
     }
 

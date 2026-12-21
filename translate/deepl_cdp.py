@@ -56,14 +56,21 @@ class BraveCDP:
 
     def _port_owned_by_other(self):
         try:
-            requests.get(f"http://127.0.0.1:{self.port}/json/version", timeout=2)
+            self._http().get(f"http://127.0.0.1:{self.port}/json/version", timeout=2)
             return True
         except Exception:
             return False
 
+    def _http(self):
+        sess = getattr(self, "_session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._session = sess
+        return sess
+
     def _ensure_browser(self):
         try:
-            requests.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
+            self._http().get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
             if not self._endpoint_is_ours():
                 raise RuntimeError(
                     f"port {self.port} belongs to another browser/process; "
@@ -108,7 +115,7 @@ class BraveCDP:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             try:
-                requests.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
+                self._http().get(f"http://127.0.0.1:{self.port}/json/list", timeout=3).json()
                 if not self._endpoint_is_ours():
                     raise RuntimeError(
                         f"port {self.port} is owned by an unexpected process"
@@ -117,12 +124,12 @@ class BraveCDP:
             except RuntimeError:
                 raise
             except Exception:
-                time.sleep(0.3)
+                time.sleep(0.15)
         raise RuntimeError("brave CDP endpoint never came up")
 
     def _connect(self):
         base = f"http://127.0.0.1:{self.port}"
-        infos = requests.get(f"{base}/json/list", timeout=5).json()
+        infos = self._http().get(f"{base}/json/list", timeout=5).json()
         target = self.config["deepl_url"].split("/en/translator")[0]
         pages = [i for i in infos
                  if i.get("type") == "page" and i.get("webSocketDebuggerUrl")]
@@ -143,7 +150,7 @@ class BraveCDP:
         else:
             ws = self._new_tab(base)
             use = {"id": None}
-        self._close_other_pages(base, use.get("id"))
+        self._close_other_pages(base, use.get("id"), infos=infos)
         self._send(ws, "Page.navigate", {"url": self.config["deepl_url"]})
         self._wait_ready(ws)
         self._wait_editor(ws)
@@ -158,7 +165,7 @@ class BraveCDP:
         self.ws = self._connect()
 
     def _new_tab(self, base):
-        ver = requests.get(f"{base}/json/version", timeout=5).json()
+        ver = self._http().get(f"{base}/json/version", timeout=5).json()
         bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=10,
                                           suppress_origin=True)
         self._id += 1
@@ -170,15 +177,16 @@ class BraveCDP:
             f"ws://127.0.0.1:{self.port}/devtools/page/" + res["result"]["targetId"],
             timeout=10, suppress_origin=True)
 
-    def _close_other_pages(self, base, keep_id):
+    def _close_other_pages(self, base, keep_id, infos=None):
         """Keep exactly one DeepL tab (docs/translate.md). Never raises."""
         try:
-            extra = [t for t in requests.get(f"{base}/json/list", timeout=3).json()
+            listing = infos if infos is not None else self._http().get(f"{base}/json/list", timeout=3).json()
+            extra = [t for t in listing
                      if t.get("type") == "page" and t.get("id")
                      and t.get("id") != keep_id]
             if not extra:
                 return
-            ver = requests.get(f"{base}/json/version", timeout=3).json()
+            ver = self._http().get(f"{base}/json/version", timeout=3).json()
             bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=3,
                                               suppress_origin=True)
             for t in extra:
@@ -266,16 +274,50 @@ class BraveCDP:
             self._reconnect()
             return self._translate_once(content)
 
+    def _wait_target_text(self, ws, timeout=30):
+        """Wait for DeepL target innerText via MutationObserver (instant wakeup,
+        single CDP message instead of 100ms polling loops)."""
+        ms = max(1000, int(timeout * 1000))
+        expr = (
+            "new Promise((resolve, reject) => {"
+            f" const read = () => {{"
+            f"  const el = {TARGET};"
+            "  return (el && el.textContent && el.textContent.trim()) ? (el.innerText || el.textContent) : '';"
+            " };"
+            " const now = read();"
+            " if (now) { resolve(now); return; }"
+            " let done = false;"
+            " const finish = (v, err) => {"
+            "  if (done) return; done = true;"
+            "  clearTimeout(timer); obs.disconnect();"
+            "  if (err) reject(err); else resolve(v);"
+            " };"
+            " const obs = new MutationObserver(() => {"
+            "  const v = read(); if (v) finish(v, null);"
+            " });"
+            " obs.observe(document.documentElement, {childList: true, subtree: true, characterData: true});"
+            f" const timer = setTimeout(() => finish(null, new Error('timeout')), {ms});"
+            "})"
+        )
+        res = self._send(ws, "Runtime.evaluate", {
+            "expression": expr,
+            "awaitPromise": True,
+            "returnByValue": True,
+        })
+        if res.get("exceptionDetails"):
+            raise TimeoutError(f"CDP wait failed: {res}")
+        val = res.get("result", {}).get("value")
+        if val:
+            return val
+        raise TimeoutError(f"no result for: {TARGET}.innerText")
+
     def _translate_once(self, content):
         ws = self.ws
         self._send(ws, "Runtime.evaluate", {
             "expression": TARGET + '.children[0].innerHTML = ""'})
         if not self._set_source(ws, content):
             raise RuntimeError("DeepL source editor not found")
-        self.wait_for_result(TARGET + '.textContent',
-                             timeout=self.config.get("cdp_timeout", 30))
-        return self.wait_for_result(TARGET + '.innerText',
-                                    timeout=self.config.get("cdp_timeout", 30))
+        return self._wait_target_text(ws, timeout=self.config.get("cdp_timeout", 30))
 
 
 if __name__ == "__main__":
