@@ -11,6 +11,7 @@ import os
 import pickle
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import types
@@ -94,6 +95,19 @@ class RpgMakerTests(TempDirTestCase):
         # A path pointing straight at js/ must also resolve.
         self.assertEqual(rpg_tools.find_js_dir(mz_js), mz_js)
         self.assertIsNone(rpg_tools.find_js_dir(self.tmp / "not-a-game"))
+
+    def test_managed_plugins_valid_js_syntax(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        for key, spec in rpg_tools.PLUGINS.items():
+            proc = subprocess.run(
+                ["node", "--check", "-"],
+                input=spec.source,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"{key} ({spec.filename}): {proc.stderr}")
 
     def test_install_and_uninstall_every_plugin(self) -> None:
         root, js = self.make_mv_game()

@@ -942,7 +942,7 @@
         if (val === null) return "null";
         var t = typeof val;
         if (t === "string" || t === "number" || t === "boolean") return String(val);
-        try:
+        try {
             var seen = typeof Set === "function" ? new Set() : null;
             var seenArr = seen ? null : [];
             var json = JSON.stringify(val, function(k, v) {
