@@ -70,11 +70,18 @@ double luminance(const QColor &c) {
 }
 
 QColor blend(const QColor &a, const QColor &b, double t) {
+    const double u = 1.0 - std::clamp(t, 0.0, 1.0);
     return QColor::fromRgbF(
-        a.redF() + (b.redF() - a.redF()) * t,
-        a.greenF() + (b.greenF() - a.greenF()) * t,
-        a.blueF() + (b.blueF() - a.blueF()) * t,
-        1.0);
+        static_cast<float>(a.redF() * u + b.redF() * (1.0 - u)),
+        static_cast<float>(a.greenF() * u + b.greenF() * (1.0 - u)),
+        static_cast<float>(a.blueF() * u + b.blueF() * (1.0 - u)),
+        static_cast<float>(a.alphaF() * u + b.alphaF() * (1.0 - u)));
+}
+
+QColor withAlpha(const QColor &c, double a) {
+    QColor out = c;
+    out.setAlphaF(static_cast<float>(std::clamp(a, 0.0, 1.0)));
+    return out;
 }
 
 } // namespace
@@ -274,22 +281,34 @@ void Theme::rebuildCache() {
         m_accentSecondary = p.value("accent_secondary");
         m_background = p.value("background");
         m_sidebar = p.value("sidebar");
-        m_surface = p.value("surface");
-        m_surfaceRaised = p.value("surface_raised");
-        m_surfaceHover = p.value("surface_hover");
-        m_border = p.value("border");
-        m_borderStrong = p.value("border_strong");
-        m_scrim = QColor(0, 0, 0, 200);
         m_foreground = p.value("foreground");
+        m_surface = p.value("surface");
+        m_surfaceElevated = p.value("surface_raised");
+        m_surfaceRaised = m_surfaceElevated;
+        m_surfaceElevatedHover = blend(m_surfaceElevated, m_foreground, 0.09);
+        m_surfaceElevatedPressed = blend(m_surfaceElevated, m_foreground, 0.15);
+        m_surfaceRecessed = blend(m_background, QColor("#000000"), 0.42);
+        m_surfaceHover = withAlpha(m_foreground, 0.09);
+        m_ghostPressed = withAlpha(m_foreground, 0.15);
+        m_surfaceHighlight = withAlpha(QColor("#ffffff"), 0.07);
+        m_borderSubtle = withAlpha(m_foreground, 0.11);
+        m_border = m_borderSubtle;
+        m_borderStrong = withAlpha(m_foreground, 0.22);
+        m_scrim = QColor(0, 0, 0, 200);
+        m_textSecondary = withAlpha(m_foreground, 0.72);
+        m_textMuted = withAlpha(m_foreground, 0.48);
         m_muted = p.value("muted");
         m_success = p.value("green");
         m_warning = p.value("yellow");
         m_danger = p.value("red");
         m_dangerHover = QColor("#DB4650");
         m_accentForeground = QColor("#FFFFFF");
+        m_dangerForeground = luminance(m_danger) > .179 ? QColor("#0a0a0c") : QColor("#ffffff");
         m_effectiveRadius = 5;
         m_radiusSm = 4;
         m_radiusLg = 6;
+        m_controlRadius = 6;
+        m_panelRadius = 10;
     } else {
         m_light = m_omarchyLight;
         m_accent = color("accent");
@@ -308,22 +327,26 @@ void Theme::rebuildCache() {
             m_sidebar = m_light ? blend(m_background, m_foreground, 0.03)
                                 : blend(m_background, QColor("#000000"), 0.22);
 
-        if (const auto it = m_colors.constFind("lighter_background"); it != m_colors.constEnd())
-            m_surface = *it;
-        else
-            m_surface = m_light ? blend(m_background, m_foreground, 0.045)
-                                : blend(m_background, m_foreground, 0.055);
-
-        m_surfaceRaised = m_light ? blend(m_background, m_foreground, 0.08)
-                                  : blend(m_background, m_foreground, 0.095);
-        m_surfaceHover = m_light ? blend(m_background, m_foreground, 0.12)
-                                 : blend(m_background, m_foreground, 0.14);
-        m_border = m_light ? blend(m_background, m_foreground, 0.16)
-                           : blend(m_background, m_foreground, 0.14);
-        m_borderStrong = m_light ? blend(m_background, m_foreground, 0.24)
-                                 : blend(m_background, m_foreground, 0.22);
+        m_surface = m_light ? blend(m_background, QColor("#ffffff"), 0.45)
+                            : blend(m_background, m_foreground, 0.045);
+        m_surfaceElevated = m_light ? blend(m_background, QColor("#ffffff"), 0.72)
+                                    : blend(m_background, m_foreground, 0.085);
+        m_surfaceRaised = m_surfaceElevated;
+        m_surfaceElevatedHover = blend(m_surfaceElevated, m_foreground, m_light ? 0.07 : 0.09);
+        m_surfaceElevatedPressed = blend(m_surfaceElevated, m_foreground, m_light ? 0.12 : 0.15);
+        m_surfaceRecessed = m_light ? blend(m_background, m_foreground, 0.06)
+                                    : blend(m_background, QColor("#000000"), 0.42);
+        m_surfaceHover = withAlpha(m_foreground, m_light ? 0.07 : 0.09);
+        m_ghostPressed = withAlpha(m_foreground, m_light ? 0.12 : 0.15);
+        m_surfaceHighlight = m_light ? withAlpha(QColor("#ffffff"), 0.70)
+                                     : withAlpha(QColor("#ffffff"), 0.07);
+        m_borderSubtle = withAlpha(m_foreground, m_light ? 0.12 : 0.11);
+        m_border = m_borderSubtle;
+        m_borderStrong = withAlpha(m_foreground, m_light ? 0.24 : 0.22);
         m_scrim = m_light ? QColor(12, 12, 18, 96) : QColor(6, 6, 10, 165);
 
+        m_textSecondary = withAlpha(m_foreground, m_light ? 0.74 : 0.72);
+        m_textMuted = withAlpha(m_foreground, m_light ? 0.50 : 0.48);
         const QColor rawMuted = color("muted");
         const double bgLum = luminance(m_background);
         const double rawLum = luminance(rawMuted);
@@ -331,9 +354,12 @@ void Theme::rebuildCache() {
         m_muted = (ratio >= 3.0) ? rawMuted : blend(m_foreground, m_background, 0.35);
 
         m_accentForeground = luminance(m_accent) > .179 ? QColor("#0d0d10") : QColor("#ffffff");
+        m_dangerForeground = luminance(m_danger) > .179 ? QColor("#0a0a0c") : QColor("#ffffff");
         m_effectiveRadius = m_radius > 0 ? std::clamp(m_radius, 4, 12) : 8;
         m_radiusSm = std::max(4, m_effectiveRadius - 2);
         m_radiusLg = m_effectiveRadius + 4;
+        m_controlRadius = std::clamp(m_radius > 0 ? m_radius : 6, 4, 8);
+        m_panelRadius = std::clamp(m_radius > 0 ? m_radius + 2 : 10, 6, 14);
     }
 
     m_colorsMap.clear();

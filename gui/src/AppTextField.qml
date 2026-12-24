@@ -57,38 +57,21 @@ T.TextField {
     }
 
     background: Rectangle {
-        radius: theme.radiusSm
-        color: field.activeFocus ? theme.background : theme.surfaceRaised
+        radius: theme.controlRadius
+        color: field.activeFocus ? theme.background : theme.surfaceRecessed
         border.width: 1
         border.color: field.activeFocus
                       ? theme.accent
-                      : (fieldHover.hovered ? theme.borderStrong : theme.border)
+                      : (fieldHover.hovered ? theme.borderStrong : theme.borderSubtle)
 
-        // Pure-GPU vector magnifier when searchStyle is enabled (zero Canvas overhead)
-        Item {
+        AppIcon {
             visible: field.searchStyle
-            width: 14
-            height: 14
+            name: "search"
+            size: 13
             anchors.left: parent.left
             anchors.leftMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            readonly property color iconColor: field.activeFocus ? theme.accent : theme.muted
-
-            Rectangle {
-                x: 1; y: 1
-                width: 9; height: 9; radius: 4.5
-                color: "transparent"
-                border.width: 1.5
-                border.color: parent.iconColor
-                antialiasing: true
-            }
-            Rectangle {
-                x: 8.2; y: 9.8
-                width: 5; height: 1.5; radius: 0.75
-                color: parent.iconColor
-                rotation: 45
-                antialiasing: true
-            }
+            color: field.activeFocus ? theme.accent : theme.textMuted
         }
     }
 
@@ -104,14 +87,16 @@ T.TextField {
         Rectangle {
             anchors.fill: parent
             radius: 11
-            color: clearHover.hovered ? theme.surfaceHover : "transparent"
+            color: clearHover.hovered
+                   ? theme.surfaceHover
+                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
         }
 
-        Label {
+        AppIcon {
             anchors.centerIn: parent
-            text: "×"
-            font.pixelSize: 14
-            color: clearHover.hovered ? theme.foreground : theme.muted
+            name: "x"
+            size: 12
+            color: clearHover.hovered ? theme.foreground : theme.textMuted
         }
 
         HoverHandler {

@@ -22,6 +22,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "iconprovider.h"
 #include "rpgeditorserver.h"
 #include "theme.h"
 #include "translator.h"
@@ -187,6 +188,9 @@ private slots:
         QCOMPARE(theme.background(), QColor("#1e1e2e"));
         QCOMPARE(theme.accent(), QColor("#89b4fa"));
         QCOMPARE(theme.accentForeground(), QColor("#0d0d10"));
+        QCOMPARE(theme.controlRadius(), 8);
+        QCOMPARE(theme.panelRadius(), 10);
+        QCOMPARE(theme.dangerForeground(), QColor("#ffffff"));
 
         {
             QFile f(dir.path() + "/theme/colors.toml");
@@ -205,7 +209,10 @@ private slots:
         QCOMPARE(theme.accentSecondary(), QColor("#D46238"));
         QCOMPARE(theme.background(), QColor("#070707"));
         QCOMPARE(theme.accentForeground(), QColor("#FFFFFF"));
+        QCOMPARE(theme.dangerForeground(), QColor("#ffffff"));
         QCOMPARE(theme.radius(), 5);
+        QCOMPARE(theme.controlRadius(), 6);
+        QCOMPARE(theme.panelRadius(), 10);
     }
 
     void translatorSwitchesLanguages() {
@@ -446,6 +453,7 @@ private slots:
         Backend backend("", dir.path() + "/cfg", &picker);
         backend.loadDemoData();
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -538,7 +546,9 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!dlg->property("visible").toBool(), 1500);
         };
 
-        verifyDialog("settingsDialog", "settingsFlick", "themeCombo", "settingsCloseButton", true,
+        verifyDialog("settingsDialog", "settingsFlick", "themeCombo", "restoreConfigBackupButton", true,
+                     "openSettings");
+        verifyDialog("settingsDialog", "settingsFlick", "themeCombo", "settingsCloseButton", false,
                      "openSettings");
         verifyDialog("helpDialog", "helpFlick", "helpCloseButton", "helpCloseButton", false,
                      "toggleHelp");
@@ -560,6 +570,7 @@ private slots:
         backend.loadDemoData();
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errs) {
             for (const auto &e : errs)
@@ -1010,6 +1021,7 @@ private slots:
             const QString originalSrc = backend.translateConfig().value("srclang").toString();
             Theme theme(cfg.path());
             QQmlApplicationEngine engine;
+            engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
             engine.rootContext()->setContextProperty("translator", &translator);
             engine.rootContext()->setContextProperty("theme", &theme);
             engine.rootContext()->setContextProperty("backend", &backend);
@@ -1048,6 +1060,7 @@ private slots:
         Backend backend("", dir.path() + "/cfg", &picker);
         backend.loadDemoData();
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errs) {
             for (const auto &e : errs)
@@ -1184,6 +1197,7 @@ private slots:
         Backend backend("", dir.path() + "/cfg", &picker);
         backend.loadDemoData();
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -1308,6 +1322,7 @@ private slots:
         TranslatorRemover remover;
         remover.translator = &translator;
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QObject::connect(&translator, &Translator::changed, &engine,
                          &QQmlApplicationEngine::retranslate);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -1420,6 +1435,7 @@ private slots:
         Theme theme(cfg.path());
         Translator translator(langFile);
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QStringList warnings;
         QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errs) {
             for (const auto &e : errs)
@@ -1548,6 +1564,7 @@ private slots:
         TranslatorRemover remover;
         remover.translator = &translator;
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         QObject::connect(&translator, &Translator::changed, &engine,
                          &QQmlApplicationEngine::retranslate);
         engine.rootContext()->setContextProperty("translator", &translator);
@@ -1632,6 +1649,7 @@ private slots:
         Theme theme(cfg.path());
         Translator translator(langFile);
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
@@ -1727,6 +1745,7 @@ private slots:
         QVERIFY(backend.corruptStores().contains("config"));
         QVERIFY(backend.corruptStores().contains("upscale"));
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);

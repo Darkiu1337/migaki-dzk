@@ -2,6 +2,7 @@
 <RCC version="1.0">
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file>AppIcon.qml</file>
     <file>AppButton.qml</file>
     <file>AppComboBox.qml</file>
     <file>AppScrollBar.qml</file>

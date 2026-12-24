@@ -149,7 +149,7 @@ Item {
         implicitWidth: width
         implicitHeight: addHeader.implicitHeight + 10 + addFlick.height + topPadding + bottomPadding
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -157,7 +157,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
 
@@ -230,7 +230,7 @@ Item {
                 Layout.fillWidth: true
                 visible: Boolean(backend.addDraft.detail)
                 implicitHeight: detRow.implicitHeight + 12
-                radius: theme.radiusSm
+                radius: theme.controlRadius
                 color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
                 border.width: 1
                 border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
@@ -396,12 +396,13 @@ Item {
         modal: true
         focus: true
         padding: 18
+        readonly property real footerHeight: 12 + 1 + 12 + settingsFooter.implicitHeight
         readonly property real maxDialogHeight: Math.max(320, Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 500) - 64))
-        readonly property real maxContentHeight: Math.max(120, maxDialogHeight - topPadding - bottomPadding - settingsHeader.implicitHeight - 10)
+        readonly property real maxContentHeight: Math.max(120, maxDialogHeight - topPadding - bottomPadding - settingsHeader.implicitHeight - 10 - footerHeight)
         implicitWidth: width
-        implicitHeight: settingsHeader.implicitHeight + 10 + settingsFlick.height + topPadding + bottomPadding
+        implicitHeight: settingsHeader.implicitHeight + 10 + settingsFlick.height + footerHeight + topPadding + bottomPadding
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -409,7 +410,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
         onOpened: Qt.callLater(function() { themeCombo.forceActiveFocus() })
@@ -709,7 +710,7 @@ Item {
                 Layout.fillWidth: true
                 visible: backend.corruptStores.length > 0
                 implicitHeight: corruptLbl.implicitHeight + 16
-                radius: theme.radiusSm
+                radius: theme.controlRadius
                 color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.12)
                 border.width: 1
                 border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.45)
@@ -745,16 +746,30 @@ Item {
                 }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                Item { Layout.fillWidth: true }
-                AppButton {
-                    objectName: "settingsCloseButton"
-                    text: qsTr("Close")
-                    onClicked: settingsDialog.close()
-                }
             }
+        }
+
+        Rectangle {
+            id: settingsFooterDivider
+            anchors.top: settingsFlick.bottom
+            anchors.topMargin: 12
+            width: settingsDialog.availableWidth
+            height: 1
+            color: theme.borderSubtle
+        }
+
+        RowLayout {
+            id: settingsFooter
+            anchors.top: settingsFooterDivider.bottom
+            anchors.topMargin: 12
+            width: settingsDialog.availableWidth
+            LayoutMirroring.enabled: dialogs.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Item { Layout.fillWidth: true }
+            AppButton {
+                objectName: "settingsCloseButton"
+                text: qsTr("Close")
+                onClicked: settingsDialog.close()
             }
         }
         }
@@ -775,9 +790,9 @@ Item {
         implicitHeight: Math.min(glossCol.implicitHeight + topPadding + bottomPadding,
                                     Math.max(200, (Overlay.overlay ? Overlay.overlay.height : 500) - 24))
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
-        background: Rectangle { color: theme.surface; border.width: 1; border.color: theme.borderStrong; radius: theme.radiusLg; clip: true }
+        background: Rectangle { color: theme.surface; border.width: 1; border.color: theme.borderStrong; radius: theme.panelRadius; clip: true }
         property var draft: []
         property string newJa: ""
         property string newEn: ""
@@ -900,7 +915,7 @@ Item {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 200; Layout.minimumHeight: 140
-                radius: theme.radius; color: theme.background; border.width: 1; border.color: theme.border
+                radius: theme.controlRadius; color: theme.surfaceRecessed; border.width: 1; border.color: theme.borderSubtle
                 ListView {
                     id: glossList
                     objectName: "glossaryList"
@@ -1057,7 +1072,7 @@ Item {
         modal: true
         focus: true
         padding: 22
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -1065,7 +1080,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
 
@@ -1082,7 +1097,7 @@ Item {
                     Layout.fillWidth: true
                     text: qsTr("System Doctor")
                     font.pixelSize: theme.textSize + 4
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                 }
                 AppButton {
@@ -1098,30 +1113,47 @@ Item {
                 Layout.minimumHeight: 240
                 Layout.fillHeight: true
                 clip: true
-                radius: Math.min(4, theme.radius)
-                color: theme.surface
+                radius: theme.controlRadius
+                color: theme.surfaceRecessed
                 border.width: 1
-                border.color: theme.border
+                border.color: theme.borderSubtle
 
                 ListView {
+                    id: doctorList
                     anchors.fill: parent
                     anchors.margins: 8
                     clip: true
-                    spacing: 3
+                    spacing: 4
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: AppScrollBar { id: doctorSb }
                     model: backend.doctorRows
                     delegate: RowLayout {
                         required property var modelData
-                        width: ListView.view.width
+                        width: Math.max(0, ListView.view.width - doctorSb.gutter)
                         spacing: 8
 
-                        Label {
-                            text: modelData.status === "ok" ? "✓"
-                                  : modelData.status === "fail" ? "✗"
-                                  : modelData.status === "skip" ? "–" : "·"
-                            font.bold: true
-                            color: modelData.status === "ok" ? theme.success
-                                   : modelData.status === "fail" ? theme.danger
-                                   : modelData.status === "skip" ? theme.warning : theme.muted
+                        Item {
+                            Layout.preferredWidth: 14
+                            Layout.preferredHeight: 14
+                            Layout.alignment: Qt.AlignVCenter
+
+                            AppIcon {
+                                anchors.centerIn: parent
+                                visible: modelData.status === "ok" || modelData.status === "fail" || modelData.status === "skip"
+                                name: modelData.status === "ok" ? "check"
+                                      : (modelData.status === "fail" ? "x" : "alert")
+                                size: 13
+                                color: modelData.status === "ok" ? theme.success
+                                       : (modelData.status === "fail" ? theme.danger : theme.warning)
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                visible: modelData.status !== "ok" && modelData.status !== "fail" && modelData.status !== "skip"
+                                width: 4
+                                height: 4
+                                radius: 2
+                                color: theme.textMuted
+                            }
                         }
                         Label {
                             Layout.fillWidth: true
@@ -1168,7 +1200,7 @@ Item {
         implicitHeight: Math.min(threadCol.implicitHeight + topPadding + bottomPadding,
                                     Math.max(200, (Overlay.overlay ? Overlay.overlay.height : 500) - 24))
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -1176,7 +1208,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
         onOpened: Qt.callLater(function() { threadCancelButton.forceActiveFocus() })
@@ -1192,7 +1224,7 @@ Item {
             Label {
                 text: qsTr("Pick Dialogue Thread")
                 font.pixelSize: theme.textSize + 4
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1226,23 +1258,26 @@ Item {
                 Layout.minimumHeight: 220
                 Layout.fillHeight: true
                 clip: true
-                radius: Math.min(4, theme.radius)
-                color: theme.surface
+                radius: theme.controlRadius
+                color: theme.surfaceRecessed
                 border.width: 1
-                border.color: theme.border
+                border.color: theme.borderSubtle
 
                 ListView {
+                    id: threadList
                     anchors.fill: parent
                     anchors.margins: 6
                     clip: true
                     spacing: 4
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: AppScrollBar { id: threadSb }
                     model: backend.liveThreads
                     delegate: Rectangle {
                         required property var modelData
                         id: threadRow
-                        width: ListView.view.width
+                        width: Math.max(0, ListView.view.width - threadSb.gutter)
                         height: tCol.implicitHeight + 10
-                        radius: Math.min(4, theme.radius)
+                        radius: theme.controlRadius
                         color: modelData.current
                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
                                : theme.background
@@ -1287,7 +1322,7 @@ Item {
                             spacing: 2
                             Label {
                                 text: "#" + modelData.num + " " + (modelData.name || "") + " (" + modelData.n + ")"
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 2
                                 color: theme.accent
                             }
@@ -1338,7 +1373,7 @@ Item {
         padding: 22
         implicitHeight: promptCol.implicitHeight + topPadding + bottomPadding
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -1346,7 +1381,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
         onOpened: Qt.callLater(function() {
@@ -1367,7 +1402,7 @@ Item {
             Label {
                 text: backend.activePrompt.title || ""
                 font.pixelSize: theme.textSize + 3
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1412,7 +1447,7 @@ Item {
         padding: 22
         implicitHeight: deleteCol.implicitHeight + topPadding + bottomPadding
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -1420,7 +1455,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.6)
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
         onOpened: Qt.callLater(function() { deleteCancelButton.forceActiveFocus() })
@@ -1435,7 +1470,7 @@ Item {
             Label {
                 text: qsTr("Remove Game")
                 font.pixelSize: theme.textSize + 3
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1485,11 +1520,12 @@ Item {
         modal: true
         focus: true
         padding: 22
-        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - helpHeader.implicitHeight - 10)
+        readonly property real footerHeight: 12 + 1 + 12 + helpFooter.implicitHeight
+        readonly property real maxContentHeight: Math.max(120, (Overlay.overlay ? Overlay.overlay.height : 500) - 24 - topPadding - bottomPadding - helpHeader.implicitHeight - 10 - footerHeight)
         implicitWidth: width
-        implicitHeight: helpHeader.implicitHeight + 10 + helpFlick.height + topPadding + bottomPadding
+        implicitHeight: helpHeader.implicitHeight + 10 + helpFlick.height + footerHeight + topPadding + bottomPadding
         height: implicitHeight
-        Material.roundedScale: theme.radiusLg
+        Material.roundedScale: theme.panelRadius
         Overlay.modal: Rectangle { color: theme.scrim }
         enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
         exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -1497,7 +1533,7 @@ Item {
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
-            radius: theme.radiusLg
+            radius: theme.panelRadius
             clip: true
         }
         onOpened: Qt.callLater(function() { helpCloseButton.forceActiveFocus() })
@@ -1509,7 +1545,7 @@ Item {
             anchors.right: parent.right
             text: qsTr("Keyboard Shortcuts")
             font.pixelSize: theme.textSize + 3
-            font.bold: true
+            font.weight: Font.DemiBold
             color: theme.foreground
         }
 
@@ -1561,14 +1597,15 @@ Item {
                     Rectangle {
                         implicitWidth: 74
                         implicitHeight: 22
-                        radius: Math.min(3, theme.radius)
-                        color: theme.surface
+                        radius: Math.max(3, theme.controlRadius - 2)
+                        color: theme.surfaceRecessed
                         border.width: 1
-                        border.color: theme.border
+                        border.color: theme.borderSubtle
                         Label {
                             anchors.centerIn: parent
                             text: modelData.key
-                            font.bold: true
+                            font.family: theme.monoFont
+                            font.weight: Font.DemiBold
                             font.pixelSize: theme.textSize - 2
                             color: theme.accent
                         }
@@ -1582,17 +1619,31 @@ Item {
                 }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                Item { Layout.fillWidth: true }
-                AppButton {
-                    id: helpCloseButton
-                    objectName: "helpCloseButton"
-                    text: qsTr("Close")
-                    onClicked: helpDialog.close()
-                }
             }
+        }
+
+        Rectangle {
+            id: helpFooterDivider
+            anchors.top: helpFlick.bottom
+            anchors.topMargin: 12
+            width: helpDialog.availableWidth
+            height: 1
+            color: theme.borderSubtle
+        }
+
+        RowLayout {
+            id: helpFooter
+            anchors.top: helpFooterDivider.bottom
+            anchors.topMargin: 12
+            width: helpDialog.availableWidth
+            LayoutMirroring.enabled: dialogs.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Item { Layout.fillWidth: true }
+            AppButton {
+                id: helpCloseButton
+                objectName: "helpCloseButton"
+                text: qsTr("Close")
+                onClicked: helpDialog.close()
             }
         }
         }

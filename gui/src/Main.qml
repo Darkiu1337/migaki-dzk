@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Window
 
 ApplicationWindow {
     id: win
@@ -104,6 +105,7 @@ ApplicationWindow {
     Shortcut { sequence: "N"; enabled: win.shortcutsEnabled; onActivated: dialogs.openAdd() }
     Shortcut { sequence: "D"; enabled: win.shortcutsEnabled; onActivated: dialogs.openDoctor() }
     Shortcut { sequence: ","; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
+    Shortcut { sequence: "Ctrl+,"; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
     Shortcut { sequence: "/"; enabled: win.shortcutsEnabled; onActivated: searchField.forceActiveFocus() }
     Shortcut { sequence: "Up"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(-1) }
     Shortcut { sequence: "Down"; enabled: win.activationShortcutsEnabled; onActivated: backend.selectRelative(1) }
@@ -173,11 +175,12 @@ ApplicationWindow {
                                 objectName: "gameList"
                                 anchors.fill: parent
                                 clip: true
+                                pixelAligned: true
                                 spacing: 4
                                 cacheBuffer: 300
                                 model: backend.gamesModel
 
-                                contentWidth: width - gameListSb.gutter
+                                contentWidth: width
                                 ScrollBar.vertical: AppScrollBar { id: gameListSb }
 
                                 delegate: Item {
@@ -233,16 +236,17 @@ ApplicationWindow {
 
                                     Rectangle {
                                         anchors.fill: parent
-                                        radius: theme.radius
+                                        radius: theme.controlRadius
                                         color: rowDelegate.isSelected
                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.12)
-                                               : (rowHover.hovered ? theme.surfaceRaised : "transparent")
+                                               : (rowHover.hovered ? theme.surfaceHover
+                                                                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                                         border.width: (rowDelegate.activeFocus || rowDelegate.isSelected) ? (rowDelegate.activeFocus ? 2 : 1) : 1
                                         border.color: rowDelegate.activeFocus
                                                       ? theme.accent
                                                       : (rowDelegate.isSelected
                                                          ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                                                         : (rowHover.hovered ? theme.border : "transparent"))
+                                                         : (rowHover.hovered ? theme.borderSubtle : "transparent"))
 
                                         // Signature accent active indicator pill
                                         Rectangle {
@@ -263,12 +267,12 @@ ApplicationWindow {
                                             anchors.left: parent.left
                                             anchors.leftMargin: 11
                                             anchors.verticalCenter: parent.verticalCenter
-                                            radius: theme.radiusSm
-                                            color: rowDelegate.isSelected ? theme.surfaceHover : theme.surface
+                                            radius: theme.controlRadius
+                                            color: rowDelegate.isSelected ? theme.surfaceElevated : theme.surface
                                             border.width: 1
                                             border.color: rowDelegate.isSelected
                                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                                                          : theme.border
+                                                          : theme.borderSubtle
 
                                             Image {
                                                 anchors.fill: parent
@@ -276,6 +280,8 @@ ApplicationWindow {
                                                 source: rowDelegate.icon
                                                 sourceSize.width: 64
                                                 sourceSize.height: 64
+                                                smooth: true
+                                                mipmap: true
                                                 asynchronous: true
                                                 cache: true
                                                 fillMode: Image.PreserveAspectFit
@@ -425,6 +431,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 42
                         color: theme.sidebar
+                        clip: true
 
                         RowLayout {
                             anchors.fill: parent
@@ -466,6 +473,7 @@ ApplicationWindow {
                             AppButton {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
                                 compact: win.width < 760
+                                iconName: "sliders"
                                 text: qsTr("Live Editor")
                                 onClicked: dialogs.openLiveEditor()
                             }
@@ -474,13 +482,15 @@ ApplicationWindow {
                                 objectName: "addGameButton"
                                 primary: true
                                 compact: win.width < 760
-                                text: qsTr("+ Add Game")
+                                iconName: "plus"
+                                text: qsTr("Add Game")
                                 onClicked: dialogs.openAdd()
                             }
 
                             AppButton {
                                 ghost: true
                                 compact: win.width < 760
+                                iconName: "wrench"
                                 text: qsTr("Doctor")
                                 onClicked: dialogs.openDoctor()
                             }
@@ -488,6 +498,7 @@ ApplicationWindow {
                             AppButton {
                                 ghost: true
                                 compact: win.width < 760
+                                iconName: "settings"
                                 text: qsTr("Settings")
                                 onClicked: dialogs.openSettings()
                             }
@@ -495,7 +506,9 @@ ApplicationWindow {
                             AppButton {
                                 ghost: true
                                 compact: win.width < 760
-                                text: "?"
+                                iconName: "help"
+                                accessibleName: qsTr("Keyboard Shortcuts")
+                                tooltip: qsTr("Show or hide shortcuts")
                                 onClicked: dialogs.toggleHelp()
                             }
                         }
@@ -523,8 +536,11 @@ ApplicationWindow {
                         Image {
                             Layout.alignment: Qt.AlignHCenter
                             source: "qrc:/migaki.svg"
-                            sourceSize.width: 44
-                            sourceSize.height: 44
+                            readonly property int renderPx: Math.round(44 * Math.max(2, Screen.devicePixelRatio || 1))
+                            sourceSize.width: renderPx
+                            sourceSize.height: renderPx
+                            smooth: true
+                            mipmap: true
                             Layout.preferredWidth: 44
                             Layout.preferredHeight: 44
                         }
@@ -532,13 +548,14 @@ ApplicationWindow {
                             Layout.alignment: Qt.AlignHCenter
                             text: "Migaki"
                             font.pixelSize: theme.textSize + 5
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             color: theme.foreground
                         }
                         AppButton {
                             Layout.alignment: Qt.AlignHCenter
                             primary: true
-                            text: qsTr("+ Add Game")
+                            iconName: "plus"
+                            text: qsTr("Add Game")
                             onClicked: dialogs.openAdd()
                         }
                     }
@@ -586,8 +603,8 @@ ApplicationWindow {
                                         Rectangle {
                                             Layout.preferredWidth: heroCol.stacked ? 38 : 44
                                             Layout.preferredHeight: heroCol.stacked ? 38 : 44
-                                            radius: theme.radius
-                                            color: theme.surfaceRaised
+                                            radius: theme.controlRadius
+                                            color: theme.surfaceElevated
                                             border.width: 1
                                             border.color: theme.borderStrong
 
@@ -597,6 +614,8 @@ ApplicationWindow {
                                                 source: win.curGame.icon || ""
                                                 sourceSize.width: 80
                                                 sourceSize.height: 80
+                                                smooth: true
+                                                mipmap: true
                                                 asynchronous: true
                                                 cache: true
                                                 fillMode: Image.PreserveAspectFit
@@ -702,6 +721,7 @@ ApplicationWindow {
                                             primary: !thisRunning
                                             danger: thisRunning
                                             enabled: !backend.running || thisRunning
+                                            iconName: thisRunning ? "square" : "play"
                                             text: thisRunning ? qsTr("Stop") : qsTr("Play")
                                             tooltip: backend.running && !thisRunning
                                                      ? qsTr("Another game is running.")
@@ -712,6 +732,7 @@ ApplicationWindow {
                                         AppButton {
                                             visible: Boolean(win.curGame.translate && win.curGame.translate.enabled === "1")
                                             enabled: !backend.running
+                                            iconName: "globe"
                                             text: qsTr("Translate")
                                             tooltip: backend.running ? qsTr("Stop the running game first.") : ""
                                             onClicked: backend.launchSelected("translate")
@@ -720,6 +741,7 @@ ApplicationWindow {
                                         AppButton {
                                             objectName: "abButton"
                                             enabled: !backend.running
+                                            iconName: "split"
                                             text: qsTr("A/B")
                                             tooltip: backend.running
                                                      ? qsTr("Stop the running game first.")
@@ -729,12 +751,14 @@ ApplicationWindow {
 
                                         AppButton {
                                             objectName: "folderButton"
+                                            iconName: "folder"
                                             text: qsTr("Folder")
                                             onClicked: backend.openGameFolder()
                                         }
 
                                         AppButton {
                                             objectName: "removeButton"
+                                            iconName: "trash"
                                             text: qsTr("Remove")
                                             onClicked: dialogs.openDeleteConfirm()
                                         }
@@ -749,7 +773,7 @@ ApplicationWindow {
                                     Layout.rightMargin: detailPane.width < 560 ? 14 : 20
                                     Layout.bottomMargin: 8
                                     implicitHeight: missRow.implicitHeight + 16
-                                    radius: theme.radius
+                                    radius: theme.controlRadius
                                     color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.12)
                                     border.width: 1
                                     border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.45)
@@ -773,92 +797,113 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // --- Clean Modern Underline Tab Strip ---
-                                RowLayout {
+                                // --- Recessed Segmented Tab Strip (horizontally scrollable when narrow) ---
+                                Flickable {
+                                    id: tabStripFlick
                                     Layout.fillWidth: true
                                     Layout.leftMargin: detailPane.width < 560 ? 14 : 20
                                     Layout.rightMargin: detailPane.width < 560 ? 14 : 20
-                                    spacing: heroCol.compactTabs ? 2 : 4
+                                    Layout.bottomMargin: 10
+                                    implicitHeight: 34
+                                    height: 34
+                                    contentWidth: tabTrack.implicitWidth
+                                    contentHeight: height
+                                    clip: true
+                                    interactive: contentWidth > width
+                                    boundsBehavior: Flickable.StopAtBounds
 
-                                    Repeater {
-                                        model: [
-                                            { idx: 0, title: qsTr("Shaders & Upscale") },
-                                            { idx: 1, title: qsTr("Runner Tools") },
-                                            { idx: 2, title: qsTr("System & Translation") },
-                                            { idx: 3, title: qsTr("Logs & Command") }
-                                        ]
-                                        Item {
-                                            objectName: "detailTab_" + modelData.idx
-                                            required property var modelData
-                                            readonly property bool active: win.activeTab === modelData.idx
-                                            Layout.minimumWidth: 0
-                                            implicitWidth: tabLbl.implicitWidth + (heroCol.compactTabs ? 14 : 22)
-                                            implicitHeight: 34
-                                            activeFocusOnTab: true
-                                            Accessible.role: Accessible.PageTab
-                                            Accessible.name: modelData.title
-                                            Accessible.selected: active
-                                            Accessible.focusable: true
-                                            Keys.onReturnPressed: function(event) {
-                                                win.activeTab = modelData.idx
-                                                event.accepted = true
-                                            }
-                                            Keys.onEnterPressed: function(event) {
-                                                win.activeTab = modelData.idx
-                                                event.accepted = true
-                                            }
-                                            Keys.onSpacePressed: function(event) {
-                                                win.activeTab = modelData.idx
-                                                event.accepted = true
-                                            }
+                                    Rectangle {
+                                        id: tabTrack
+                                        implicitWidth: tabRow.implicitWidth + 6
+                                        width: implicitWidth
+                                        height: 34
+                                        radius: theme.controlRadius
+                                        color: theme.surfaceRecessed
+                                        border.width: 1
+                                        border.color: theme.borderSubtle
 
-                                            Rectangle {
-                                                anchors.fill: parent
-                                                anchors.topMargin: 2
-                                                anchors.bottomMargin: 4
-                                                radius: theme.radiusSm
-                                                color: tabHover.hovered && !active ? theme.surfaceRaised : "transparent"
-                                                border.width: activeFocus ? 1 : 0
-                                                border.color: theme.accent
-                                            }
+                                        Row {
+                                            id: tabRow
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            x: 3
+                                            spacing: 2
 
-                                            Label {
-                                                id: tabLbl
-                                                anchors.centerIn: parent
-                                                anchors.verticalCenterOffset: -1
-                                                width: Math.min(implicitWidth, parent.width - 8)
-                                                horizontalAlignment: Text.AlignHCenter
-                                                elide: Text.ElideRight
-                                                text: modelData.title
-                                                font.pixelSize: heroCol.compactTabs ? (theme.textSize - 2) : (theme.textSize - 1)
-                                                font.weight: active ? Font.DemiBold : Font.Medium
-                                                color: active ? theme.foreground : (tabHover.hovered ? theme.foreground : theme.muted)
-                                            }
+                                            Repeater {
+                                                model: [
+                                                    { idx: 0, title: qsTr("Shaders & Upscale") },
+                                                    { idx: 1, title: qsTr("Runner Tools") },
+                                                    { idx: 2, title: qsTr("System & Translation") },
+                                                    { idx: 3, title: qsTr("Logs & Command") }
+                                                ]
+                                                Item {
+                                                    objectName: "detailTab_" + modelData.idx
+                                                    required property var modelData
+                                                    readonly property bool active: win.activeTab === modelData.idx
+                                                    width: tabLbl.implicitWidth + (heroCol.compactTabs ? 16 : 22)
+                                                    height: 28
+                                                    activeFocusOnTab: true
+                                                    Accessible.role: Accessible.PageTab
+                                                    Accessible.name: modelData.title
+                                                    Accessible.selected: active
+                                                    Accessible.focusable: true
+                                                    Keys.onReturnPressed: function(event) {
+                                                        win.activeTab = modelData.idx
+                                                        event.accepted = true
+                                                    }
+                                                    Keys.onEnterPressed: function(event) {
+                                                        win.activeTab = modelData.idx
+                                                        event.accepted = true
+                                                    }
+                                                    Keys.onSpacePressed: function(event) {
+                                                        win.activeTab = modelData.idx
+                                                        event.accepted = true
+                                                    }
 
-                                            Rectangle {
-                                                visible: active
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.leftMargin: 6
-                                                anchors.rightMargin: 6
-                                                anchors.bottom: parent.bottom
-                                                height: 2
-                                                radius: 1
-                                                color: theme.accent
-                                            }
+                                                    Rectangle {
+                                                        anchors.fill: parent
+                                                        radius: Math.max(4, theme.controlRadius - 2)
+                                                        color: active
+                                                               ? theme.surfaceElevated
+                                                               : (tabHover.hovered ? theme.surfaceHover
+                                                                                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                                        border.width: activeFocus ? 2 : (active ? 1 : 0)
+                                                        border.color: activeFocus ? theme.accent : theme.borderStrong
 
-                                            HoverHandler {
-                                                id: tabHover
-                                                cursorShape: Qt.PointingHandCursor
-                                            }
-                                            TapHandler {
-                                                onTapped: {
-                                                    win.activeTab = modelData.idx
+                                                        Rectangle {
+                                                            visible: active
+                                                            anchors.horizontalCenter: parent.horizontalCenter
+                                                            anchors.bottom: parent.bottom
+                                                            anchors.bottomMargin: 2
+                                                            width: Math.max(14, parent.width - 20)
+                                                            height: 2
+                                                            radius: 1
+                                                            color: theme.accent
+                                                        }
+                                                    }
+
+                                                    Label {
+                                                        id: tabLbl
+                                                        anchors.centerIn: parent
+                                                        anchors.verticalCenterOffset: active ? -1 : 0
+                                                        text: modelData.title
+                                                        font.pixelSize: heroCol.compactTabs ? (theme.textSize - 2) : (theme.textSize - 1)
+                                                        font.weight: active ? Font.DemiBold : Font.Medium
+                                                        color: active ? theme.foreground : (tabHover.hovered ? theme.foreground : theme.textSecondary)
+                                                    }
+
+                                                    HoverHandler {
+                                                        id: tabHover
+                                                        cursorShape: Qt.PointingHandCursor
+                                                    }
+                                                    TapHandler {
+                                                        onTapped: {
+                                                            win.activeTab = modelData.idx
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                    Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                 }
                             }
                         }
@@ -970,27 +1015,39 @@ ApplicationWindow {
                                     anchors.margins: 14
                                     spacing: 10
 
-                                    // --- Split Row: Shaders (left) | Upscale (right) ---
-                                    RowLayout {
+                                    // --- Split Grid: Shaders | Upscale (stacks vertically when narrow) ---
+                                    GridLayout {
+                                        id: visSplit
+                                        readonly property bool verticalStack: detailPane.width < 680
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        spacing: 12
+                                        columns: verticalStack ? 1 : 2
+                                        columnSpacing: 12
+                                        rowSpacing: 10
 
-                                        // LEFT HALF: Shaders
+                                        // LEFT / TOP: Shaders
                                         Rectangle {
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            Layout.preferredWidth: visTab.shadersOn
-                                                                   ? (visTab.upscaleOn ? 52 : 68)
-                                                                   : (visTab.upscaleOn ? 32 : 50)
-                                            radius: theme.radiusLg
+                                            Layout.preferredWidth: visSplit.verticalStack
+                                                                   ? -1
+                                                                   : (visTab.shadersOn
+                                                                      ? (visTab.upscaleOn ? 52 : 68)
+                                                                      : (visTab.upscaleOn ? 32 : 50))
+                                            Layout.preferredHeight: visSplit.verticalStack
+                                                                    ? (visTab.shadersOn ? 56 : 22)
+                                                                    : -1
+                                            Layout.minimumHeight: visSplit.verticalStack
+                                                                  ? (visTab.shadersOn ? 140 : 68)
+                                                                  : 0
+                                            radius: theme.panelRadius
                                             color: theme.surface
                                             border.width: 1
                                             border.color: visTab.shadersOn
-                                                          ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
-                                                          : theme.border
+                                                          ? Qt.tint(theme.surface, Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.38))
+                                                          : Qt.tint(theme.surface, theme.borderSubtle)
 
-                                            Behavior on border.color { ColorAnimation { duration: 85 } }
+                                            Behavior on border.color { ColorAnimation { duration: 95 } }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -1066,14 +1123,14 @@ ApplicationWindow {
 
                                                                 Layout.fillWidth: true
                                                                 implicitHeight: sfCol.implicitHeight
-                                                                radius: theme.radius
+                                                                radius: theme.controlRadius
                                                                 color: theme.background
                                                                 border.width: sfHeader.activeFocus ? 2 : 1
                                                                 border.color: sfHeader.activeFocus
                                                                               ? theme.accent
                                                                               : (containsActive
                                                                                  ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.5)
-                                                                                 : theme.border)
+                                                                                 : theme.borderSubtle)
 
                                                                 ColumnLayout {
                                                                     id: sfCol
@@ -1089,13 +1146,13 @@ ApplicationWindow {
                                                                         Layout.topMargin: 1
                                                                         Layout.bottomMargin: shaderFamilyBox.isOpen ? 0 : 1
                                                                         implicitHeight: 38
-                                                                        topLeftRadius: Math.max(0, theme.radius - 1)
-                                                                        topRightRadius: Math.max(0, theme.radius - 1)
-                                                                        bottomLeftRadius: shaderFamilyBox.isOpen ? 0 : Math.max(0, theme.radius - 1)
-                                                                        bottomRightRadius: shaderFamilyBox.isOpen ? 0 : Math.max(0, theme.radius - 1)
+                                                                        topLeftRadius: Math.max(0, theme.controlRadius - 1)
+                                                                        topRightRadius: Math.max(0, theme.controlRadius - 1)
+                                                                        bottomLeftRadius: shaderFamilyBox.isOpen ? 0 : Math.max(0, theme.controlRadius - 1)
+                                                                        bottomRightRadius: shaderFamilyBox.isOpen ? 0 : Math.max(0, theme.controlRadius - 1)
                                                                         color: sfHeaderHover.hovered
-                                                                               ? theme.surfaceRaised
-                                                                               : "transparent"
+                                                                               ? theme.surfaceHover
+                                                                               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
                                                                         activeFocusOnTab: true
                                                                         Accessible.role: Accessible.Button
                                                                         Accessible.name: visTab.shaderFamilyLabel(shaderFamilyBox.famKey)
@@ -1130,25 +1187,14 @@ ApplicationWindow {
                                                                             anchors.rightMargin: 11
                                                                             spacing: 9
 
-                                                                            Item {
-                                                                                Layout.preferredWidth: 11
-                                                                                Layout.preferredHeight: 11
+                                                                            AppIcon {
+                                                                                name: "chevron-right"
+                                                                                size: 13
+                                                                                Layout.preferredWidth: 13
+                                                                                Layout.preferredHeight: 13
                                                                                 rotation: shaderFamilyBox.isOpen ? 90 : 0
-                                                                                readonly property color col: shaderFamilyBox.containsActive ? theme.accent : theme.muted
-                                                                                Rectangle {
-                                                                                    width: 6; height: 1.6; radius: 0.8
-                                                                                    color: parent.col; antialiasing: true
-                                                                                    anchors.centerIn: parent
-                                                                                    anchors.verticalCenterOffset: -1.55
-                                                                                    rotation: 45
-                                                                                }
-                                                                                Rectangle {
-                                                                                    width: 6; height: 1.6; radius: 0.8
-                                                                                    color: parent.col; antialiasing: true
-                                                                                    anchors.centerIn: parent
-                                                                                    anchors.verticalCenterOffset: 1.55
-                                                                                    rotation: -45
-                                                                                }
+                                                                                Behavior on rotation { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                                                                color: shaderFamilyBox.containsActive ? theme.accent : theme.textMuted
                                                                             }
 
                                                                             Label {
@@ -1236,10 +1282,10 @@ ApplicationWindow {
                                                         anchors.centerIn: parent
                                                         implicitWidth: shOffLbl.implicitWidth + 24
                                                         implicitHeight: 30
-                                                        radius: 15
-                                                        color: theme.background
+                                                        radius: theme.controlRadius
+                                                        color: theme.surfaceRecessed
                                                         border.width: 1
-                                                        border.color: theme.border
+                                                        border.color: theme.borderSubtle
                                                         Label {
                                                             id: shOffLbl
                                                             anchors.centerIn: parent
@@ -1253,21 +1299,29 @@ ApplicationWindow {
                                             }
                                         }
 
-                                        // RIGHT HALF: Upscale
+                                        // RIGHT / BOTTOM: Upscale
                                         Rectangle {
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
-                                            Layout.preferredWidth: visTab.upscaleOn
-                                                                   ? (visTab.shadersOn ? 48 : 68)
-                                                                   : (visTab.shadersOn ? 32 : 50)
-                                            radius: theme.radiusLg
+                                            Layout.preferredWidth: visSplit.verticalStack
+                                                                   ? -1
+                                                                   : (visTab.upscaleOn
+                                                                      ? (visTab.shadersOn ? 48 : 68)
+                                                                      : (visTab.shadersOn ? 32 : 50))
+                                            Layout.preferredHeight: visSplit.verticalStack
+                                                                    ? (visTab.upscaleOn ? 56 : 22)
+                                                                    : -1
+                                            Layout.minimumHeight: visSplit.verticalStack
+                                                                  ? (visTab.upscaleOn ? 140 : 68)
+                                                                  : 0
+                                            radius: theme.panelRadius
                                             color: theme.surface
                                             border.width: 1
                                             border.color: visTab.upscaleOn
-                                                          ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.42)
-                                                          : theme.border
+                                                          ? Qt.tint(theme.surface, Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.42))
+                                                          : Qt.tint(theme.surface, theme.borderSubtle)
 
-                                            Behavior on border.color { ColorAnimation { duration: 85 } }
+                                            Behavior on border.color { ColorAnimation { duration: 95 } }
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -1308,7 +1362,7 @@ ApplicationWindow {
                                                     Layout.fillWidth: true
                                                     visible: !backend.gamescopeInstalled
                                                     implicitHeight: gsWarn.implicitHeight + 12
-                                                    radius: theme.radiusSm
+                                                    radius: theme.controlRadius
                                                     color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.14)
                                                     border.width: 1
                                                     border.color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.5)
@@ -1396,14 +1450,14 @@ ApplicationWindow {
 
                                                                     Layout.fillWidth: true
                                                                     implicitHeight: ufCol.implicitHeight
-                                                                    radius: theme.radius
+                                                                    radius: theme.controlRadius
                                                                     color: theme.background
                                                                     border.width: ufHeader.activeFocus ? 2 : 1
                                                                     border.color: ufHeader.activeFocus
                                                                                   ? theme.accentSecondary
                                                                                   : (containsActive
                                                                                      ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.55)
-                                                                                     : theme.border)
+                                                                                     : theme.borderSubtle)
 
                                                                     ColumnLayout {
                                                                         id: ufCol
@@ -1418,13 +1472,13 @@ ApplicationWindow {
                                                                             Layout.topMargin: 1
                                                                             Layout.bottomMargin: upFamilyBox.isOpen ? 0 : 1
                                                                             implicitHeight: 38
-                                                                            topLeftRadius: Math.max(0, theme.radius - 1)
-                                                                            topRightRadius: Math.max(0, theme.radius - 1)
-                                                                            bottomLeftRadius: upFamilyBox.isOpen ? 0 : Math.max(0, theme.radius - 1)
-                                                                            bottomRightRadius: upFamilyBox.isOpen ? 0 : Math.max(0, theme.radius - 1)
+                                                                            topLeftRadius: Math.max(0, theme.controlRadius - 1)
+                                                                            topRightRadius: Math.max(0, theme.controlRadius - 1)
+                                                                            bottomLeftRadius: upFamilyBox.isOpen ? 0 : Math.max(0, theme.controlRadius - 1)
+                                                                            bottomRightRadius: upFamilyBox.isOpen ? 0 : Math.max(0, theme.controlRadius - 1)
                                                                             color: ufHeaderHover.hovered
-                                                                                   ? theme.surfaceRaised
-                                                                                   : "transparent"
+                                                                                   ? theme.surfaceHover
+                                                                                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0)
                                                                             activeFocusOnTab: true
                                                                             Accessible.role: Accessible.Button
                                                                             Accessible.name: visTab.upscaleFamilyLabel(upFamilyBox.famKey)
@@ -1459,25 +1513,14 @@ ApplicationWindow {
                                                                                 anchors.rightMargin: 11
                                                                                 spacing: 9
 
-                                                                                Item {
-                                                                                    Layout.preferredWidth: 11
-                                                                                    Layout.preferredHeight: 11
+                                                                                AppIcon {
+                                                                                    name: "chevron-right"
+                                                                                    size: 13
+                                                                                    Layout.preferredWidth: 13
+                                                                                    Layout.preferredHeight: 13
                                                                                     rotation: upFamilyBox.isOpen ? 90 : 0
-                                                                                    readonly property color col: upFamilyBox.containsActive ? theme.accentSecondary : theme.muted
-                                                                                    Rectangle {
-                                                                                        width: 6; height: 1.6; radius: 0.8
-                                                                                        color: parent.col; antialiasing: true
-                                                                                        anchors.centerIn: parent
-                                                                                        anchors.verticalCenterOffset: -1.55
-                                                                                        rotation: 45
-                                                                                    }
-                                                                                    Rectangle {
-                                                                                        width: 6; height: 1.6; radius: 0.8
-                                                                                        color: parent.col; antialiasing: true
-                                                                                        anchors.centerIn: parent
-                                                                                        anchors.verticalCenterOffset: 1.55
-                                                                                        rotation: -45
-                                                                                    }
+                                                                                    Behavior on rotation { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                                                                                    color: upFamilyBox.containsActive ? theme.accentSecondary : theme.textMuted
                                                                                 }
 
                                                                                 Label {
@@ -1545,16 +1588,16 @@ ApplicationWindow {
 
                                                                                     Layout.fillWidth: true
                                                                                     implicitHeight: 34
-                                                                                    radius: theme.radiusSm
+                                                                                    radius: theme.controlRadius
                                                                                     color: sel
                                                                                            ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, theme.light ? 0.14 : 0.16)
-                                                                                           : (upOptHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
+                                                                                           : (upOptHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
                                                                                     border.width: upOptRow.activeFocus ? 2 : 1
                                                                                     border.color: upOptRow.activeFocus
                                                                                                   ? theme.accentSecondary
                                                                                                   : (sel
                                                                                                      ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.65)
-                                                                                                     : (upOptHover.hovered ? theme.borderStrong : theme.border))
+                                                                                                     : (upOptHover.hovered ? theme.borderStrong : theme.borderSubtle))
                                                                                     activeFocusOnTab: true
                                                                                     Accessible.role: Accessible.RadioButton
                                                                                     Accessible.name: visTab.localizedUpscaleOption(modelData.value, modelData.label)
@@ -1669,10 +1712,10 @@ ApplicationWindow {
                                                         Rectangle {
                                                             Layout.fillWidth: true
                                                             implicitHeight: obsCol.implicitHeight + 16
-                                                            radius: theme.radius
-                                                            color: theme.background
+                                                            radius: theme.controlRadius
+                                                            color: theme.surfaceRecessed
                                                             border.width: 1
-                                                            border.color: theme.border
+                                                            border.color: theme.borderSubtle
 
                                                             ColumnLayout {
                                                                 id: obsCol
@@ -1729,10 +1772,10 @@ ApplicationWindow {
                                                         anchors.centerIn: parent
                                                         implicitWidth: upOffLbl.implicitWidth + 24
                                                         implicitHeight: 30
-                                                        radius: 15
-                                                        color: theme.background
+                                                        radius: theme.controlRadius
+                                                        color: theme.surfaceRecessed
                                                         border.width: 1
-                                                        border.color: theme.border
+                                                        border.color: theme.borderSubtle
                                                         Label {
                                                             id: upOffLbl
                                                             anchors.centerIn: parent
@@ -1749,20 +1792,21 @@ ApplicationWindow {
 
                                     // --- Frame Cap (Off by default) ---
                                     // MangoHud moved to Runner Tools; the cap control is
-                                    // centered here instead of sharing a row with it.
+                                    // centered here and wraps cleanly when narrow.
                                     Rectangle {
                                         id: perfCard
                                         Layout.fillWidth: true
                                         implicitHeight: perfGrid.implicitHeight + 18
-                                        radius: theme.radiusLg
+                                        radius: theme.panelRadius
                                         color: theme.surface
                                         border.width: 1
-                                        border.color: theme.border
+                                        border.color: theme.borderSubtle
+                                        clip: true
 
                                         readonly property bool compactPills: detailPane.width < 660
                                         readonly property bool stacked: detailPane.width < (fpsTrack.implicitWidth + (customFpsBox.visible ? 66 : 0) + 170)
 
-                                        RowLayout {
+                                        GridLayout {
                                             id: perfGrid
                                             objectName: "fpsRow"
                                             anchors.fill: parent
@@ -1770,7 +1814,9 @@ ApplicationWindow {
                                             anchors.rightMargin: 14
                                             anchors.topMargin: 9
                                             anchors.bottomMargin: 9
-                                            spacing: 8
+                                            columns: perfCard.stacked ? 1 : 3
+                                            columnSpacing: 8
+                                            rowSpacing: 6
 
                                             Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !perfCard.stacked }
 
@@ -1802,28 +1848,35 @@ ApplicationWindow {
                                                 }
                                             }
 
-                                            // Keep the controls at their natural width so the
-                                            // outer spacers can center them in the card.
-                                            RowLayout {
-                                                Layout.fillWidth: false
-                                                spacing: 8
+                                            // Keep the controls centered when wide and stacked vertically when narrow.
+                                            GridLayout {
+                                                Layout.fillWidth: perfCard.stacked
+                                                Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                                                columns: perfCard.stacked ? 1 : 2
+                                                columnSpacing: 8
+                                                rowSpacing: 6
 
                                                 Label {
+                                                    Layout.alignment: perfCard.stacked ? Qt.AlignHCenter : Qt.AlignVCenter
                                                     text: qsTr("FPS Cap")
                                                     font.weight: Font.DemiBold
                                                     font.pixelSize: theme.textSize - 1
                                                     color: theme.foreground
                                                 }
 
+                                                RowLayout {
+                                                    Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                                                    spacing: 6
+
                                                 // Segmented pill track for FPS options
                                                 Rectangle {
                                                     id: fpsTrack
                                                     implicitWidth: fpsTrackRow.implicitWidth + 6
                                                     implicitHeight: 30
-                                                    radius: theme.radiusSm
-                                                    color: theme.background
+                                                    radius: theme.controlRadius
+                                                    color: theme.surfaceRecessed
                                                     border.width: 1
-                                                    border.color: theme.border
+                                                    border.color: theme.borderSubtle
 
                                                     RowLayout {
                                                         id: fpsTrackRow
@@ -1836,10 +1889,13 @@ ApplicationWindow {
                                                                 id: fpsPill
                                                                 required property string modelData
                                                                 readonly property bool sel: !perfGrid.customFpsEditing && perfGrid.curFps === modelData
-                                                                implicitWidth: fpsLbl.implicitWidth + (perfCard.compactPills ? 10 : 14)
+                                                                implicitWidth: fpsLbl.implicitWidth + (perfCard.compactPills ? 8 : 14)
                                                                 implicitHeight: 24
-                                                                radius: Math.max(4, theme.radiusSm - 2)
-                                                                color: sel ? theme.accent : (fpsHover.hovered ? theme.surfaceRaised : "transparent")
+                                                                radius: Math.max(3, theme.controlRadius - 2)
+                                                                color: sel
+                                                                       ? theme.accent
+                                                                       : (fpsHover.hovered ? theme.surfaceHover
+                                                                                           : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                                                                 border.width: fpsPill.activeFocus ? 1 : 0
                                                                 border.color: theme.accent
                                                                 activeFocusOnTab: true
@@ -1877,7 +1933,7 @@ ApplicationWindow {
                                                                           : (modelData === "vsync" ? qsTr("VSync") : modelData)
                                                                     font.pixelSize: theme.textSize - 2
                                                                     font.weight: sel ? Font.DemiBold : Font.Medium
-                                                                    color: sel ? theme.accentForeground : (fpsHover.hovered ? theme.foreground : theme.muted)
+                                                                    color: sel ? theme.accentForeground : (fpsHover.hovered ? theme.foreground : theme.textSecondary)
                                                                 }
                                                             }
                                                         }
@@ -1895,10 +1951,13 @@ ApplicationWindow {
                                                                     customFpsField.selectAll()
                                                                 })
                                                             }
-                                                            implicitWidth: customFpsLbl.implicitWidth + (perfCard.compactPills ? 10 : 14)
+                                                            implicitWidth: customFpsLbl.implicitWidth + (perfCard.compactPills ? 8 : 14)
                                                             implicitHeight: 24
-                                                            radius: Math.max(4, theme.radiusSm - 2)
-                                                            color: sel ? theme.accent : (customFpsHover.hovered ? theme.surfaceRaised : "transparent")
+                                                            radius: Math.max(3, theme.controlRadius - 2)
+                                                            color: sel
+                                                                   ? theme.accent
+                                                                   : (customFpsHover.hovered ? theme.surfaceHover
+                                                                                             : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                                                             border.width: customFpsPill.activeFocus ? 1 : 0
                                                             border.color: theme.accent
                                                             activeFocusOnTab: true
@@ -1927,7 +1986,7 @@ ApplicationWindow {
                                                                 text: qsTr("Custom")
                                                                 font.pixelSize: theme.textSize - 2
                                                                 font.weight: customFpsPill.sel ? Font.DemiBold : Font.Medium
-                                                                color: customFpsPill.sel ? theme.accentForeground : (customFpsHover.hovered ? theme.foreground : theme.muted)
+                                                                color: customFpsPill.sel ? theme.accentForeground : (customFpsHover.hovered ? theme.foreground : theme.textSecondary)
                                                             }
                                                         }
                                                     }
@@ -1938,8 +1997,8 @@ ApplicationWindow {
                                                     visible: perfGrid.isCustomFps || perfGrid.customFpsEditing
                                                     Layout.preferredWidth: 58
                                                     implicitHeight: 28
-                                                    radius: theme.radiusSm
-                                                    color: theme.background
+                                                    radius: theme.controlRadius
+                                                    color: theme.surfaceRecessed
                                                     border.width: 1
                                                     border.color: customFpsField.activeFocus ? theme.accent : theme.borderStrong
 
@@ -1978,6 +2037,7 @@ ApplicationWindow {
                                                         }
                                                     }
                                                 }
+                                                }
                                             }
 
                                             Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !perfCard.stacked }
@@ -2013,7 +2073,7 @@ ApplicationWindow {
                                             restoreMode: Binding.RestoreNone
                                         }
 
-                                        contentWidth: width - toolsSb.gutter
+                                        contentWidth: width
                                         contentHeight: toolsPane.implicitHeight + 28
                                         clip: true
                                         boundsBehavior: Flickable.StopAtBounds
@@ -2025,6 +2085,7 @@ ApplicationWindow {
                                             anchors.right: parent.right
                                             anchors.top: parent.top
                                             anchors.margins: 14
+                                            anchors.rightMargin: 14 + toolsSb.gutter
                                             game: toolsFlick.tabGame
                                             tools: toolsFlick.tabTools
                                             onOpenUnrenRequested: dialogs.openUnren()
@@ -2062,7 +2123,7 @@ ApplicationWindow {
                                             restoreMode: Binding.RestoreNone
                                         }
 
-                                        contentWidth: width - sysSb.gutter
+                                        contentWidth: width
                                         contentHeight: sysCol.implicitHeight + 28
                                         clip: true
                                         boundsBehavior: Flickable.StopAtBounds
@@ -2074,16 +2135,17 @@ ApplicationWindow {
                                             anchors.right: parent.right
                                             anchors.top: parent.top
                                             anchors.margins: 14
+                                            anchors.rightMargin: 14 + sysSb.gutter
                                             spacing: 10
 
                                             // Game Target & GPU
                                             Rectangle {
                                                 Layout.fillWidth: true
                                                 implicitHeight: idCol.implicitHeight + 28
-                                                radius: theme.radiusLg
+                                                radius: theme.panelRadius
                                                 color: theme.surface
                                                 border.width: 1
-                                                border.color: theme.border
+                                                border.color: theme.borderSubtle
 
                                                 ColumnLayout {
                                                     id: idCol
@@ -2234,10 +2296,10 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 visible: sysFlick.tabGame.runner !== "native"
                                                 implicitHeight: trCol.implicitHeight + 28
-                                                radius: theme.radiusLg
+                                                radius: theme.panelRadius
                                                 color: theme.surface
                                                 border.width: 1
-                                                border.color: theme.border
+                                                border.color: theme.borderSubtle
 
                                                 ColumnLayout {
                                                     id: trCol
@@ -2334,10 +2396,10 @@ ApplicationWindow {
                                                         objectName: "translationStatusCard"
                                                         Layout.fillWidth: true
                                                         implicitHeight: trStatusCol.implicitHeight + 14
-                                                        radius: theme.radiusSm
-                                                        color: theme.background
+                                                        radius: theme.controlRadius
+                                                        color: theme.surfaceRecessed
                                                         border.width: 1
-                                                        border.color: theme.border
+                                                        border.color: theme.borderSubtle
                                                         visible: trCol.trOn
 
                                                         ColumnLayout {
@@ -2452,10 +2514,10 @@ ApplicationWindow {
                                             Rectangle {
                                                 Layout.fillWidth: true
                                                 implicitHeight: cmdRow.implicitHeight + 12
-                                                radius: theme.radius
+                                                radius: theme.controlRadius
                                                 color: theme.surface
                                                 border.width: 1
-                                                border.color: theme.border
+                                                border.color: theme.borderSubtle
 
                                                 RowLayout {
                                                     id: cmdRow
@@ -2488,7 +2550,7 @@ ApplicationWindow {
                                                     spacing: 8
                                                     Label {
                                                         text: qsTr("Run Output")
-                                                        font.bold: true
+                                                        font.weight: Font.DemiBold
                                                         font.pixelSize: theme.textSize - 1
                                                         color: theme.foreground
                                                     }
@@ -2520,10 +2582,10 @@ ApplicationWindow {
                                             Rectangle {
                                                 Layout.fillWidth: true
                                                 Layout.fillHeight: true
-                                                radius: theme.radius
+                                                radius: theme.panelRadius
                                                 color: theme.surface
                                                 border.width: 1
-                                                border.color: theme.border
+                                                border.color: theme.borderSubtle
 
                                                 Flickable {
                                                     id: logFlick
@@ -2607,7 +2669,7 @@ ApplicationWindow {
             anchors.bottomMargin: 16
             implicitWidth: Math.min(parent.width - 40, toastLbl.implicitWidth + 28)
             implicitHeight: toastLbl.implicitHeight + 14
-            radius: theme.radius
+            radius: theme.controlRadius
             color: backend.toastIsError ? theme.danger : theme.accent
             z: 50
 
@@ -2621,14 +2683,7 @@ ApplicationWindow {
                 text: backend.toastMessage
                 font.pixelSize: theme.textSize - 2
                 font.weight: Font.DemiBold
-                color: {
-                    if (!backend.toastIsError) return theme.accentForeground
-                    const c = theme.danger
-                    const lum = 0.2126 * (c.r <= 0.04045 ? c.r / 12.92 : Math.pow((c.r + 0.055) / 1.055, 2.4))
-                              + 0.7152 * (c.g <= 0.04045 ? c.g / 12.92 : Math.pow((c.g + 0.055) / 1.055, 2.4))
-                              + 0.0722 * (c.b <= 0.04045 ? c.b / 12.92 : Math.pow((c.b + 0.055) / 1.055, 2.4))
-                    return lum > 0.179 ? "#050505" : "#ffffff"
-                }
+                color: backend.toastIsError ? theme.dangerForeground : theme.accentForeground
             }
         }
     }

@@ -94,7 +94,7 @@ Dialog {
     modal: true
     focus: true
     padding: 20
-    Material.roundedScale: theme.radiusLg
+    Material.roundedScale: theme.panelRadius
     Overlay.modal: Rectangle { color: theme.scrim }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -102,7 +102,7 @@ Dialog {
         color: theme.surface
         border.width: 1
         border.color: theme.borderStrong
-        radius: theme.radiusLg
+        radius: theme.panelRadius
         clip: true
     }
 
@@ -123,7 +123,7 @@ Dialog {
                 Label {
                     text: qsTr("RPG Maker Asset Decrypter")
                     font.pixelSize: theme.textSize + 3
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                 }
                 Label {
@@ -163,10 +163,10 @@ Dialog {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 200
-            radius: theme.radius
+            radius: theme.panelRadius
             color: theme.surface
             border.width: 1
-            border.color: theme.border
+            border.color: theme.borderSubtle
 
             ColumnLayout {
                 anchors.fill: parent
@@ -177,33 +177,45 @@ Dialog {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    Repeater {
-                        model: [
-                            { id: "all", label: qsTr("All") },
-                            { id: "img", label: qsTr("Images") },
-                            { id: "audio", label: qsTr("Audio") }
-                        ]
-                        Rectangle {
-                            required property var modelData
-                            readonly property bool sel: root.categoryFilter === modelData.id
-                            implicitWidth: cfLbl.implicitWidth + 12
-                            implicitHeight: 24
-                            radius: Math.min(3, theme.radius)
-                            color: sel ? theme.accent : theme.background
-                            border.width: 1
-                            border.color: sel ? theme.accent : theme.border
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.categoryFilter = modelData.id
-                            }
-                            Label {
-                                id: cfLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.pixelSize: theme.textSize - 2
-                                font.bold: sel
-                                color: sel ? theme.accentForeground : theme.foreground
+                    Rectangle {
+                        implicitWidth: decCatRow.implicitWidth + 6
+                        implicitHeight: 28
+                        radius: theme.controlRadius
+                        color: theme.surfaceRecessed
+                        border.width: 1
+                        border.color: theme.borderSubtle
+
+                        Row {
+                            id: decCatRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { id: "all", label: qsTr("All") },
+                                    { id: "img", label: qsTr("Images") },
+                                    { id: "audio", label: qsTr("Audio") }
+                                ]
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool sel: root.categoryFilter === modelData.id
+                                    implicitWidth: cfLbl.implicitWidth + 12
+                                    implicitHeight: 22
+                                    radius: Math.max(3, theme.controlRadius - 2)
+                                    color: sel ? theme.accent
+                                               : (cfHover.hovered ? theme.surfaceHover
+                                                                  : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                    HoverHandler { id: cfHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler { onTapped: root.categoryFilter = modelData.id }
+                                    Label {
+                                        id: cfLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: theme.textSize - 2
+                                        font.weight: sel ? Font.DemiBold : Font.Medium
+                                        color: sel ? theme.accentForeground : (cfHover.hovered ? theme.foreground : theme.textSecondary)
+                                    }
+                                }
                             }
                         }
                     }
@@ -250,12 +262,12 @@ Dialog {
                             readonly property bool rowChecked: Boolean(root.selectedMap[modelData.path])
                             width: ListView.view.width - decFoldersSb.gutter
                             height: 34
-                            radius: theme.radiusSm
+                            radius: theme.controlRadius
                             color: rowChecked
                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
                                    : theme.background
                             border.width: 1
-                            border.color: rowChecked ? theme.accent : theme.border
+                            border.color: rowChecked ? theme.accent : theme.borderSubtle
 
                             MouseArea {
                                 anchors.fill: parent
@@ -274,17 +286,16 @@ Dialog {
                                     Layout.preferredWidth: 16
                                     Layout.preferredHeight: 16
                                     Layout.alignment: Qt.AlignVCenter
-                                    radius: 4
-                                    color: folderRowCard.rowChecked ? theme.accent : theme.surfaceRaised
+                                    radius: Math.max(3, theme.controlRadius - 2)
+                                    color: folderRowCard.rowChecked ? theme.accent : theme.surfaceElevated
                                     border.width: 1
                                     border.color: folderRowCard.rowChecked ? theme.accent : theme.borderStrong
 
-                                    Label {
+                                    AppIcon {
                                         anchors.centerIn: parent
                                         visible: folderRowCard.rowChecked
-                                        text: "✓"
-                                        font.pixelSize: 11
-                                        font.bold: true
+                                        name: "check"
+                                        size: 11
                                         color: theme.accentForeground
                                     }
                                 }
@@ -293,10 +304,10 @@ Dialog {
                                     Layout.alignment: Qt.AlignVCenter
                                     implicitWidth: badgeLbl.implicitWidth + 10
                                     implicitHeight: 18
-                                    radius: 4
+                                    radius: Math.max(3, theme.controlRadius - 2)
                                     color: modelData.category === "img"
                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
-                                           : theme.surfaceRaised
+                                           : theme.surfaceElevated
                                     Label {
                                         id: badgeLbl
                                         anchors.centerIn: parent
@@ -347,10 +358,10 @@ Dialog {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: optCol.implicitHeight + 16
-            radius: theme.radius
+            radius: theme.panelRadius
             color: theme.surface
             border.width: 1
-            border.color: theme.border
+            border.color: theme.borderSubtle
 
             ColumnLayout {
                 id: optCol
@@ -380,7 +391,7 @@ Dialog {
                         Layout.fillWidth: true
                         implicitHeight: 28
                         topInset: 0; bottomInset: 0; topPadding: 3; bottomPadding: 3
-                        font.family: "monospace"
+                        font.family: theme.monoFont
                         font.pixelSize: theme.textSize - 2
                         placeholderText: qsTr("Auto-detected")
                         text: root.customKey
@@ -391,7 +402,7 @@ Dialog {
                 Label {
                     Layout.fillWidth: true
                     elide: Text.ElideMiddle
-                    font.family: "monospace"
+                    font.family: theme.monoFont
                     font.pixelSize: Math.max(10, theme.textSize - 3)
                     color: theme.muted
                     text: qsTr("Destination: %1/%2/<original folder structure>")
@@ -469,20 +480,29 @@ Dialog {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 110
-            radius: theme.radius
+            radius: theme.panelRadius
             color: theme.surface
             border.width: 1
-            border.color: theme.border
+            border.color: theme.borderSubtle
 
-            ScrollView {
+            Flickable {
+                id: decLogFlick
                 anchors.fill: parent
                 anchors.margins: 6
                 clip: true
+                contentWidth: width
+                contentHeight: Math.max(height, decLogArea.implicitHeight)
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: AppScrollBar { id: decLogSb }
 
                 TextArea {
+                    id: decLogArea
+                    width: Math.max(0, decLogFlick.width - decLogSb.gutter)
+                    height: implicitHeight
                     readOnly: true
                     wrapMode: TextEdit.Wrap
-                    font.family: "monospace"
+                    padding: 0
+                    font.family: theme.monoFont
                     font.pixelSize: Math.max(10, theme.textSize - 3)
                     color: theme.foreground
                     background: null

@@ -29,17 +29,18 @@ Rectangle {
     Keys.onEnterPressed: function(event) { card.clicked(); event.accepted = true }
     Keys.onSpacePressed: function(event) { card.clicked(); event.accepted = true }
 
+    clip: true
     implicitHeight: contentCol.implicitHeight + 16
-    radius: theme.radiusSm
+    radius: theme.controlRadius
     color: selected
            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.14)
-           : (cardHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
+           : (cardHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
     border.width: card.activeFocus ? 2 : 1
     border.color: card.activeFocus
                   ? theme.accent
                   : (selected
                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.65)
-                     : (cardHover.hovered ? theme.borderStrong : theme.border))
+                     : (cardHover.hovered ? theme.borderStrong : theme.borderSubtle))
 
     HoverHandler {
         id: cardHover
@@ -65,7 +66,7 @@ Rectangle {
             Rectangle {
                 implicitWidth: primaryBadgeLbl.implicitWidth + 10
                 implicitHeight: 18
-                radius: 4
+                radius: Math.max(3, theme.controlRadius - 2)
                 readonly property string tag: card.badge === "SOFT" ? "CNN" : card.badge
                 color: tag === "3D"
                        ? Qt.rgba(theme.accentSecondary.r, theme.accentSecondary.g, theme.accentSecondary.b, 0.18)
@@ -86,7 +87,7 @@ Rectangle {
                 visible: card.badge === "SOFT"
                 implicitWidth: softBadgeLbl.implicitWidth + 10
                 implicitHeight: 18
-                radius: 4
+                radius: Math.max(3, theme.controlRadius - 2)
                 color: Qt.rgba(theme.colors.cyan.r, theme.colors.cyan.g, theme.colors.cyan.b, 0.16)
 
                 Label {
@@ -101,6 +102,10 @@ Rectangle {
             }
 
             Label {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.maximumWidth: implicitWidth
+                elide: Text.ElideRight
                 text: card.variantId.indexOf("Clear") === 0
                       ? card.variantId.replace("_", " ")
                       : qsTr("Restore %1").arg(card.variantId.replace("_", " "))
@@ -110,12 +115,14 @@ Rectangle {
             }
 
             Label {
+                Layout.minimumWidth: 0
+                elide: Text.ElideRight
                 text: "(" + card.localizedTier + ")"
                 font.pixelSize: theme.textSize - 2
                 color: theme.muted
             }
 
-            Item { Layout.fillWidth: true }
+            Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
             Label {
                 text: {

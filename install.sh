@@ -129,12 +129,14 @@ usage() {
   cat <<'EOF'
 install.sh — unified installer for migaki-linux.
 
-Usage: ./install.sh [--check-only] [--dry-run] [--ask] [--no-desktop] [--no-symlink]
+Usage: ./install.sh [--check-only] [--dry-run] [--ask] [--no-desktop] [--no-symlink] [--gui-only] [--uninstall]
   --check-only   audit only; exit 1 if a required tool is missing
   --dry-run      show planned actions without changing anything
   --ask          ask before each optional component (default: install all)
   --no-desktop   skip .desktop entry and app icons
   --no-symlink   skip ~/.local/bin wrapper and symlinks
+  --gui-only     rebuild and refresh only the Qt Quick GUI, wrapper, and desktop entry
+  --uninstall    delegate to uninstall.sh
 EOF
 }
 
@@ -145,6 +147,8 @@ while [ $# -gt 0 ]; do
     --desktop) DESKTOP=1; shift ;;
     --no-desktop) DESKTOP=0; shift ;;
     --no-symlink) SYMLINK=0; shift ;;
+    --gui-only) MODE="gui-only"; shift ;;
+    --uninstall) shift; exec "$ROOT/uninstall.sh" "$@" ;;
     --ask) ASSUME_YES=0; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -1343,10 +1347,12 @@ EOF2
     done
     [ -f "$ROOT/assets/icons/png/migaki-256.png" ] && install -Dm644 "$ROOT/assets/icons/png/migaki-256.png" "$HOME/.local/share/pixmaps/migaki.png"
   fi
-  if [ -f "$ROOT/gui/src/migaki.svg" ]; then
-    install -Dm644 "$ROOT/gui/src/migaki.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg"
-  elif [ -f "$ROOT/assets/icons/migaki.svg" ]; then
-    install -Dm644 "$ROOT/assets/icons/migaki.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg"
+  if [ ! -L "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg" ]; then
+    if [ -f "$ROOT/gui/src/migaki.svg" ]; then
+      install -Dm644 "$ROOT/gui/src/migaki.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg"
+    elif [ -f "$ROOT/assets/icons/migaki.svg" ]; then
+      install -Dm644 "$ROOT/assets/icons/migaki.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg"
+    fi
   fi
 
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
@@ -1407,7 +1413,16 @@ main() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  if [ "$MODE" != "install" ]; then
+  if [ "$MODE" = "gui-only" ]; then
+    STEP_TOTAL=3
+    banner "GUI-only rebuild (--gui-only)"
+    step_gui_build
+    step_symlinks
+    step_desktop_entries
+    printf '\n'
+    ok "GUI rebuild and launcher refresh complete."
+    exit 0
+  elif [ "$MODE" != "install" ]; then
     run_hidden_mode
     exit $?
   fi

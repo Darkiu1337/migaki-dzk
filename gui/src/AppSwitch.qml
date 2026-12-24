@@ -1,6 +1,7 @@
 import QtQuick
 
-// Slim pill toggle switch with smooth 85ms transition and optional custom accent.
+// Tactile Rune-style pill toggle switch (36x20) with opaque unchecked track,
+// crisp hover border, centered 14x14 thumb, and smooth transition.
 Item {
     id: sw
 
@@ -31,12 +32,16 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: 10
-        color: sw.checked ? sw.accentColor : theme.surfaceRaised
+        color: sw.checked ? sw.accentColor : theme.surfaceElevated
         border.width: sw.activeFocus ? 2 : 1
-        border.color: sw.activeFocus ? theme.accent : (sw.checked ? sw.accentColor : (swHover.hovered ? theme.borderStrong : theme.border))
+        border.color: {
+            if (sw.activeFocus) return theme.accent
+            if (sw.checked) return sw.accentColor
+            return swHover.hovered ? theme.foreground : theme.borderStrong
+        }
 
-        Behavior on color { ColorAnimation { duration: 85 } }
-        Behavior on border.color { ColorAnimation { duration: 85 } }
+        Behavior on color { ColorAnimation { duration: 110 } }
+        Behavior on border.color { ColorAnimation { duration: 100 } }
 
         Rectangle {
             width: 14
@@ -44,10 +49,12 @@ Item {
             radius: 7
             anchors.verticalCenter: parent.verticalCenter
             x: sw.checked ? parent.width - width - 3 : 3
-            color: sw.checked ? theme.accentForeground : theme.muted
+            color: sw.checked ? theme.accentForeground : theme.foreground
+            border.width: sw.checked ? 0 : 1
+            border.color: Qt.rgba(0, 0, 0, 0.18)
 
-            Behavior on x { NumberAnimation { duration: 85; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: 85 } }
+            Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 110 } }
         }
     }
 

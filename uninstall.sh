@@ -64,7 +64,7 @@ if [ "$DRY_RUN" = "1" ]; then
            "$HOME/.local/share/icons/hicolor/scalable/apps/anime4k.svg" \
            "$HOME/.local/share/pixmaps/migaki.png" \
            "$HOME/.local/share/pixmaps/anime4k.png"; do
-    [ -f "$f" ] && echo "would remove icon: $f"
+    [ ! -L "$f" ] && [ -f "$f" ] && echo "would remove icon: $f"
   done
   for _ext_uuid in vn-textbox-top@migaki vn-textbox-top@anime4k; do
     _ak_ext="$HOME/.local/share/gnome-shell/extensions/$_ext_uuid"
@@ -167,7 +167,7 @@ for f in "$HOME/.local/share/icons/hicolor/scalable/apps/migaki.svg" \
          "$HOME/.local/share/icons/hicolor/scalable/apps/anime4k.svg" \
          "$HOME/.local/share/pixmaps/migaki.png" \
          "$HOME/.local/share/pixmaps/anime4k.png"; do
-  [ -f "$f" ] && { rm -f "$f"; _icon_removed=1; }
+  [ ! -L "$f" ] && [ -f "$f" ] && { rm -f "$f"; _icon_removed=1; }
 done
 if [ "$_icon_removed" = "1" ]; then
   command -v gtk-update-icon-cache >/dev/null 2>&1 && \

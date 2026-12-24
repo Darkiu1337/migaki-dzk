@@ -24,7 +24,7 @@ Dialog {
     modal: true
     focus: true
     padding: 20
-    Material.roundedScale: theme.radiusLg
+    Material.roundedScale: theme.panelRadius
     Overlay.modal: Rectangle { color: theme.scrim }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -32,7 +32,7 @@ Dialog {
         color: theme.surface
         border.width: 1
         border.color: theme.borderStrong
-        radius: theme.radiusLg
+        radius: theme.panelRadius
         clip: true
     }
 
@@ -53,7 +53,7 @@ Dialog {
                 Label {
                     text: qsTr("UnRenPy — Ren'Py Extractor & Tweaks")
                     font.pixelSize: theme.textSize + 3
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                 }
                 Label {
@@ -86,7 +86,7 @@ Dialog {
         Flickable {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            contentWidth: width - unrenSb.gutter
+            contentWidth: width
             contentHeight: contentCol.implicitHeight + 6
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -94,17 +94,17 @@ Dialog {
 
             ColumnLayout {
                 id: contentCol
-                width: parent.width
+                width: Math.max(0, parent.width - unrenSb.gutter)
                 spacing: 10
 
                 // --- Extraction & Decompilation ---
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: extractCol.implicitHeight + 18
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
-                    border.color: theme.border
+                    border.color: theme.borderSubtle
 
                     ColumnLayout {
                         id: extractCol
@@ -114,7 +114,7 @@ Dialog {
 
                         Label {
                             text: qsTr("Archive Extraction & Decompilation")
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             font.pixelSize: theme.textSize - 1
                             color: theme.foreground
                         }
@@ -171,10 +171,10 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: tweaksCol.implicitHeight + 18
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
-                    border.color: theme.border
+                    border.color: theme.borderSubtle
 
                     ColumnLayout {
                         id: tweaksCol
@@ -187,7 +187,7 @@ Dialog {
                             spacing: 6
                             Label {
                                 text: qsTr("Reversible Game Tweaks")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -232,10 +232,10 @@ Dialog {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 implicitHeight: twRow.implicitHeight + 10
-                                radius: Math.min(4, theme.radius)
+                                radius: theme.controlRadius
                                 color: theme.background
                                 border.width: 1
-                                border.color: theme.border
+                                border.color: theme.borderSubtle
 
                                 RowLayout {
                                     id: twRow
@@ -251,7 +251,7 @@ Dialog {
                                         spacing: 1
                                         Label {
                                             text: modelData.title
-                                            font.bold: true
+                                            font.weight: Font.DemiBold
                                             font.pixelSize: theme.textSize - 1
                                             color: theme.foreground
                                         }
@@ -280,10 +280,10 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 150
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
-                    border.color: theme.border
+                    border.color: theme.borderSubtle
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -294,7 +294,7 @@ Dialog {
                             Layout.fillWidth: true
                             Label {
                                 text: qsTr("UnRenPy Log")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 2
                                 color: theme.muted
                             }
@@ -305,14 +305,23 @@ Dialog {
                             }
                         }
 
-                        ScrollView {
+                        Flickable {
+                            id: unrenLogFlick
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
+                            contentWidth: width
+                            contentHeight: Math.max(height, unrenLogArea.implicitHeight)
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: AppScrollBar { id: unrenLogSb }
                             TextArea {
+                                id: unrenLogArea
+                                width: Math.max(0, unrenLogFlick.width - unrenLogSb.gutter)
+                                height: implicitHeight
                                 readOnly: true
                                 wrapMode: TextEdit.Wrap
-                                font.family: "monospace"
+                                padding: 0
+                                font.family: theme.monoFont
                                 font.pixelSize: Math.max(10, theme.textSize - 3)
                                 color: theme.foreground
                                 background: null

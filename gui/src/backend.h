@@ -127,7 +127,7 @@ public:
     QString glossaryError() const { return m_glossaryError; }
     QStringList corruptStores() const;
     QString statusText() const { return m_statusText; }
-    QString logText() const { return m_logText; }
+    QString logText() const;
     QString commandPreview() const { return m_commandPreview; }
     bool previewActive() const { return m_previewActive; }
     QString searchQuery() const { return m_searchQuery; }
@@ -328,8 +328,14 @@ private:
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer m_reloadDebounce;
     qint64 m_saveGuardUntil = 0;
+    struct DiskFileStat {
+        bool exists = false;
+        qint64 size = -1;
+        qint64 mtimeMs = -1;
+    };
     QSet<QString> m_corruptPaths;
     QHash<QString, QByteArray> m_diskHashes;
+    mutable QHash<QString, DiskFileStat> m_diskStats;
     QString m_lastStoreError;
     QString m_runningName;
     QString m_runningModeLabel;
@@ -383,7 +389,9 @@ private:
 
     QString m_searchQuery;
     QString m_statusText;
-    QString m_logText;
+    mutable QString m_logText;
+    mutable bool m_logDirty = false;
+    bool m_perGameStatusDirty = false;
     QString m_commandPreview;
     bool m_previewActive = false;
     bool m_previewDirty = true;

@@ -41,7 +41,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.rpgSupported && root.packageIssues.length > 0
         implicitHeight: pkgRow.implicitHeight + 16
-        radius: theme.radius
+        radius: theme.panelRadius
         color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.12)
         border.width: 1
         border.color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.45)
@@ -56,7 +56,7 @@ ColumnLayout {
                 spacing: 2
                 RowLayout {
                     spacing: 6
-                    Label { text: "package.json"; font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                    Label { text: "package.json"; font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
                     Label { text: qsTr("Needs repair"); font.pixelSize: theme.textSize - 2; font.weight: Font.DemiBold; color: theme.warning }
                 }
                 Label {
@@ -83,7 +83,12 @@ ColumnLayout {
         return String(v) !== "0"
     }
 
-    function hudToggleModel() {
+    readonly property var hudFontSizeModel: ["16", "20", "24", "28", "32"]
+    readonly property var hudPositionKeys: ["top-left", "top-right", "bottom-left", "bottom-right"]
+    readonly property var hudPresetKeys: ["minimal", "standard", "detailed"]
+    readonly property var renpyRendererValues: ["auto", "angle2", "gl2"]
+
+    readonly property var hudToggleItems: {
         void translator.language
         return [
             { key: "hud_fps", label: qsTr("FPS"), dflt: root.hudDefaults.hud_fps },
@@ -98,7 +103,7 @@ ColumnLayout {
         ]
     }
 
-    function hudPresets() {
+    readonly property var hudPresetItems: {
         void translator.language
         return [
             { key: "minimal", label: qsTr("Minimal") },
@@ -128,7 +133,7 @@ ColumnLayout {
     }
 
     readonly property string hudPreset: {
-        const names = ["minimal", "standard", "detailed"]
+        const names = root.hudPresetKeys
         for (let i = 0; i < names.length; ++i) {
             const vals = hudPresetValues(names[i])
             let match = true
@@ -144,7 +149,7 @@ ColumnLayout {
         return "custom"
     }
 
-    function hudPositions() {
+    readonly property var hudPositionItems: {
         void translator.language
         return [
             { label: qsTr("Top left") },
@@ -154,7 +159,7 @@ ColumnLayout {
         ]
     }
 
-    function hudBackgroundModel() {
+    readonly property var hudBackgroundItems: {
         void translator.language
         return [
             { value: "0", label: qsTr("Transparent") },
@@ -164,18 +169,32 @@ ColumnLayout {
         ]
     }
 
+    readonly property var renpyRendererItems: {
+        void translator.language
+        return [
+            { value: "auto", label: qsTr("Auto (ANGLE2 / DXVK)") },
+            { value: "angle2", label: qsTr("ANGLE2 (Direct3D -> DXVK)") },
+            { value: "gl2", label: qsTr("GL2 (OpenGL)") }
+        ]
+    }
+
+    readonly property var winePrefixItems: {
+        void translator.language
+        return [qsTr("Shared (default)"), qsTr("Isolated per-game")]
+    }
+
     // --- MangoHud Overlay (cross-runner performance HUD) ---
     Rectangle {
         id: hudCard
         objectName: "mangoHudCard"
         Layout.fillWidth: true
         implicitHeight: hudCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
         border.color: root.hudOn
                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                      : theme.border
+                      : theme.borderSubtle
 
         ColumnLayout {
             id: hudCol
@@ -193,7 +212,7 @@ ColumnLayout {
                     Label {
                         text: qsTr("MangoHud Overlay")
                         font.pixelSize: theme.textSize
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         color: theme.foreground
                     }
                     Label {
@@ -227,7 +246,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: root.hudOn
                 implicitHeight: hudOpts.implicitHeight + 16
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -251,16 +270,17 @@ ColumnLayout {
                         }
 
                         Repeater {
-                            model: root.hudPresets()
+                            model: root.hudPresetItems
                             Rectangle {
                                 id: hudPresetChip
                                 required property var modelData
                                 readonly property bool sel: root.hudPreset === modelData.key
                                 implicitWidth: presetLbl.implicitWidth + 16
                                 implicitHeight: 24
-                                radius: Math.max(4, theme.radiusSm - 2)
+                                radius: Math.max(3, theme.controlRadius - 2)
                                 color: sel ? theme.accent
-                                           : (presetHover.hovered ? theme.surfaceRaised : "transparent")
+                                           : (presetHover.hovered ? theme.surfaceHover
+                                                                  : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                                 border.width: hudPresetChip.activeFocus ? 2 : 1
                                 border.color: hudPresetChip.activeFocus
                                               ? theme.accent
@@ -310,7 +330,7 @@ ColumnLayout {
                         spacing: 6
 
                         Repeater {
-                            model: root.hudToggleModel()
+                            model: root.hudToggleItems
                             Rectangle {
                                 id: hudToggleChip
                                 required property var modelData
@@ -318,8 +338,8 @@ ColumnLayout {
                                 readonly property bool toggling: on
                                 implicitWidth: toggleLbl.implicitWidth + 18
                                 implicitHeight: 24
-                                radius: Math.max(4, theme.radiusSm - 2)
-                                color: on ? theme.accent : theme.surfaceRaised
+                                radius: Math.max(3, theme.controlRadius - 2)
+                                color: on ? theme.accent : (toggleHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
                                 border.width: hudToggleChip.activeFocus ? 2 : 1
                                 border.color: hudToggleChip.activeFocus
                                               ? theme.accent
@@ -376,17 +396,15 @@ ColumnLayout {
                             AppComboBox {
                                 Layout.preferredWidth: 128
                                 implicitHeight: 32
-                                model: root.hudPositions()
+                                model: root.hudPositionItems
                                 textRole: "label"
                                 currentIndex: {
-                                    const keys = ["top-left", "top-right", "bottom-left", "bottom-right"]
                                     const cur = (root.game && root.game.hud_position) ? root.game.hud_position : "top-left"
-                                    const idx = keys.indexOf(cur)
+                                    const idx = root.hudPositionKeys.indexOf(cur)
                                     return idx >= 0 ? idx : 0
                                 }
                                 onActivated: function(idx) {
-                                    const keys = ["top-left", "top-right", "bottom-left", "bottom-right"]
-                                    backend.updateField("hud_position", keys[idx])
+                                    backend.updateField("hud_position", root.hudPositionKeys[idx])
                                 }
                             }
                         }
@@ -401,14 +419,14 @@ ColumnLayout {
                             AppComboBox {
                                 Layout.preferredWidth: 76
                                 implicitHeight: 32
-                                model: ["16", "20", "24", "28", "32"]
+                                model: root.hudFontSizeModel
                                 currentIndex: {
-                                    const idx = model.indexOf((root.game && root.game.hud_font_size)
-                                                              ? String(root.game.hud_font_size) : "24")
+                                    const idx = root.hudFontSizeModel.indexOf((root.game && root.game.hud_font_size)
+                                                                              ? String(root.game.hud_font_size) : "24")
                                     return idx >= 0 ? idx : 2
                                 }
                                 onActivated: function(idx) {
-                                    backend.updateField("hud_font_size", model[idx])
+                                    backend.updateField("hud_font_size", root.hudFontSizeModel[idx])
                                 }
                             }
                         }
@@ -423,10 +441,10 @@ ColumnLayout {
                             AppComboBox {
                                 Layout.preferredWidth: 132
                                 implicitHeight: 32
-                                model: root.hudBackgroundModel()
+                                model: root.hudBackgroundItems
                                 textRole: "label"
                                 currentIndex: {
-                                    const m = root.hudBackgroundModel()
+                                    const m = root.hudBackgroundItems
                                     const cur = (root.game && root.game.hud_bg_alpha) ? String(root.game.hud_bg_alpha) : "0.5"
                                     for (let i = 0; i < m.length; ++i) {
                                         if (m[i].value === cur)
@@ -435,7 +453,7 @@ ColumnLayout {
                                     return 2
                                 }
                                 onActivated: function(idx) {
-                                    backend.updateField("hud_bg_alpha", root.hudBackgroundModel()[idx].value)
+                                    backend.updateField("hud_bg_alpha", root.hudBackgroundItems[idx].value)
                                 }
                             }
                         }
@@ -477,10 +495,10 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.rpgSupported
         implicitHeight: rpgCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         ColumnLayout {
             id: rpgCol
@@ -495,7 +513,7 @@ ColumnLayout {
                 Label {
                     text: qsTr("RPG Maker %1 Plugins").arg(root.rpg.engine_variant || "MV/MZ")
                     font.pixelSize: theme.textSize
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                 }
                 Item { Layout.fillWidth: true }
@@ -511,7 +529,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: hideRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -530,7 +548,7 @@ ColumnLayout {
                         spacing: 1
                         Label {
                             text: qsTr("Hide Textbox (H key)")
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             font.pixelSize: theme.textSize - 1
                             color: theme.foreground
                         }
@@ -556,7 +574,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: altRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -575,7 +593,7 @@ ColumnLayout {
                         spacing: 1
                         Label {
                             text: qsTr("Disable Alt / Alt+Tab Skip")
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             font.pixelSize: theme.textSize - 1
                             color: theme.foreground
                         }
@@ -601,7 +619,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: saveRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -620,7 +638,7 @@ ColumnLayout {
                         spacing: 1
                         Label {
                             text: qsTr("100 Manual Save Slots")
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             font.pixelSize: theme.textSize - 1
                             color: theme.foreground
                         }
@@ -646,7 +664,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: liveEdRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: (backend.rpgEditor && backend.rpgEditor.connected) ? theme.success : theme.border
@@ -667,14 +685,14 @@ ColumnLayout {
                             spacing: 6
                             Label {
                                 text: qsTr("Live Editor & Trainer (F7)")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
                             Label {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
                                 text: qsTr("● Connected")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: Math.max(10, theme.textSize - 3)
                                 color: theme.success
                             }
@@ -707,7 +725,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: decRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -728,7 +746,7 @@ ColumnLayout {
                             spacing: 6
                             Label {
                                 text: qsTr("Asset Decrypter (Images & Audio)")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -766,10 +784,10 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.renpySupported
         implicitHeight: rpCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         ColumnLayout {
             id: rpCol
@@ -783,7 +801,7 @@ ColumnLayout {
                 Label {
                     text: qsTr("Ren'Py Mods")
                     font.pixelSize: theme.textSize
-                    font.bold: true
+                    font.weight: Font.DemiBold
                     color: theme.foreground
                 }
                 Item { Layout.fillWidth: true }
@@ -799,7 +817,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: urmRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -820,7 +838,7 @@ ColumnLayout {
                             spacing: 6
                             Label {
                                 text: qsTr("Universal Ren'Py Mod (URM)")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -853,7 +871,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: tbCol.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -875,7 +893,7 @@ ColumnLayout {
                             spacing: 1
                             Label {
                                 text: qsTr("Live Textbox Editor (Shift+T / F8)")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -899,7 +917,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         visible: Boolean(root.renpy.textbox && root.renpy.textbox.existing_settings && root.renpy.textbox.existing_settings.detected)
                         implicitHeight: warnLbl.implicitHeight + 10
-                        radius: Math.min(4, theme.radius)
+                        radius: theme.controlRadius
                         color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.14)
                         border.width: 1
                         border.color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.45)
@@ -933,7 +951,7 @@ ColumnLayout {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: unrenRow.implicitHeight + 12
-                radius: Math.min(4, theme.radius)
+                radius: theme.controlRadius
                 color: theme.background
                 border.width: 1
                 border.color: theme.border
@@ -954,7 +972,7 @@ ColumnLayout {
                             spacing: 6
                             Label {
                                 text: qsTr("UnRenPy (Extract & Tweaks)")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -997,19 +1015,14 @@ ColumnLayout {
                 AppComboBox {
                     Layout.preferredWidth: 230
                     implicitHeight: 34
-                    model: [
-                        { value: "auto", label: qsTr("Auto (ANGLE2 / DXVK)") },
-                        { value: "angle2", label: qsTr("ANGLE2 (Direct3D -> DXVK)") },
-                        { value: "gl2", label: qsTr("GL2 (OpenGL)") }
-                    ]
+                    model: root.renpyRendererItems
                     textRole: "label"
                     currentIndex: {
                         const v = (root.game && root.game.renpy_renderer) ? root.game.renpy_renderer : "auto"
                         return v === "angle2" ? 1 : (v === "gl2" ? 2 : 0)
                     }
                     onActivated: function(idx) {
-                        const vals = ["auto", "angle2", "gl2"]
-                        backend.updateField("renpy_renderer", vals[idx])
+                        backend.updateField("renpy_renderer", root.renpyRendererValues[idx])
                     }
                 }
                 Item { Layout.fillWidth: true }
@@ -1022,10 +1035,10 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.runner === "proton"
         implicitHeight: protCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         ColumnLayout {
             id: protCol
@@ -1036,7 +1049,7 @@ ColumnLayout {
             Label {
                 text: qsTr("Proton / Windows Runtime")
                 font.pixelSize: theme.textSize
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1048,7 +1061,7 @@ ColumnLayout {
                     spacing: 1
                     Label {
                         text: qsTr("Wine WoW64 (32-bit Shader Support)")
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         font.pixelSize: theme.textSize - 1
                         color: theme.foreground
                     }
@@ -1075,7 +1088,7 @@ ColumnLayout {
                     spacing: 1
                     Label {
                         text: qsTr("Native Wayland Driver (PROTON_ENABLE_WAYLAND)")
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         font.pixelSize: theme.textSize - 1
                         color: theme.foreground
                     }
@@ -1105,7 +1118,7 @@ ColumnLayout {
                 AppComboBox {
                     Layout.preferredWidth: 210
                     implicitHeight: 34
-                    model: [qsTr("Shared (default)"), qsTr("Isolated per-game")]
+                    model: root.winePrefixItems
                     currentIndex: (root.game && root.game.prefix_mode === "game") ? 1 : 0
                     onActivated: function(idx) {
                         backend.updateField("prefix_mode", idx === 1 ? "game" : "shared")
@@ -1153,10 +1166,10 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.runner === "native"
         implicitHeight: natCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         ColumnLayout {
             id: natCol
@@ -1167,7 +1180,7 @@ ColumnLayout {
             Label {
                 text: qsTr("Native Linux Runtime")
                 font.pixelSize: theme.textSize
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1179,7 +1192,7 @@ ColumnLayout {
                     spacing: 1
                     Label {
                         text: qsTr("Translate OpenGL via Zink")
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         font.pixelSize: theme.textSize - 1
                         color: theme.foreground
                     }
@@ -1232,10 +1245,10 @@ ColumnLayout {
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: grabCol.implicitHeight + 20
-        radius: theme.radius
+        radius: theme.panelRadius
         color: theme.surface
         border.width: 1
-        border.color: theme.border
+        border.color: theme.borderSubtle
 
         ColumnLayout {
             id: grabCol
@@ -1246,7 +1259,7 @@ ColumnLayout {
             Label {
                 text: qsTr("Gamescope Input")
                 font.pixelSize: theme.textSize
-                font.bold: true
+                font.weight: Font.DemiBold
                 color: theme.foreground
             }
 
@@ -1258,7 +1271,7 @@ ColumnLayout {
                     spacing: 1
                     Label {
                         text: qsTr("Force Grab Cursor")
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         font.pixelSize: theme.textSize - 1
                         color: theme.foreground
                     }

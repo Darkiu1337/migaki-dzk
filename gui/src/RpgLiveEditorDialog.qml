@@ -154,7 +154,7 @@ Dialog {
     modal: true
     focus: true
     padding: 18
-    Material.roundedScale: theme.radiusLg
+    Material.roundedScale: theme.panelRadius
     Overlay.modal: Rectangle { color: theme.scrim }
     enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
     exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
@@ -162,7 +162,7 @@ Dialog {
         color: theme.surface
         border.width: 1
         border.color: theme.borderStrong
-        radius: theme.radiusLg
+        radius: theme.panelRadius
         clip: true
     }
 
@@ -188,13 +188,13 @@ Dialog {
                     Label {
                         text: qsTr("RPG Maker Live Editor")
                         font.pixelSize: theme.textSize + 3
-                        font.bold: true
+                        font.weight: Font.DemiBold
                         color: theme.foreground
                     }
                     Rectangle {
                         implicitWidth: connRow.implicitWidth + 12
                         implicitHeight: 20
-                        radius: Math.min(10, theme.radius > 0 ? 10 : 0)
+                        radius: Math.round(height / 2)
                         color: (ed && ed.connected)
                                ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.16)
                                : theme.surface
@@ -224,7 +224,7 @@ Dialog {
                         visible: Boolean(ed && ed.connected && ed.inBattle)
                         implicitWidth: btlLbl.implicitWidth + 10
                         implicitHeight: 20
-                        radius: Math.min(4, theme.radius)
+                        radius: theme.controlRadius
                         color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.2)
                         border.width: 1
                         border.color: theme.warning
@@ -232,7 +232,7 @@ Dialog {
                             id: btlLbl
                             anchors.centerIn: parent
                             text: qsTr("IN BATTLE")
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             font.pixelSize: Math.max(9, theme.textSize - 3)
                             color: theme.warning
                         }
@@ -275,7 +275,7 @@ Dialog {
             Layout.fillWidth: true
             visible: !(ed && ed.connected)
             implicitHeight: hintLbl.implicitHeight + 14
-            radius: Math.min(4, theme.radius)
+            radius: theme.controlRadius
             color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
             border.width: 1
             border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
@@ -292,72 +292,100 @@ Dialog {
         }
 
         // =====================================================================
-        // Navigation Tabs (6 tabs)
+        // Navigation Tabs (6 tabs — recessed segmented bar)
         // =====================================================================
         RowLayout {
             Layout.fillWidth: true
-            spacing: 5
+            spacing: 8
 
-            Repeater {
-                model: [
-                    { idx: 0, title: qsTr("Quick & Battle") },
-                    { idx: 1, title: qsTr("Party & Gold") },
-                    { idx: 2, title: qsTr("Inventory") },
-                    { idx: 3, title: qsTr("Switches & Vars") },
-                    { idx: 4, title: qsTr("Teleport & Events") },
-                    { idx: 5, title: qsTr("Scene & Console") }
-                ]
+            Flickable {
+                Layout.fillWidth: true
+                implicitHeight: 32
+                height: 32
+                contentWidth: editorTabTrack.implicitWidth
+                contentHeight: height
+                clip: true
+                interactive: contentWidth > width
+                boundsBehavior: Flickable.StopAtBounds
+
                 Rectangle {
-                    id: editorTab
-                    required property var modelData
-                    readonly property bool active: root.activeTab === modelData.idx
-                    implicitWidth: tLbl.implicitWidth + 14
-                    implicitHeight: 26
-                    radius: Math.min(4, theme.radius)
-                    color: active
-                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.18)
-                           : (thov.hovered ? theme.surface : "transparent")
-                    border.width: editorTab.activeFocus ? 2 : 1
-                    border.color: editorTab.activeFocus
-                                  ? theme.accent
-                                  : (active ? theme.accent : theme.border)
-                    activeFocusOnTab: true
-                    Accessible.role: Accessible.PageTab
-                    Accessible.name: modelData.title
-                    Accessible.selected: active
-                    Accessible.focusable: true
-                    Keys.onReturnPressed: function(event) {
-                        root.activeTab = modelData.idx
-                        event.accepted = true
-                    }
-                    Keys.onEnterPressed: function(event) {
-                        root.activeTab = modelData.idx
-                        event.accepted = true
-                    }
-                    Keys.onSpacePressed: function(event) {
-                        root.activeTab = modelData.idx
-                        event.accepted = true
-                    }
+                    id: editorTabTrack
+                    implicitWidth: editorTabRow.implicitWidth + 6
+                    width: implicitWidth
+                    height: 32
+                    radius: theme.controlRadius
+                    color: theme.surfaceRecessed
+                    border.width: 1
+                    border.color: theme.borderSubtle
 
-                    HoverHandler { id: thov; cursorShape: Qt.PointingHandCursor }
-                    TapHandler {
-                        onTapped: {
-                            root.activeTab = modelData.idx
-                            editorTab.forceActiveFocus()
+                    Row {
+                        id: editorTabRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 3
+                        spacing: 2
+
+                        Repeater {
+                            model: [
+                                { idx: 0, title: qsTr("Quick & Battle") },
+                                { idx: 1, title: qsTr("Party & Gold") },
+                                { idx: 2, title: qsTr("Inventory") },
+                                { idx: 3, title: qsTr("Switches & Vars") },
+                                { idx: 4, title: qsTr("Teleport & Events") },
+                                { idx: 5, title: qsTr("Scene & Console") }
+                            ]
+                            Rectangle {
+                                id: editorTab
+                                required property var modelData
+                                readonly property bool active: root.activeTab === modelData.idx
+                                implicitWidth: tLbl.implicitWidth + 14
+                                width: implicitWidth
+                                height: 26
+                                radius: Math.max(3, theme.controlRadius - 2)
+                                color: active
+                                       ? theme.surfaceElevated
+                                       : (thov.hovered ? theme.surfaceHover
+                                                       : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                border.width: editorTab.activeFocus ? 2 : (active ? 1 : 0)
+                                border.color: editorTab.activeFocus ? theme.accent : theme.borderStrong
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData.title
+                                Accessible.selected: active
+                                Accessible.focusable: true
+                                Keys.onReturnPressed: function(event) {
+                                    root.activeTab = modelData.idx
+                                    event.accepted = true
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    root.activeTab = modelData.idx
+                                    event.accepted = true
+                                }
+                                Keys.onSpacePressed: function(event) {
+                                    root.activeTab = modelData.idx
+                                    event.accepted = true
+                                }
+
+                                HoverHandler { id: thov; cursorShape: Qt.PointingHandCursor }
+                                TapHandler {
+                                    onTapped: {
+                                        root.activeTab = modelData.idx
+                                        editorTab.forceActiveFocus()
+                                    }
+                                }
+
+                                Label {
+                                    id: tLbl
+                                    anchors.centerIn: parent
+                                    text: modelData.title
+                                    font.pixelSize: theme.textSize - 2
+                                    font.weight: active ? Font.DemiBold : Font.Medium
+                                    color: active ? theme.accent : (thov.hovered ? theme.foreground : theme.textSecondary)
+                                }
+                            }
                         }
-                    }
-
-                    Label {
-                        id: tLbl
-                        anchors.centerIn: parent
-                        text: modelData.title
-                        font.pixelSize: theme.textSize - 2
-                        font.bold: active
-                        color: active ? theme.accent : theme.foreground
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
             Label {
                 visible: Boolean(ed && ed.lastMessage)
                 text: ed ? ed.lastMessage : ""
@@ -380,7 +408,7 @@ Dialog {
             // TAB 0: Quick & Battle
             // -----------------------------------------------------------------
             Flickable {
-                contentWidth: width - tab0Sb.gutter
+                contentWidth: width
                 contentHeight: tab0Col.implicitHeight + 8
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -388,14 +416,14 @@ Dialog {
 
                 ColumnLayout {
                     id: tab0Col
-                    width: parent.width
+                    width: Math.max(0, parent.width - tab0Sb.gutter)
                     spacing: 10
 
                     // Battle Controls & Live Enemies
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: btlCol.implicitHeight + 18
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -408,7 +436,7 @@ Dialog {
 
                             Label {
                                 text: qsTr("Battle Controls")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -453,7 +481,7 @@ Dialog {
 
                                 Label {
                                     text: qsTr("Active Enemies")
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: theme.textSize - 2
                                     color: theme.warning
                                 }
@@ -464,7 +492,7 @@ Dialog {
                                         required property var modelData
                                         Layout.fillWidth: true
                                         implicitHeight: enRow.implicitHeight + 8
-                                        radius: Math.min(4, theme.radius)
+                                        radius: theme.controlRadius
                                         color: theme.background
                                         border.width: 1
                                         border.color: modelData.alive ? theme.border : Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.4)
@@ -519,7 +547,7 @@ Dialog {
                                             readonly property bool sel: Number(root.cheats.damageMult || 1) === modelData
                                             implicitWidth: dmLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -534,7 +562,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData + "x"
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -551,7 +579,7 @@ Dialog {
                                             readonly property bool sel: Number(root.cheats.expMult || 1) === modelData
                                             implicitWidth: exLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -566,7 +594,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData + "x"
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -583,7 +611,7 @@ Dialog {
                                             readonly property bool sel: Number(root.cheats.goldMult || 1) === modelData
                                             implicitWidth: gmLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -598,7 +626,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData + "x"
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -612,7 +640,7 @@ Dialog {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: chCol.implicitHeight + 18
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -625,7 +653,7 @@ Dialog {
 
                             Label {
                                 text: qsTr("God Mode, Speed & Exploration")
-                                font.bold: true
+                                font.weight: Font.DemiBold
                                 font.pixelSize: theme.textSize - 1
                                 color: theme.foreground
                             }
@@ -647,7 +675,7 @@ Dialog {
                                         readonly property bool on: Boolean(root.cheats[modelData.key])
                                         implicitWidth: gLbl.implicitWidth + 16
                                         implicitHeight: 26
-                                        radius: Math.min(4, theme.radius)
+                                        radius: theme.controlRadius
                                         color: on ? theme.accent : theme.background
                                         border.width: 1
                                         border.color: on ? theme.accent : theme.border
@@ -661,7 +689,7 @@ Dialog {
                                             id: gLbl
                                             anchors.centerIn: parent
                                             text: modelData.label
-                                            font.bold: on
+                                            font.weight: on ? Font.DemiBold : Font.Normal
                                             font.pixelSize: theme.textSize - 2
                                             color: on ? theme.accentForeground : theme.foreground
                                         }
@@ -693,7 +721,7 @@ Dialog {
                                         required property var modelData
                                         Layout.fillWidth: true
                                         implicitHeight: cRow.implicitHeight + 10
-                                        radius: Math.min(4, theme.radius)
+                                        radius: theme.controlRadius
                                         color: theme.background
                                         border.width: 1
                                         border.color: Boolean(root.cheats[modelData.key]) ? theme.accent : theme.border
@@ -712,7 +740,7 @@ Dialog {
                                                 spacing: 1
                                                 Label {
                                                     text: modelData.title
-                                                    font.bold: true
+                                                    font.weight: Font.DemiBold
                                                     font.pixelSize: theme.textSize - 2
                                                     color: theme.foreground
                                                 }
@@ -750,7 +778,7 @@ Dialog {
                                             readonly property bool sel: Math.abs(Number(root.cheats.gameSpeed || 1) - modelData) < 0.05
                                             implicitWidth: spLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -765,7 +793,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData + "x"
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -789,7 +817,7 @@ Dialog {
                                             readonly property bool sel: (root.cheats.holdSpeedKey || "Shift") === modelData
                                             implicitWidth: hkLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -804,7 +832,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData === "Control" ? "Ctrl" : modelData
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -821,7 +849,7 @@ Dialog {
                                             readonly property bool sel: Number(root.cheats.moveSpeedAdd || 0) === modelData
                                             implicitWidth: mvLbl.implicitWidth + 10
                                             implicitHeight: 22
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: sel ? theme.accent : theme.background
                                             border.width: 1
                                             border.color: sel ? theme.accent : theme.border
@@ -836,7 +864,7 @@ Dialog {
                                                 anchors.centerIn: parent
                                                 text: modelData === 0 ? qsTr("Normal") : ("+" + modelData)
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: sel
+                                                font.weight: sel ? Font.DemiBold : Font.Normal
                                                 color: sel ? theme.accentForeground : theme.foreground
                                             }
                                         }
@@ -852,7 +880,7 @@ Dialog {
             // TAB 1: Party, Gold, Roster & Skill Editor
             // -----------------------------------------------------------------
             Flickable {
-                contentWidth: width - tab1Sb.gutter
+                contentWidth: width
                 contentHeight: tab1Col.implicitHeight + 8
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
@@ -860,14 +888,14 @@ Dialog {
 
                 ColumnLayout {
                     id: tab1Col
-                    width: parent.width
+                    width: Math.max(0, parent.width - tab1Sb.gutter)
                     spacing: 10
 
                     // Gold & Party Bar
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: goldRow.implicitHeight + 16
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -880,7 +908,7 @@ Dialog {
 
                             RowLayout {
                                 spacing: 6
-                                Label { text: qsTr("Gold"); font.bold: true; font.pixelSize: theme.textSize; color: theme.foreground }
+                                Label { text: qsTr("Gold"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize; color: theme.foreground }
                                 TextField {
                                     id: goldField
                                     Layout.preferredWidth: 115
@@ -945,7 +973,7 @@ Dialog {
                         Layout.fillWidth: true
                         visible: root.showRoster
                         implicitHeight: rosterCol.implicitHeight + 18
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.accent
@@ -960,7 +988,7 @@ Dialog {
                                 Layout.fillWidth: true
                                 Label {
                                     text: qsTr("Party Roster (Add / Remove Actors)")
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: theme.textSize - 1
                                     color: theme.foreground
                                 }
@@ -981,7 +1009,7 @@ Dialog {
                                         required property var modelData
                                         implicitWidth: rRow.implicitWidth + 14
                                         implicitHeight: 28
-                                        radius: Math.min(4, theme.radius)
+                                        radius: theme.controlRadius
                                         color: modelData.inParty
                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
                                                : theme.background
@@ -1004,7 +1032,7 @@ Dialog {
                                             Label {
                                                 text: (modelData.inParty ? "✓ " : "+ ") + "#" + modelData.id + " " + modelData.name + " (Lv." + modelData.level + ")"
                                                 font.pixelSize: theme.textSize - 2
-                                                font.bold: modelData.inParty
+                                                font.weight: modelData.inParty ? Font.DemiBold : Font.Normal
                                                 color: modelData.inParty ? theme.accent : theme.foreground
                                             }
                                         }
@@ -1019,7 +1047,7 @@ Dialog {
                         Layout.fillWidth: true
                         visible: root.skillActorId > 0
                         implicitHeight: 230
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.accent
@@ -1034,7 +1062,7 @@ Dialog {
                                 spacing: 8
                                 Label {
                                     text: qsTr("Skills — %1").arg((ed && ed.actorDetails && ed.actorDetails.name) ? ed.actorDetails.name : ("#" + root.skillActorId))
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: theme.textSize - 1
                                     color: theme.foreground
                                 }
@@ -1058,15 +1086,17 @@ Dialog {
                                 Layout.fillHeight: true
                                 clip: true
                                 spacing: 4
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: AppScrollBar { id: skillsSb }
                                 model: {
                                     const _d = ed ? ed.actorDetails : ({})
                                     return root.filteredActorSkills()
                                 }
                                 delegate: Rectangle {
                                     required property var modelData
-                                    width: ListView.view.width
+                                    width: Math.max(0, ListView.view.width - skillsSb.gutter)
                                     height: 30
-                                    radius: Math.min(4, theme.radius)
+                                    radius: theme.controlRadius
                                     color: theme.background
                                     border.width: 1
                                     border.color: modelData.learned ? theme.accent : theme.border
@@ -1078,7 +1108,7 @@ Dialog {
                                         spacing: 8
                                         Label {
                                             text: "#" + modelData.id
-                                            font.family: "monospace"
+                                            font.family: theme.monoFont
                                             font.pixelSize: theme.textSize - 2
                                             color: theme.muted
                                             Layout.preferredWidth: 38
@@ -1117,7 +1147,7 @@ Dialog {
                             required property var modelData
                             Layout.fillWidth: true
                             implicitHeight: actCol.implicitHeight + 18
-                            radius: theme.radius
+                            radius: theme.panelRadius
                             color: theme.surface
                             border.width: 1
                             border.color: theme.border
@@ -1133,7 +1163,7 @@ Dialog {
                                     spacing: 5
                                     Label {
                                         text: modelData.name + "  (Lv." + modelData.level + ")"
-                                        font.bold: true
+                                        font.weight: Font.DemiBold
                                         font.pixelSize: theme.textSize
                                         color: theme.foreground
                                     }
@@ -1239,33 +1269,45 @@ Dialog {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    Repeater {
-                        model: [
-                            { k: "item", label: qsTr("Items") },
-                            { k: "weapon", label: qsTr("Weapons") },
-                            { k: "armor", label: qsTr("Armors") }
-                        ]
-                        Rectangle {
-                            required property var modelData
-                            readonly property bool sel: root.invKind === modelData.k
-                            implicitWidth: ikLbl.implicitWidth + 14
-                            implicitHeight: 26
-                            radius: Math.min(3, theme.radius)
-                            color: sel ? theme.accent : theme.surface
-                            border.width: 1
-                            border.color: sel ? theme.accent : theme.border
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.invKind = modelData.k
-                            }
-                            Label {
-                                id: ikLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.pixelSize: theme.textSize - 2
-                                font.bold: sel
-                                color: sel ? theme.accentForeground : theme.foreground
+                    Rectangle {
+                        implicitWidth: invKindRow.implicitWidth + 6
+                        implicitHeight: 28
+                        radius: theme.controlRadius
+                        color: theme.surfaceRecessed
+                        border.width: 1
+                        border.color: theme.borderSubtle
+
+                        Row {
+                            id: invKindRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { k: "item", label: qsTr("Items") },
+                                    { k: "weapon", label: qsTr("Weapons") },
+                                    { k: "armor", label: qsTr("Armors") }
+                                ]
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool sel: root.invKind === modelData.k
+                                    implicitWidth: ikLbl.implicitWidth + 14
+                                    implicitHeight: 22
+                                    radius: Math.max(3, theme.controlRadius - 2)
+                                    color: sel ? theme.accent
+                                               : (ikHover.hovered ? theme.surfaceHover
+                                                                  : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                    HoverHandler { id: ikHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler { onTapped: root.invKind = modelData.k }
+                                    Label {
+                                        id: ikLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: theme.textSize - 2
+                                        font.weight: sel ? Font.DemiBold : Font.Medium
+                                        color: sel ? theme.accentForeground : (ikHover.hovered ? theme.foreground : theme.textSecondary)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1302,7 +1344,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1313,6 +1355,8 @@ Dialog {
                         anchors.margins: 6
                         clip: true
                         spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: AppScrollBar { id: invSb }
                         model: {
                             const _a = ed ? ed.items : []
                             const _b = ed ? ed.weapons : []
@@ -1322,9 +1366,9 @@ Dialog {
 
                         delegate: Rectangle {
                             required property var modelData
-                            width: ListView.view.width
+                            width: Math.max(0, ListView.view.width - invSb.gutter)
                             height: invRow.implicitHeight + 10
-                            radius: Math.min(4, theme.radius)
+                            radius: theme.controlRadius
                             color: theme.background
                             border.width: 1
                             border.color: (modelData.count || 0) > 0 ? theme.border : Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.5)
@@ -1340,7 +1384,7 @@ Dialog {
 
                                 Label {
                                     text: "#" + modelData.id
-                                    font.family: "monospace"
+                                    font.family: theme.monoFont
                                     font.pixelSize: theme.textSize - 2
                                     color: theme.muted
                                     Layout.preferredWidth: 40
@@ -1353,7 +1397,7 @@ Dialog {
                                         Layout.fillWidth: true
                                         text: modelData.name
                                         elide: Text.ElideRight
-                                        font.bold: true
+                                        font.weight: Font.DemiBold
                                         font.pixelSize: theme.textSize - 1
                                         color: theme.foreground
                                     }
@@ -1381,7 +1425,7 @@ Dialog {
                                     text: String(modelData.count || 0)
                                     horizontalAlignment: Text.AlignHCenter
                                     Layout.preferredWidth: 34
-                                    font.bold: true
+                                    font.weight: Font.DemiBold
                                     font.pixelSize: theme.textSize - 1
                                     color: (modelData.count || 0) > 0 ? theme.accent : theme.muted
                                 }
@@ -1416,40 +1460,54 @@ Dialog {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    Repeater {
-                        model: [
-                            { k: "switches", label: qsTr("Switches") },
-                            { k: "variables", label: qsTr("Variables") },
-                            { k: "self", label: qsTr("Self Switches") }
-                        ]
-                        Rectangle {
-                            required property var modelData
-                            readonly property bool sel: root.svMode === modelData.k
-                            implicitWidth: svLbl.implicitWidth + 14
-                            implicitHeight: 26
-                            radius: Math.min(3, theme.radius)
-                            color: sel ? theme.accent : theme.surface
-                            border.width: 1
-                            border.color: sel ? theme.accent : theme.border
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.svMode = modelData.k
-                                    if (ed && ed.connected) {
-                                        if (modelData.k === "switches") ed.loadSwitches()
-                                        else if (modelData.k === "variables") ed.loadVariables()
-                                        else ed.loadSelfSwitches()
+                    Rectangle {
+                        implicitWidth: svModeRow.implicitWidth + 6
+                        implicitHeight: 28
+                        radius: theme.controlRadius
+                        color: theme.surfaceRecessed
+                        border.width: 1
+                        border.color: theme.borderSubtle
+
+                        Row {
+                            id: svModeRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { k: "switches", label: qsTr("Switches") },
+                                    { k: "variables", label: qsTr("Variables") },
+                                    { k: "self", label: qsTr("Self Switches") }
+                                ]
+                                Rectangle {
+                                    required property var modelData
+                                    readonly property bool sel: root.svMode === modelData.k
+                                    implicitWidth: svLbl.implicitWidth + 14
+                                    implicitHeight: 22
+                                    radius: Math.max(3, theme.controlRadius - 2)
+                                    color: sel ? theme.accent
+                                               : (svHover.hovered ? theme.surfaceHover
+                                                                  : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                    HoverHandler { id: svHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler {
+                                        onTapped: {
+                                            root.svMode = modelData.k
+                                            if (ed && ed.connected) {
+                                                if (modelData.k === "switches") ed.loadSwitches()
+                                                else if (modelData.k === "variables") ed.loadVariables()
+                                                else ed.loadSelfSwitches()
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        id: svLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        font.pixelSize: theme.textSize - 2
+                                        font.weight: sel ? Font.DemiBold : Font.Medium
+                                        color: sel ? theme.accentForeground : (svHover.hovered ? theme.foreground : theme.textSecondary)
                                     }
                                 }
-                            }
-                            Label {
-                                id: svLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.pixelSize: theme.textSize - 2
-                                font.bold: sel
-                                color: sel ? theme.accentForeground : theme.foreground
                             }
                         }
                     }
@@ -1493,7 +1551,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1504,6 +1562,8 @@ Dialog {
                         anchors.margins: 6
                         clip: true
                         spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: AppScrollBar { id: svSb }
                         model: {
                             if (ed) {
                                 if (root.svMode === "variables") { const _v = ed.variables }
@@ -1516,9 +1576,9 @@ Dialog {
                         delegate: Rectangle {
                             id: svCard
                             required property var modelData
-                            width: ListView.view.width
+                            width: Math.max(0, ListView.view.width - svSb.gutter)
                             height: svRow.implicitHeight + 8
-                            radius: Math.min(4, theme.radius)
+                            radius: theme.controlRadius
                             color: theme.background
                             border.width: 1
                             border.color: modelData.locked ? theme.warning : theme.border
@@ -1534,7 +1594,7 @@ Dialog {
 
                                 Label {
                                     text: "#" + (root.svMode === "self" ? modelData.eventId : modelData.id)
-                                    font.family: "monospace"
+                                    font.family: theme.monoFont
                                     font.pixelSize: theme.textSize - 2
                                     color: theme.muted
                                     Layout.preferredWidth: 46
@@ -1614,7 +1674,7 @@ Dialog {
                                             readonly property bool on: Boolean(parentRow[modelData])
                                             implicitWidth: 26
                                             implicitHeight: 24
-                                            radius: Math.min(3, theme.radius)
+                                            radius: Math.max(3, theme.controlRadius - 2)
                                             color: on ? theme.accent : theme.surface
                                             border.width: 1
                                             border.color: on ? theme.accent : theme.border
@@ -1632,7 +1692,7 @@ Dialog {
                                             Label {
                                                 anchors.centerIn: parent
                                                 text: modelData
-                                                font.bold: true
+                                                font.weight: Font.DemiBold
                                                 font.pixelSize: theme.textSize - 2
                                                 color: on ? theme.accentForeground : theme.foreground
                                             }
@@ -1672,7 +1732,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: tpBar.implicitHeight + 14
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1738,7 +1798,7 @@ Dialog {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -1750,7 +1810,7 @@ Dialog {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Game Maps"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                                Label { text: qsTr("Game Maps"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
                                 TextField {
                                     Layout.fillWidth: true
                                     implicitHeight: 26
@@ -1767,15 +1827,17 @@ Dialog {
                                 Layout.fillHeight: true
                                 clip: true
                                 spacing: 4
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: AppScrollBar { id: mapsSb }
                                 model: {
                                     const _m = ed ? ed.maps : []
                                     return root.filteredMaps()
                                 }
                                 delegate: Rectangle {
                                     required property var modelData
-                                    width: ListView.view.width
+                                    width: Math.max(0, ListView.view.width - mapsSb.gutter)
                                     height: 30
-                                    radius: Math.min(4, theme.radius)
+                                    radius: theme.controlRadius
                                     color: (ed && ed.mapId === modelData.id)
                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
                                            : theme.background
@@ -1787,7 +1849,7 @@ Dialog {
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 6
                                         spacing: 6
-                                        Label { text: "#" + modelData.id; font.family: "monospace"; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 34 }
+                                        Label { text: "#" + modelData.id; font.family: theme.monoFont; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 34 }
                                         Label { Layout.fillWidth: true; text: modelData.name; elide: Text.ElideRight; font.pixelSize: theme.textSize - 2; color: theme.foreground }
                                         AppButton {
                                             text: qsTr("Go")
@@ -1809,7 +1871,7 @@ Dialog {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -1819,19 +1881,21 @@ Dialog {
                             anchors.margins: 8
                             spacing: 6
 
-                            Label { text: qsTr("Current Map Events"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                            Label { text: qsTr("Current Map Events"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
 
                             ListView {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
                                 spacing: 4
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: AppScrollBar { id: eventsSb }
                                 model: ed ? ed.mapEvents : []
                                 delegate: Rectangle {
                                     required property var modelData
-                                    width: ListView.view.width
+                                    width: Math.max(0, ListView.view.width - eventsSb.gutter)
                                     height: 30
-                                    radius: Math.min(4, theme.radius)
+                                    radius: theme.controlRadius
                                     color: theme.background
                                     border.width: 1
                                     border.color: theme.border
@@ -1841,7 +1905,7 @@ Dialog {
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 6
                                         spacing: 6
-                                        Label { text: "#" + modelData.id; font.family: "monospace"; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 32 }
+                                        Label { text: "#" + modelData.id; font.family: theme.monoFont; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 32 }
                                         Label { Layout.fillWidth: true; text: modelData.name + " (" + modelData.x + "," + modelData.y + ")"; elide: Text.ElideRight; font.pixelSize: theme.textSize - 2; color: theme.foreground }
                                         AppButton {
                                             text: qsTr("Warp")
@@ -1858,7 +1922,7 @@ Dialog {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: theme.radius
+                        radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
                         border.color: theme.border
@@ -1870,7 +1934,7 @@ Dialog {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Label { text: qsTr("Common Events"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                                Label { text: qsTr("Common Events"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
                                 TextField {
                                     Layout.fillWidth: true
                                     implicitHeight: 26
@@ -1887,15 +1951,17 @@ Dialog {
                                 Layout.fillHeight: true
                                 clip: true
                                 spacing: 4
+                                boundsBehavior: Flickable.StopAtBounds
+                                ScrollBar.vertical: AppScrollBar { id: ceSb }
                                 model: {
                                     const _ce = ed ? ed.commonEvents : []
                                     return root.filteredCommonEvents()
                                 }
                                 delegate: Rectangle {
                                     required property var modelData
-                                    width: ListView.view.width
+                                    width: Math.max(0, ListView.view.width - ceSb.gutter)
                                     height: 30
-                                    radius: Math.min(4, theme.radius)
+                                    radius: theme.controlRadius
                                     color: theme.background
                                     border.width: 1
                                     border.color: theme.border
@@ -1905,7 +1971,7 @@ Dialog {
                                         anchors.leftMargin: 8
                                         anchors.rightMargin: 6
                                         spacing: 6
-                                        Label { text: "#" + modelData.id; font.family: "monospace"; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 32 }
+                                        Label { text: "#" + modelData.id; font.family: theme.monoFont; font.pixelSize: theme.textSize - 2; color: theme.muted; Layout.preferredWidth: 32 }
                                         Label { Layout.fillWidth: true; text: modelData.name; elide: Text.ElideRight; font.pixelSize: theme.textSize - 2; color: theme.foreground }
                                         AppButton {
                                             text: qsTr("Run")
@@ -1930,7 +1996,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: smCol.implicitHeight + 16
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1941,7 +2007,7 @@ Dialog {
                         anchors.margins: 8
                         spacing: 6
 
-                        Label { text: qsTr("Scene Manager"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                        Label { text: qsTr("Scene Manager"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
 
                         Flow {
                             Layout.fillWidth: true
@@ -1980,7 +2046,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: recCol.implicitHeight + 16
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -1991,7 +2057,7 @@ Dialog {
                         anchors.margins: 8
                         spacing: 6
 
-                        Label { text: qsTr("Permissions & Error Recovery"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                        Label { text: qsTr("Permissions & Error Recovery"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
 
                         Flow {
                             Layout.fillWidth: true
@@ -2068,7 +2134,7 @@ Dialog {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    radius: theme.radius
+                    radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
@@ -2080,7 +2146,7 @@ Dialog {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Label { text: qsTr("Live JS Console (Eval in Game)"); font.bold: true; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+                            Label { text: qsTr("Live JS Console (Eval in Game)"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
                             Item { Layout.fillWidth: true }
                             AppButton {
                                 text: qsTr("Clear")
@@ -2096,7 +2162,7 @@ Dialog {
                                 Layout.fillWidth: true
                                 implicitHeight: 30
                                 topInset: 0; bottomInset: 0; topPadding: 4; bottomPadding: 4
-                                font.family: "monospace"
+                                font.family: theme.monoFont
                                 font.pixelSize: theme.textSize - 2
                                 placeholderText: qsTr("e.g. $gameParty.gainGold(5000) or $gameVariables.value(1)")
                                 onAccepted: {
@@ -2117,14 +2183,23 @@ Dialog {
                             }
                         }
 
-                        ScrollView {
+                        Flickable {
+                            id: jsLogFlick
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
+                            contentWidth: width
+                            contentHeight: Math.max(height, jsLogArea.implicitHeight)
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: AppScrollBar { id: jsLogSb }
                             TextArea {
+                                id: jsLogArea
+                                width: Math.max(0, jsLogFlick.width - jsLogSb.gutter)
+                                height: implicitHeight
                                 readOnly: true
                                 wrapMode: TextEdit.Wrap
-                                font.family: "monospace"
+                                padding: 0
+                                font.family: theme.monoFont
                                 font.pixelSize: Math.max(10, theme.textSize - 3)
                                 color: theme.foreground
                                 background: null

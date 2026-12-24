@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "backend.h"
+#include "iconprovider.h"
 #include "portalfilepicker.h"
 #include "theme.h"
 #include "translator.h"
@@ -42,7 +43,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("migaki-gui");
     app.setApplicationDisplayName("Migaki");
-    app.setApplicationVersion("2.2.1");
+    app.setApplicationVersion("2.3.0");
     app.setDesktopFileName("migaki-gui");
     app.setWindowIcon(QIcon::fromTheme("migaki", QIcon(":/migaki.svg")));
 
@@ -54,7 +55,7 @@ int main(int argc, char *argv[]) {
     if (const QString uiFont = Theme::resolvePreferredUiFont(); !uiFont.isEmpty()) {
         QFont appFont(uiFont);
         appFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::PreferQuality));
-        appFont.setHintingPreference(QFont::PreferFullHinting);
+        appFont.setHintingPreference(QFont::PreferNoHinting);
         app.setFont(appFont);
     }
 
@@ -72,6 +73,7 @@ int main(int argc, char *argv[]) {
         backend.startLiveEditorServer();
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
@@ -104,7 +106,7 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);
-            QCoreApplication::quit();
+            QCoreApplication::exit(0);
         });
     }
 

@@ -105,14 +105,17 @@ Item {
     Rectangle {
         id: triggerBg
         anchors.fill: parent
-        radius: theme.radiusSm
+        radius: theme.controlRadius
         color: menuPopup.opened
-               ? theme.surfaceHover
-               : (triggerHover.hovered ? theme.surfaceHover : theme.surfaceRaised)
+               ? theme.surfaceElevatedHover
+               : (triggerHover.hovered ? theme.surfaceElevatedHover : theme.surfaceElevated)
         border.width: 1
         border.color: menuPopup.opened
                       ? theme.accent
-                      : (triggerHover.hovered || root.activeFocus ? theme.borderStrong : theme.border)
+                      : (triggerHover.hovered || root.activeFocus ? theme.borderStrong : theme.borderSubtle)
+
+        Behavior on color { ColorAnimation { duration: 95 } }
+        Behavior on border.color { ColorAnimation { duration: 95 } }
 
         RowLayout {
             anchors.fill: parent
@@ -131,29 +134,17 @@ Item {
                        : theme.muted
             }
 
-            // Pure-GPU vector chevron (zero Canvas FBO overhead)
-            Item {
+            AppIcon {
                 id: chevron
-                Layout.preferredWidth: 12
-                Layout.preferredHeight: 12
-                rotation: menuPopup.opened ? 270 : 90
-                readonly property color strokeColor: menuPopup.opened
-                                                     ? theme.accent
-                                                     : (triggerHover.hovered ? theme.foreground : theme.muted)
-                Rectangle {
-                    width: 6; height: 1.6; radius: 0.8
-                    color: parent.strokeColor; antialiasing: true
-                    anchors.centerIn: parent
-                    anchors.verticalCenterOffset: -1.55
-                    rotation: 45
-                }
-                Rectangle {
-                    width: 6; height: 1.6; radius: 0.8
-                    color: parent.strokeColor; antialiasing: true
-                    anchors.centerIn: parent
-                    anchors.verticalCenterOffset: 1.55
-                    rotation: -45
-                }
+                name: "chevron-down"
+                size: 13
+                Layout.preferredWidth: 13
+                Layout.preferredHeight: 13
+                rotation: menuPopup.opened ? 180 : 0
+                Behavior on rotation { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+                color: menuPopup.opened
+                       ? theme.accent
+                       : (triggerHover.hovered ? theme.foreground : theme.textMuted)
             }
         }
     }
@@ -216,7 +207,7 @@ Item {
         }
 
         background: Rectangle {
-            radius: theme.radius
+            radius: theme.panelRadius
             color: theme.surface
             border.width: 1
             border.color: theme.borderStrong
@@ -280,10 +271,11 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: theme.radiusSm
+                    radius: theme.controlRadius
                     color: optRow.isCurrent
                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                           : (optHover.hovered ? theme.surfaceHover : "transparent")
+                           : (optHover.hovered ? theme.surfaceHover
+                                               : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
                     border.width: optRow.isCurrent ? 1 : 0
                     border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
 

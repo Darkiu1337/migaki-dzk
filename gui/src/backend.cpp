@@ -98,6 +98,13 @@ QByteArray fileContentHash(const QString &path) {
     return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256);
 }
 
+QPair<bool, QPair<qint64, qint64>> fileMetaTuple(const QString &path) {
+    const QFileInfo fi(path);
+    if (!fi.exists())
+        return {false, {-1, -1}};
+    return {true, {fi.size(), fi.lastModified().toMSecsSinceEpoch()}};
+}
+
 bool isBenignLogLine(const QString &line) {
     const QString low = line.toLower();
     return low.contains("wayland not detected, starting in x11")
@@ -164,6 +171,11 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
             return;
         refreshSelectedToolsInternal(false);
         refreshUpscaleProfile(m_selectedGid, false);
+        if (m_perGameStatusDirty) {
+            m_perGameStatusDirty = false;
+            refreshTranslationStatus();
+            refreshGlossary();
+        }
         if (m_previewActive && m_previewDirty)
             refreshPreview();
     });
@@ -631,7 +643,10 @@ void Backend::ensureWatcherPaths() {
 
 void Backend::refreshDiskSnapshot() {
     m_diskHashes.clear();
+    m_diskStats.clear();
     for (const QString &p : {gamesJsonPath(), upscaleJsonPath(), configJsonPath()}) {
+        const auto meta = fileMetaTuple(p);
+        m_diskStats.insert(p, {meta.first, meta.second.first, meta.second.second});
         const QByteArray hash = fileContentHash(p);
         if (!hash.isEmpty())
             m_diskHashes.insert(p, hash);
@@ -640,8 +655,14 @@ void Backend::refreshDiskSnapshot() {
 
 bool Backend::hasRelevantDiskChange() const {
     for (const QString &p : {gamesJsonPath(), upscaleJsonPath(), configJsonPath()}) {
+        const auto meta = fileMetaTuple(p);
+        const DiskFileStat cur{meta.first, meta.second.first, meta.second.second};
+        const DiskFileStat prev = m_diskStats.value(p);
+        if (cur.exists == prev.exists && cur.size == prev.size && cur.mtimeMs == prev.mtimeMs)
+            continue;
         if (fileContentHash(p) != m_diskHashes.value(p))
             return true;
+        m_diskStats.insert(p, cur);
     }
     return false;
 }
@@ -776,6 +797,10 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
         return showStoreError(tr("Could not save %1: %2").arg(fileName, out.errorString()));
     m_saveGuardUntil = QDateTime::currentMSecsSinceEpoch() + 900;
     m_diskHashes.insert(path, QCryptographicHash::hash(payload, QCryptographicHash::Sha256));
+    {
+        const auto meta = fileMetaTuple(path);
+        m_diskStats.insert(path, {meta.first, meta.second.first, meta.second.second});
+    }
     ensureWatcherPaths();
     return true;
 }
@@ -874,6 +899,10 @@ void Backend::restoreBackup(const QString &name) {
     m_corruptPaths.remove(path);
     m_saveGuardUntil = QDateTime::currentMSecsSinceEpoch() + 900;
     m_diskHashes.insert(path, QCryptographicHash::hash(raw, QCryptographicHash::Sha256));
+    {
+        const auto meta = fileMetaTuple(path);
+        m_diskStats.insert(path, {meta.first, meta.second.first, meta.second.second});
+    }
     ensureWatcherPaths();
     reloadFromDisk();
     emit storesChanged();
@@ -1022,7 +1051,21 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (!m.contains("gl_mode")) m.insert("gl_mode", "zink");
     m.insert("icon", cachedIconFor(m_selectedGid));
     const QString currentPath = g.value("path").toString();
-    m.insert("pathMissing", !m_demoMode && (currentPath.isEmpty() || !QFileInfo::exists(currentPath)));
+    bool pathMissing = false;
+    if (!m_demoMode) {
+        if (currentPath.isEmpty()) {
+            pathMissing = true;
+        } else {
+            auto cit = m_missingCache.constFind(m_selectedGid);
+            if (cit != m_missingCache.constEnd() && cit.value().first == currentPath) {
+                pathMissing = cit.value().second;
+            } else {
+                pathMissing = !QFileInfo::exists(currentPath);
+                m_missingCache.insert(m_selectedGid, {currentPath, pathMissing});
+            }
+        }
+    }
+    m.insert("pathMissing", pathMissing);
 
     QVariantMap trMap = g.value("translate").toObject().toVariantMap();
     if (!trMap.contains("enabled")) trMap.insert("enabled", "0");
@@ -1069,11 +1112,24 @@ void Backend::setSearchQuery(const QString &query) {
     syncGamesModel();
 }
 
+QString Backend::logText() const {
+    if (m_logDirty && !m_demoMode) {
+        m_logText = readLogFor(m_selectedGid);
+        m_logDirty = false;
+    }
+    return m_logText;
+}
+
 void Backend::setPreviewActive(bool active) {
     if (m_previewActive == active)
         return;
     m_previewActive = active;
     emit previewActiveChanged();
+    if (m_previewActive && m_logDirty && !m_demoMode) {
+        m_logText = readLogFor(m_selectedGid);
+        m_logDirty = false;
+        emit logChanged();
+    }
     if (m_previewActive && m_previewDirty)
         refreshPreview();
 }
@@ -1088,7 +1144,7 @@ void Backend::resetPerGameStatus(const QString &gid) {
     emit translationStatusChanged();
 
     m_glossaryGid = gid;
-    m_glossaryLoading = false;
+    m_glossaryLoading = (!gid.isEmpty() && !m_demoMode);
     m_glossaryError.clear();
     m_glossaryEntries.clear();
     m_glossaryRevision.clear();
@@ -1096,14 +1152,27 @@ void Backend::resetPerGameStatus(const QString &gid) {
 }
 
 void Backend::applySelection(const QString &gid, bool forceLogSignal) {
+    const QString prevGid = m_selectedGid;
     const QVariantMap prevTools = m_selectedTools;
     m_selectedGid = gid;
     if (!m_demoMode)
         m_selectedTools = m_toolsCache.value(gid);
     m_logFlushTimer.stop();
-    const QString nextLog = m_demoMode ? QString() : readLogFor(gid);
-    const bool logChangedNow = (nextLog != m_logText);
-    m_logText = nextLog;
+    bool logChangedNow = false;
+    if (m_demoMode) {
+        logChangedNow = !m_logText.isEmpty();
+        m_logText.clear();
+        m_logDirty = false;
+    } else if (m_previewActive) {
+        const QString nextLog = readLogFor(gid);
+        logChangedNow = (nextLog != m_logText);
+        m_logText = nextLog;
+        m_logDirty = false;
+    } else {
+        logChangedNow = (prevGid != gid) || !m_logText.isEmpty();
+        m_logText.clear();
+        m_logDirty = !gid.isEmpty();
+    }
     m_previewDirty = true;
     resetPerGameStatus(gid);
     m_selectedGameCache = buildSelectedGameMap();
@@ -1113,8 +1182,10 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
     if (logChangedNow || forceLogSignal)
         emit logChanged();
     if (!m_demoMode && !gid.isEmpty()) {
-        refreshTranslationStatus();
-        refreshGlossary();
+        m_perGameStatusDirty = true;
+        scheduleSelectionRefresh();
+    } else {
+        m_perGameStatusDirty = false;
     }
 }
 
@@ -1222,7 +1293,7 @@ void Backend::selectGame(const QString &gid) {
     if (m_demoMode) {
         emit toolsChanged();
         refreshPreview();
-    } else if (!m_toolsCache.contains(gid) || !m_upscaleProfiles.contains(gid) || m_previewActive) {
+    } else if (!m_toolsCache.contains(gid) || !m_upscaleProfiles.contains(gid) || m_previewActive || m_perGameStatusDirty) {
         scheduleSelectionRefresh();
     } else {
         m_selectRefreshTimer.stop();
@@ -2875,9 +2946,11 @@ void Backend::appendLog(const QString &text, bool immediate, const QString &logG
     if (!target.isEmpty())
         writeLogFor(target, text, true);
     if (target.isEmpty() || target == m_selectedGid || m_demoMode) {
-        m_logText.append(text);
-        if (m_logText.size() > 120000)
-            m_logText = m_logText.right(80000);
+        if (!m_logDirty || m_demoMode || target.isEmpty()) {
+            m_logText.append(text);
+            if (m_logText.size() > 120000)
+                m_logText = m_logText.right(80000);
+        }
     }
     if (immediate) {
         m_logFlushTimer.stop();
@@ -2891,10 +2964,11 @@ void Backend::clearLog() {
     m_logFlushTimer.stop();
     if (!m_selectedGid.isEmpty())
         writeLogFor(m_selectedGid, QString(), false);
-    if (m_logText.isEmpty())
-        return;
+    const bool hadContent = !m_logText.isEmpty() || m_logDirty;
     m_logText.clear();
-    emit logChanged();
+    m_logDirty = false;
+    if (hadContent)
+        emit logChanged();
 }
 
 void Backend::setStatus(const QString &text) {
@@ -3252,7 +3326,7 @@ void Backend::retryThreadPicker() {
 
 void Backend::copyLog() {
     if (auto *cb = QGuiApplication::clipboard())
-        cb->setText(m_logText);
+        cb->setText(logText());
     showToast(tr("Log copied."));
 }
 
