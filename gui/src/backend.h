@@ -47,6 +47,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(QString language READ language NOTIFY languageChanged)
     Q_PROPERTY(QString themeMode READ themeMode NOTIFY themeModeChanged)
+    Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY fontFamilyChanged)
     Q_PROPERTY(bool gamescopeInstalled READ gamescopeInstalled NOTIFY systemChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString runningGid READ runningGid NOTIFY runningChanged)
@@ -109,6 +110,7 @@ public:
     QVariantMap settings() const { return m_settings; }
     QString language() const { return m_language; }
     QString themeMode() const { return m_themeMode; }
+    QString fontFamily() const { return m_fontFamily; }
     void setTranslator(Translator *translator);
     void setTheme(Theme *theme);
     bool gamescopeInstalled() const { return m_gamescopeInstalled; }
@@ -207,6 +209,7 @@ public:
     Q_INVOKABLE bool saveSetting(const QString &key, const QVariant &value);
     Q_INVOKABLE bool setLanguage(const QString &lang);
     Q_INVOKABLE bool setThemeMode(const QString &mode);
+    Q_INVOKABLE bool setFontFamily(const QString &family);
     Q_INVOKABLE void runDoctor(bool liveTest = false);
     Q_INVOKABLE void startThreadPicker();
     Q_INVOKABLE void stopThreadPicker();
@@ -236,6 +239,7 @@ signals:
     void settingsChanged();
     void languageChanged();
     void themeModeChanged();
+    void fontFamilyChanged();
     void runningChanged();
     void bridgeChanged();
     void translationStatusChanged();
@@ -380,6 +384,7 @@ private:
     Translator *m_translator = nullptr;
     QString m_language = "en";
     QString m_themeMode = "migaki";
+    QString m_fontFamily;
 
     QVariantList m_variants;
     QVariantList m_upscaleFilters;

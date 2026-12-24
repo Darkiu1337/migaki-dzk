@@ -521,6 +521,35 @@ Item {
                 Layout.fillWidth: true
                 spacing: 6
                 Label {
+                    text: qsTr("Font")
+                    font.weight: Font.DemiBold
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppComboBox {
+                    objectName: "fontCombo"
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    fontSize: theme.textSize - 1
+                    accessibleLabel: qsTr("Font")
+                    model: [qsTr("System default (%1)").arg(theme.systemFont)].concat(theme.availableFonts)
+                    currentIndex: {
+                        const cur = backend.fontFamily
+                        if (!cur)
+                            return 0
+                        const idx = theme.availableFonts.indexOf(cur)
+                        return idx >= 0 ? idx + 1 : 0
+                    }
+                    onActivated: function(idx) {
+                        backend.setFontFamily(idx === 0 ? "" : theme.availableFonts[idx - 1])
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label {
                     text: qsTr("Default Proton Build")
                     font.weight: Font.DemiBold
                     font.pixelSize: theme.textSize - 1

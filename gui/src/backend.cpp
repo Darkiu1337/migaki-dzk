@@ -248,6 +248,7 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     m_language = (savedLang == "pt-BR" || savedLang == "pt") ? QString("pt-BR") : QString("en");
     const QString savedTheme = m_settings.value("theme_mode").toString().trimmed();
     m_themeMode = (savedTheme == "omarchy") ? QString("omarchy") : QString("migaki");
+    m_fontFamily = m_settings.value("gui_font").toString().trimmed();
     m_rpgEditor->setLanguage(m_language);
 
     // Pick first game automatically so the detail pane opens populated.
@@ -405,8 +406,10 @@ bool Backend::setLanguage(const QString &lang) {
 
 void Backend::setTheme(Theme *theme) {
     m_theme = theme;
-    if (m_theme)
+    if (m_theme) {
         m_theme->setMode(m_themeMode);
+        m_theme->setFontFamily(m_fontFamily);
+    }
 }
 
 bool Backend::setThemeMode(const QString &mode) {
@@ -425,6 +428,22 @@ bool Backend::setThemeMode(const QString &mode) {
     return true;
 }
 
+bool Backend::setFontFamily(const QString &family) {
+    const QString norm = family.trimmed();
+    if (!writeConfigValue("gui_font", norm, true)) {
+        emit settingsChanged();
+        emit fontFamilyChanged();
+        return false;
+    }
+    m_fontFamily = norm;
+    if (m_theme)
+        m_theme->setFontFamily(norm);
+    emit settingsChanged();
+    emit fontFamilyChanged();
+    showToast(tr("Font updated."));
+    return true;
+}
+
 void Backend::applyLoadedSettings() {
     const QString savedLang = m_settings.value("language").toString().trimmed();
     const QString lang = (savedLang == "pt-BR" || savedLang == "pt") ? QString("pt-BR") : QString("en");
@@ -438,8 +457,13 @@ void Backend::applyLoadedSettings() {
     const QString themeMode = (savedTheme == "omarchy") ? QString("omarchy") : QString("migaki");
     const bool themeChanged = (themeMode != m_themeMode);
     m_themeMode = themeMode;
-    if (m_theme)
+    const QString fontFamily = m_settings.value("gui_font").toString().trimmed();
+    const bool fontChanged = (fontFamily != m_fontFamily);
+    m_fontFamily = fontFamily;
+    if (m_theme) {
         m_theme->setMode(m_themeMode);
+        m_theme->setFontFamily(m_fontFamily);
+    }
     if (langChanged) {
         if (!running())
             setStatus(tr("Idle"));
@@ -451,6 +475,8 @@ void Backend::applyLoadedSettings() {
     }
     if (themeChanged)
         emit themeModeChanged();
+    if (fontChanged)
+        emit fontFamilyChanged();
     emit settingsChanged();
 }
 

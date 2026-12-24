@@ -6,6 +6,7 @@
 #include <QLocalSocket>
 #include <QObject>
 #include <QProcess>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -50,8 +51,11 @@ class Theme : public QObject {
     Q_PROPERTY(int controlRadius READ controlRadius NOTIFY changed)
     Q_PROPERTY(int panelRadius READ panelRadius NOTIFY changed)
     Q_PROPERTY(int textSize READ textSize NOTIFY changed)
-    Q_PROPERTY(QString uiFont READ uiFont CONSTANT)
-    Q_PROPERTY(QString monoFont READ monoFont CONSTANT)
+    Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY changed)
+    Q_PROPERTY(QString systemFont READ systemFont NOTIFY changed)
+    Q_PROPERTY(QStringList availableFonts READ availableFonts NOTIFY changed)
+    Q_PROPERTY(QString uiFont READ uiFont NOTIFY changed)
+    Q_PROPERTY(QString monoFont READ monoFont NOTIFY changed)
 
 public:
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr,
@@ -97,6 +101,10 @@ public:
     int controlRadius() const { return m_controlRadius; }
     int panelRadius() const { return m_panelRadius; }
     int textSize() const { return m_textSize; }
+    QString fontFamily() const { return m_fontFamily; }
+    void setFontFamily(const QString &family);
+    QString systemFont() const { return m_systemFont; }
+    QStringList availableFonts() const { return m_availableFonts; }
     QString uiFont() const { return m_uiFont; }
     QString monoFont() const { return m_monoFont; }
 
@@ -106,8 +114,8 @@ public:
     };
     static Palette readThemeColors(const QString &path);
     static int readShellBaseSize(const QString &path);
-    static QString resolvePreferredUiFont();
-    static QString resolvePreferredMonoFont();
+    static QString resolveSystemUiFont();
+    static QString resolveSystemMonoFont(const QString &activeUiFont = {});
 
 signals:
     void changed();
@@ -153,6 +161,9 @@ private:
     bool m_light = false;
     bool m_omarchyLight = false;
     int m_textSize = 13;
+    QString m_fontFamily;
+    QString m_systemFont;
+    QStringList m_availableFonts;
     QString m_uiFont;
     QString m_monoFont;
     QFileSystemWatcher m_watcher;

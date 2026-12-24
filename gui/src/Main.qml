@@ -13,6 +13,7 @@ ApplicationWindow {
     visible: true
     title: "Migaki"
     color: theme.background
+    font.family: theme.uiFont
 
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent

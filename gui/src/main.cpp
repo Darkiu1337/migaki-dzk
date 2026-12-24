@@ -43,7 +43,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("migaki-gui");
     app.setApplicationDisplayName("Migaki");
-    app.setApplicationVersion("2.3.0");
+    app.setApplicationVersion("2.4.0");
     app.setDesktopFileName("migaki-gui");
     app.setWindowIcon(QIcon::fromTheme("migaki", QIcon(":/migaki.svg")));
 
@@ -51,13 +51,6 @@ int main(int argc, char *argv[]) {
         return Backend::runSelfTest({}, diagnose);
 
     QQuickStyle::setStyle("Material");
-
-    if (const QString uiFont = Theme::resolvePreferredUiFont(); !uiFont.isEmpty()) {
-        QFont appFont(uiFont);
-        appFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::PreferQuality));
-        appFont.setHintingPreference(QFont::PreferNoHinting);
-        app.setFont(appFont);
-    }
 
     Translator translator;
     app.installTranslator(&translator);
@@ -67,6 +60,20 @@ int main(int argc, char *argv[]) {
     Backend backend({}, {}, &picker);
     backend.setTranslator(&translator);
     backend.setTheme(&theme);
+
+    QString lastAppliedFont;
+    auto applyAppFont = [&app, &theme, &lastAppliedFont]() {
+        const QString uiFont = theme.uiFont();
+        if (uiFont.isEmpty() || uiFont == lastAppliedFont)
+            return;
+        QFont appFont(uiFont);
+        appFont.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::PreferQuality));
+        appFont.setHintingPreference(QFont::PreferNoHinting);
+        app.setFont(appFont);
+        lastAppliedFont = uiFont;
+    };
+    applyAppFont();
+    QObject::connect(&theme, &Theme::changed, &app, applyAppFont);
     if (demoMode)
         backend.loadDemoData();
     else
