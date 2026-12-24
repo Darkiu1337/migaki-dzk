@@ -1,10 +1,10 @@
 # AGENTS.md — Migaki Linux
 
-Guide for AI coding agents working on `migaki-linux`.
+Guide for AI coding agents working on `migaki-dzk`.
 
 ## 1. What Migaki Is
 
-**Migaki** (`migaki-linux`) is a Linux desktop launcher and graphics/translation pipeline for visual novels, RPG Maker MV/MZ, Ren'Py, native Linux games, and Windows games (via Proton / `umu-run`). It combines:
+**Migaki** (`migaki-dzk`) is a Linux desktop launcher and graphics/translation pipeline for visual novels, RPG Maker MV/MZ, Ren'Py, native Linux games, and Windows games (via Proton / `umu-run`). It combines:
 
 - **1:1 Restoration & 3D Post-Processing Shaders** — Anime4K v4.0 Restore CNN (`S/M/L/VL/UL` + `Soft_*`) and 3D Clear presets (`Clear`, `Clear_Vivid`, `Clear_AA`) applied through `vkBasalt` or `gamescope --reshade-effect`.
 - **2x Neural Upscaling** — Custom patched `gamescope` build with CuNNy NVL compute filters (`4x12`, `4x16`, `4x24`, `8x32`) plus `fsr` / `nis` / `pixel` / `linear`.
@@ -17,7 +17,7 @@ Guide for AI coding agents working on `migaki-linux`.
 ## 2. Repository Map
 
 ```text
-migaki-linux/
+migaki-dzk/
 ├── gui/                    # C++17 + Qt 6 Quick (QML) desktop app
 │   ├── CMakeLists.txt
 │   ├── bin/build           # Release CMake build -> gui/build/migaki-gui

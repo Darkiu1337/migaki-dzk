@@ -8,7 +8,7 @@
 
 **English** · [Português (Brasil)](README.pt-BR.md)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Darkiu1337/migaki-linux/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/Darkiu1337/migaki-linux/actions)
+[![CI](https://img.shields.io/github/actions/workflow/status/Darkiu1337/migaki-dzk/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/Darkiu1337/migaki-dzk/actions)
 [![Stack](https://img.shields.io/badge/stack-C%2B%2B17%20%C2%B7%20Qt%206%20%C2%B7%20Vulkan-c8323c?style=flat-square)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-6e7681?style=flat-square)](LICENSE)
 
@@ -66,8 +66,8 @@
 > Requires a working Vulkan driver. See [requirements.md](requirements.md) for distro packages.
 
 ```sh
-git clone https://github.com/Darkiu1337/migaki-linux.git
-cd migaki-linux
+git clone https://github.com/Darkiu1337/migaki-dzk.git
+cd migaki-dzk
 ./install.sh
 ```
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh — unified installer for migaki-linux.
+# install.sh — unified installer for migaki-dzk.
 #
 # Idempotent setup: distro packages, native Qt Quick GUI, vkBasalt, gamescope
 # (CuNNy 2x upscaler), verified Proton, RPGMaker support, shaders, VN
@@ -127,7 +127,7 @@ HIDDEN_BRIDGE="stock"
 
 usage() {
   cat <<'EOF'
-install.sh — unified installer for migaki-linux.
+install.sh — unified installer for migaki-dzk.
 
 Usage: ./install.sh [--check-only] [--dry-run] [--ask] [--no-desktop] [--no-symlink] [--gui-only] [--uninstall]
   --check-only   audit only; exit 1 if a required tool is missing
@@ -1298,7 +1298,7 @@ EOF2
       local rc
       for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
         if [ -f "$rc" ] && ! grep -q '\.local/bin' "$rc"; then
-          printf '\n# added by migaki-linux install.sh\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
+          printf '\n# added by migaki-dzk install.sh\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$rc"
           note "added ~/.local/bin to $rc"
         fi
       done ;;
