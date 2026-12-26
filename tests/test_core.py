@@ -330,5 +330,145 @@ class CommandAndUpscaleTests(unittest.TestCase):
             self.assertTrue(by_id[2]["data"].get("protons"))
 
 
+class FolderScanTests(unittest.TestCase):
+    def test_scan_folder_directives_duplicates_and_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "Games"
+            parent.mkdir()
+
+            # 1. Ren'Py native with BOTH Linux .sh runtime and Windows .exe -> native auto-selected
+            ren_nat = parent / "RenNative"
+            (ren_nat / "renpy").mkdir(parents=True)
+            (ren_nat / "game").mkdir(parents=True)
+            (ren_nat / "lib" / "py3-linux-x86_64").mkdir(parents=True)
+            sh = ren_nat / "RenNative.sh"
+            sh.write_text("#!/bin/sh\n")
+            sh.chmod(0o755)
+            eng = ren_nat / "lib" / "py3-linux-x86_64" / "RenNative"
+            eng.write_bytes(b"\x7fELF")
+            eng.chmod(0o755)
+            _write_fake_pe(ren_nat / "RenNative.exe", 0x8664)
+
+            # 2. Ren'Py Windows-only (1 exe) -> proton ready
+            ren_win1 = parent / "RenWinSingle"
+            (ren_win1 / "renpy").mkdir(parents=True)
+            (ren_win1 / "game").mkdir(parents=True)
+            _write_fake_pe(ren_win1 / "RenWinSingle.exe", 0x8664)
+
+            # 3. Ren'Py Windows-only (2 exes) -> needs_selection
+            ren_win2 = parent / "RenWinMulti"
+            (ren_win2 / "renpy").mkdir(parents=True)
+            (ren_win2 / "game").mkdir(parents=True)
+            _write_fake_pe(ren_win2 / "RenWinMulti.exe", 0x8664)
+            _write_fake_pe(ren_win2 / "RenWinMulti_32.exe", 0x014C)
+
+            # 4. RPG Maker MV (with Game.exe present) -> rpgmaker Linux runner
+            rm_mv = parent / "RpgMV"
+            (rm_mv / "www" / "js").mkdir(parents=True)
+            (rm_mv / "www" / "index.html").write_text("<html></html>")
+            (rm_mv / "www" / "js" / "rpg_core.js").write_text("// mv")
+            _write_fake_pe(rm_mv / "Game.exe", 0x8664)
+
+            # 5. RPG Maker MZ -> rpgmaker Linux runner
+            rm_mz = parent / "RpgMZ"
+            (rm_mz / "js").mkdir(parents=True)
+            (rm_mz / "index.html").write_text("<html></html>")
+            (rm_mz / "js" / "rmmz_core.js").write_text("// mz")
+
+            # 6. RPG Maker 2003 -> proton ready
+            rm_2k = parent / "Rpg2003"
+            rm_2k.mkdir()
+            (rm_2k / "RPG_RT.ldb").write_bytes(b"ldb")
+            _write_fake_pe(rm_2k / "RPG_RT.exe", 0x014C)
+
+            # 7. RPG Maker VX Ace (encrypted archive) -> proton ready
+            rm_ace = parent / "RpgVXAce"
+            rm_ace.mkdir()
+            (rm_ace / "Game.rgss3a").write_bytes(b"RGSSAD\x00\x03")
+            _write_fake_pe(rm_ace / "Game.exe", 0x014C)
+
+            # 8. Multi-exe Proton game with utility + helper exe (helper filtered out, Game.exe ranked #1)
+            multi = parent / "MultiProton"
+            multi.mkdir()
+            _write_fake_pe(multi / "Config.exe", 0x014C)
+            _write_fake_pe(multi / "Game.exe", 0x8664)
+            _write_fake_pe(multi / "UnityCrashHandler64.exe", 0x8664)
+
+            # 9. Wrapped folder (Parent/CoolWrap_v1/Game/) -> uses wrapper name "CoolWrap_v1"
+            wrap = parent / "CoolWrap_v1" / "Game"
+            wrap.mkdir(parents=True)
+            (wrap / "Data").mkdir()
+            (wrap / "Data" / "System.rvdata2").write_bytes(b"data")
+            _write_fake_pe(wrap / "Game.exe", 0x014C)
+
+            # 10. Non-game folder -> skipped
+            (parent / "RandomDocs").mkdir()
+            (parent / "RandomDocs" / "notes.txt").write_text("hi")
+
+            # 11. Already in library + legacy duplicate entry + deleted folder entry
+            already = parent / "AlreadyInLib"
+            already.mkdir()
+            already_exe = already / "Already.exe"
+            _write_fake_pe(already_exe, 0x8664)
+
+            existing_games = {
+                "already-1": {"name": "Already", "runner": "proton", "path": str(already_exe)},
+                "already-dup": {"name": "Already Dup", "runner": "proton", "path": str(already_exe)},
+                "deleted-1": {"name": "Gone Game", "runner": "proton", "path": str(parent / "DeletedDir" / "Game.exe")},
+            }
+
+            res = detect.scan_folder(parent, games=existing_games)
+            self.assertTrue(res["ok"])
+
+            ready_by_name = {item["name"]: item for item in res["ready"]}
+            self.assertEqual(ready_by_name["RenNative"]["runner"], "native")
+            self.assertEqual(ready_by_name["RenNative"]["target"], str(sh))
+            self.assertEqual(ready_by_name["RenWinSingle"]["runner"], "proton")
+            self.assertEqual(ready_by_name["RpgMV"]["runner"], "rpgmaker")
+            self.assertEqual(ready_by_name["RpgMV"]["target"], str(rm_mv))
+            self.assertEqual(ready_by_name["RpgMZ"]["runner"], "rpgmaker")
+            self.assertEqual(ready_by_name["Rpg2003"]["runner"], "proton")
+            self.assertEqual(ready_by_name["RpgVXAce"]["runner"], "proton")
+            self.assertEqual(ready_by_name["CoolWrap_v1"]["runner"], "proton")
+
+            sel_by_name = {item["folder_name"]: item for item in res["needs_selection"]}
+            self.assertEqual(set(sel_by_name.keys()), {"RenWinMulti", "MultiProton"})
+            multi_cands = [c["filename"] for c in sel_by_name["MultiProton"]["candidates"]]
+            self.assertEqual(multi_cands, ["Game.exe", "Config.exe"])
+            self.assertTrue(sel_by_name["MultiProton"]["candidates"][0]["recommended"])
+            self.assertFalse(sel_by_name["MultiProton"]["candidates"][1]["recommended"])
+
+            self.assertEqual(len(res["already_in_library"]), 1)
+            self.assertEqual(res["already_in_library"][0]["folder_name"], "AlreadyInLib")
+            self.assertEqual(len(res["duplicate_entries"]), 1)
+            self.assertEqual(res["duplicate_entries"][0]["gid"], "already-dup")
+            self.assertEqual(res["duplicate_entries"][0]["kept_gid"], "already-1")
+            self.assertEqual(len(res["removed"]), 1)
+            self.assertEqual(res["removed"][0]["gid"], "deleted-1")
+            self.assertEqual(res["removed"][0]["reason"], "folder_removed")
+            self.assertIn("RandomDocs", res["skipped"])
+
+    def test_scan_folder_cli_json(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "Games"
+            (parent / "DemoMV" / "www" / "js").mkdir(parents=True)
+            (parent / "DemoMV" / "www" / "index.html").write_text("<html></html>")
+            (parent / "DemoMV" / "www" / "js" / "rpg_core.js").write_text("// mv")
+            games_file = Path(tmp) / "games.json"
+            games_file.write_text(json.dumps({"games": {}}), encoding="utf-8")
+            env = dict(os.environ, MIGAKI_GAMES_JSON=str(games_file))
+            proc = subprocess.run(
+                [sys.executable, "-m", "core", "scan-folder", "--json", str(parent)],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(len(payload["ready"]), 1)
+            self.assertEqual(payload["ready"][0]["runner"], "rpgmaker")
+
+
 if __name__ == "__main__":
     unittest.main()

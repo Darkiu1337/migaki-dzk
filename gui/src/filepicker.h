@@ -19,4 +19,7 @@ public:
                           Callback onPicked) = 0;
     virtual void pickDirectory(const QString &title, const QString &startDir,
                                Callback onPicked) = 0;
+    virtual void saveFile(const QString &title, const QString &startDir,
+                          const QString &suggestedName, const QString &filterName,
+                          const QStringList &patterns, Callback onPicked) = 0;
 };

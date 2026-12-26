@@ -20,14 +20,18 @@ public:
                   Callback onPicked) override;
     void pickDirectory(const QString &title, const QString &startDir,
                        Callback onPicked) override;
+    void saveFile(const QString &title, const QString &startDir,
+                  const QString &suggestedName, const QString &filterName,
+                  const QStringList &patterns, Callback onPicked) override;
 
 private slots:
     void onPortalResponse(uint response, const QVariantMap &results);
 
 private:
-    void openChooser(const QString &title, const QString &startDir,
-                     bool directory, const QString &filterName,
-                     const QStringList &patterns, Callback onPicked);
+    void openChooser(const QString &method, const QString &title, const QString &startDir,
+                     bool directory, const QString &suggestedName,
+                     const QString &filterName, const QStringList &patterns,
+                     Callback onPicked);
     void finish(const QString &path);
     void disconnectRequest();
 

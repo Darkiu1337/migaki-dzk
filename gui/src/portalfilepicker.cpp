@@ -90,16 +90,24 @@ PortalFilePicker::PortalFilePicker(QObject *parent)
 void PortalFilePicker::pickFile(const QString &title, const QString &startDir,
                                 const QString &filterName, const QStringList &patterns,
                                 Callback onPicked) {
-    openChooser(title, startDir, false, filterName, patterns, std::move(onPicked));
+    openChooser("OpenFile", title, startDir, false, {}, filterName, patterns, std::move(onPicked));
 }
 
 void PortalFilePicker::pickDirectory(const QString &title, const QString &startDir,
                                      Callback onPicked) {
-    openChooser(title, startDir, true, {}, {}, std::move(onPicked));
+    openChooser("OpenFile", title, startDir, true, {}, {}, {}, std::move(onPicked));
 }
 
-void PortalFilePicker::openChooser(const QString &title, const QString &startDir,
-                                   bool directory, const QString &filterName,
+void PortalFilePicker::saveFile(const QString &title, const QString &startDir,
+                                const QString &suggestedName, const QString &filterName,
+                                const QStringList &patterns, Callback onPicked) {
+    openChooser("SaveFile", title, startDir, false, suggestedName, filterName, patterns, std::move(onPicked));
+}
+
+void PortalFilePicker::openChooser(const QString &method, const QString &title,
+                                   const QString &startDir, bool directory,
+                                   const QString &suggestedName,
+                                   const QString &filterName,
                                    const QStringList &patterns, Callback onPicked) {
     if (m_callback)
         finish({});
@@ -124,7 +132,10 @@ void PortalFilePicker::openChooser(const QString &title, const QString &startDir
     QVariantMap options;
     options.insert("handle_token", token);
     options.insert("modal", true);
-    options.insert("directory", directory);
+    if (method == "OpenFile")
+        options.insert("directory", directory);
+    if (!suggestedName.isEmpty())
+        options.insert("current_name", suggestedName);
 
     const QString dir = QDir(startDir).exists() ? startDir : QDir::homePath();
     QByteArray encoded = QFile::encodeName(dir);
@@ -144,7 +155,7 @@ void PortalFilePicker::openChooser(const QString &title, const QString &startDir
     }
 
     QDBusInterface iface(kPortalService, kPortalPath, kFileChooserIface, bus);
-    QDBusPendingCall call = iface.asyncCall("OpenFile", QString(), title, options);
+    QDBusPendingCall call = iface.asyncCall(method, QString(), title, options);
     auto *watcher = new QDBusPendingCallWatcher(call, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
         watcher->deleteLater();

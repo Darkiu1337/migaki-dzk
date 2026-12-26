@@ -226,6 +226,13 @@ def _detect(args):
     return 0
 
 
+def _scan_folder(args):
+    from . import detect
+    res = detect.scan_folder(args.path)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
 def _reconcile(args):
     from . import detect
     res = detect.reconcile(args.path, args.runner)
@@ -757,6 +764,11 @@ def build_parser():
     p.add_argument("path")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_detect)
+
+    p = sub.add_parser("scan-folder")
+    p.add_argument("path")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_scan_folder)
 
     p = sub.add_parser("reconcile")
     p.add_argument("path")

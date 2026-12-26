@@ -58,6 +58,8 @@
 | **Shaders & Upscaling** | Independent toggles for **Anime4K Restore** (`S`–`UL`), **Restore Soft**, and **3D Clear** via `vkBasalt` or `gamescope`, plus **CuNNy NVL**, **Anime4K CNN**, **FSR 1.0**, and **NIS** upscaling with FPS caps and unfiltered A/B launch (`U`). |
 | **Runners & GPU** | **Proton** (`umu-run`, DXVK/VKD3D, Wayland toggle), **RPG Maker MV/MZ** (shared NW.js runtime), and **Native Linux** (Vulkan/Zink) with hybrid GPU selection. |
 | **Engine Tools** | **MangoHud** presets, **RPG Maker** Live Editor (`F7`) & Asset Decrypter, **Ren'Py** UnRenPy (`.rpa`/`.rpyc`), URM, and Live Textbox Editor (`Shift+T`/`F8`). |
+| **Memory Scanner** | Live value scan (exact/fuzzy), pointer scanner, hex viewer, struct dissector, value freezing, Cheat Engine `.CT` import/export, and pop-out window. |
+| **Library Scanner** | Parent-folder batch discovery with smart engine directives, continuous multi-executable picker, duplicate cleanup, and auto-removal when game folders are deleted. |
 | **Live Translation** | **Textractor** (x86/x64), **Tyrano/Electron**, and **RPG Maker** hooks routed to DeepL with a floating overlay textbox and name glossary. |
 | **Desktop & CLI** | Native Qt 6 Quick GUI with dark/light live theme support, `EN` / `pt-BR` localization, live logs, **System Doctor**, and `migaki` TUI/CLI. |
 
@@ -91,8 +93,8 @@ Guides: [docs/translate.md](docs/translate.md) · [docs/limits.md](docs/limits.m
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| `Space` / `U` | Play-stop / unfiltered A/B | `1` – `4` | Switch tabs |
-| `N` / `/` | Add game / search | `D` / `,` / `?` | Doctor / Settings / Help |
+| `Space` / `U` | Play-stop / unfiltered A/B | `1` – `5` | Switch tabs |
+| `N` / `S` / `/` | Add game / Scan folder / Search | `D` / `,` / `?` | Doctor / Settings / Help |
 | `F7` *(in-game)* | RPG Maker Live Editor | `Shift+T` / `F8` *(Ren'Py)* | Live Textbox Editor |
 
 <details>

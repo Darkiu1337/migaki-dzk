@@ -17,6 +17,7 @@
 
 class FilePicker;
 class GameListModel;
+class MemoryScanner;
 class QFileSystemWatcher;
 class RpgEditorServer;
 class Theme;
@@ -39,6 +40,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool decryptBusy READ decryptBusy NOTIFY decryptChanged)
     Q_PROPERTY(QString decryptLog READ decryptLog NOTIFY decryptChanged)
     Q_PROPERTY(QObject *rpgEditor READ rpgEditor CONSTANT)
+    Q_PROPERTY(QObject *memoryScanner READ memoryScanner CONSTANT)
     Q_PROPERTY(QVariantList variants READ variants NOTIFY catalogChanged)
     Q_PROPERTY(QVariantList upscaleFilters READ upscaleFilters NOTIFY catalogChanged)
     Q_PROPERTY(QStringList gpus READ gpus NOTIFY systemChanged)
@@ -77,6 +79,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString toastMessage READ toastMessage NOTIFY toastChanged)
     Q_PROPERTY(bool toastIsError READ toastIsError NOTIFY toastChanged)
     Q_PROPERTY(QVariantMap addDraft READ addDraft NOTIFY addDraftChanged)
+    Q_PROPERTY(QVariantMap folderScan READ folderScan NOTIFY folderScanChanged)
 
 public:
     explicit Backend(const QString &repoRoot = {}, const QString &configDir = {},
@@ -101,6 +104,7 @@ public:
     bool decryptBusy() const { return m_decryptBusy; }
     QString decryptLog() const { return m_decryptLog; }
     QObject *rpgEditor() const;
+    QObject *memoryScanner() const;
     bool startLiveEditorServer(quint16 port = 6678);
     QVariantList variants() const { return m_variants; }
     QVariantList upscaleFilters() const { return m_upscaleFilters; }
@@ -142,6 +146,7 @@ public:
     QString toastMessage() const { return m_toastMessage; }
     bool toastIsError() const { return m_toastIsError; }
     QVariantMap addDraft() const { return m_addDraft; }
+    QVariantMap folderScan() const { return m_folderScan; }
 
     void setSearchQuery(const QString &query);
     void setPreviewActive(bool active);
@@ -167,6 +172,8 @@ public:
                                         bool ignoreFakeHeader, const QString &customKey);
     Q_INVOKABLE void clearDecryptLog();
     Q_INVOKABLE void openDecryptedFolder(const QString &outputSubdir = "migaki_decrypted");
+    Q_INVOKABLE void importCheatTable();
+    Q_INVOKABLE void exportCheatTable(const QString &format = "ct");
     Q_INVOKABLE void refreshSelectedTools();
     Q_INVOKABLE void redetectSelected();
 
@@ -179,6 +186,19 @@ public:
     Q_INVOKABLE void browseSelectedPath();
     Q_INVOKABLE bool commitAddGame();
     Q_INVOKABLE bool removeSelectedGame();
+
+    Q_INVOKABLE void resetFolderScan();
+    Q_INVOKABLE void browseScanFolder();
+    Q_INVOKABLE void scanParentFolder(const QString &path);
+    Q_INVOKABLE void selectScanCandidate(const QString &exePath);
+    Q_INVOKABLE void skipScanCandidate();
+    Q_INVOKABLE void previousScanCandidate();
+    Q_INVOKABLE void editScanSelection(int index);
+    Q_INVOKABLE void skipRemainingScanCandidates();
+    Q_INVOKABLE void setScanItemChecked(const QString &section, int index, bool checked);
+    Q_INVOKABLE void setScanOption(const QString &key, const QVariant &value);
+    Q_INVOKABLE bool commitFolderScan();
+    Q_INVOKABLE int pruneRemovedGameFolders(bool silent = false);
 
     Q_INVOKABLE void launchSelected(const QString &mode = "normal");
     Q_INVOKABLE void stopGame();
@@ -255,6 +275,8 @@ signals:
     void promptChanged();
     void toastChanged();
     void addDraftChanged();
+    void folderScanChanged();
+    void folderScanOpened();
     void storesChanged();
     void glossarySaveFinished(bool ok, const QString &error, const QString &gid);
     void gameAdded(const QString &gid);
@@ -276,6 +298,11 @@ private:
     bool showStoreError(const QString &message);
     void setupWatcher();
     void ensureWatcherPaths();
+    static QString gameFolderFor(const QString &runner, const QString &path);
+    static bool isLikelyUnmountedDrive(const QString &missingFolder);
+    void setupGameDirWatcher();
+    void ensureGameDirWatcherPaths();
+    void rebuildFolderScanState();
     void refreshDiskSnapshot();
     bool hasRelevantDiskChange() const;
     bool refetchGamesFromDisk();
@@ -330,6 +357,8 @@ private:
     GameListModel *m_gamesModel = nullptr;
     bool m_demoMode = false;
     QFileSystemWatcher *m_watcher = nullptr;
+    QFileSystemWatcher *m_gameDirWatcher = nullptr;
+    QTimer m_gameDirCheckTimer;
     QTimer m_reloadDebounce;
     qint64 m_saveGuardUntil = 0;
     struct DiskFileStat {
@@ -380,6 +409,7 @@ private:
     bool m_decryptBusy = false;
     QString m_decryptLog;
     RpgEditorServer *m_rpgEditor = nullptr;
+    MemoryScanner *m_memoryScanner = nullptr;
     Theme *m_theme = nullptr;
     Translator *m_translator = nullptr;
     QString m_language = "en";
@@ -428,6 +458,20 @@ private:
     QTimer m_logFlushTimer;
 
     QVariantMap m_addDraft;
+    QVariantMap m_folderScan;
+    QString m_scanParent;
+    QVariantList m_scanReady;
+    QVariantList m_scanNeedsSel;
+    QVariantList m_scanRemoved;
+    QVariantList m_scanDuplicates;
+    int m_scanAlreadyCount = 0;
+    QStringList m_scanSkipped;
+    int m_scanCurrentIndex = 0;
+    QString m_scanPhase = "idle";
+    QString m_scanError;
+    QString m_scanShaders = "0";
+    QString m_scanUpscale = "0";
+    int m_scanRequestId = 0;
     QSet<QString> m_iconAttempted;
     mutable QHash<QString, QPair<QString, bool>> m_missingCache;
     mutable QString m_ensuredLogDir;

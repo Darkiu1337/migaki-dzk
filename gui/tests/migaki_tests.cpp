@@ -23,6 +23,8 @@
 #include "backend.h"
 #include "filepicker.h"
 #include "iconprovider.h"
+#include "memoryengine.h"
+#include "memoryscanner.h"
 #include "rpgeditorserver.h"
 #include "theme.h"
 #include "translator.h"
@@ -38,6 +40,11 @@ public:
             onPicked(nextPath);
     }
     void pickDirectory(const QString &, const QString &, Callback onPicked) override {
+        if (onPicked)
+            onPicked(nextPath);
+    }
+    void saveFile(const QString &, const QString &, const QString &,
+                  const QString &, const QStringList &, Callback onPicked) override {
         if (onPicked)
             onPicked(nextPath);
     }
@@ -123,8 +130,8 @@ struct TranslatorRemover {
 
 void typeIntoWindow(QWindow *win, const QString &text) {
     for (const QChar ch : text) {
-        const int key = ch == QLatin1Char('-') ? Qt::Key_Minus
-                                              : ch.toUpper().unicode();
+        const int key = (ch == QLatin1Char('-')) ? static_cast<int>(Qt::Key_Minus)
+                                                 : static_cast<int>(ch.toUpper().unicode());
         QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, QString(ch));
         QCoreApplication::sendEvent(win, &press);
         QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, QString(ch));
@@ -606,12 +613,21 @@ private slots:
         win->resize(1060, 700);
         QTest::qWait(40);
 
-        // Switch through all 4 detail tabs (including lazy-loaded Tabs 1-3) and
+        // Switch through all 5 detail tabs (including lazy-loaded Tabs 1-4) and
         // verify zero QML warnings and clean previewActive binding.
-        for (int tab = 1; tab <= 3; ++tab) {
+        for (int tab = 1; tab <= 4; ++tab) {
             win->setProperty("activeTab", tab);
             QTest::qWait(50);
         }
+        // Switch through Memory tab sub-views (Scanner, Pointer, Hex, Struct).
+        auto *memPane = win->findChild<QQuickItem *>("memoryScannerPane");
+        QVERIFY(memPane != nullptr);
+        for (int sub = 0; sub <= 3; ++sub) {
+            memPane->setProperty("subTab", sub);
+            QTest::qWait(40);
+        }
+        win->setProperty("activeTab", 3);
+        QTest::qWait(40);
         QCOMPARE(backend.previewActive(), true);
 
         // Enable MangoHud and verify its configurable submenu renders (Runner Tools).
@@ -1088,6 +1104,9 @@ private slots:
         QTest::keyClick(win, Qt::Key_4);
         QTest::qWait(60);
         QCOMPARE(win->property("activeTab").toInt(), 3);
+        QTest::keyClick(win, Qt::Key_5);
+        QTest::qWait(60);
+        QCOMPARE(win->property("activeTab").toInt(), 4);
         win->setProperty("activeTab", 0);
         QTest::qWait(50);
 
@@ -2064,6 +2083,506 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(server.evalLog().contains("> 1+1\n2"), 2000);
         QTest::qWait(50);
         QCOMPARE(toastSpy.count(), 0);
+    }
+
+    void memoryEngineScanWriteFreezeAndPause() {
+        QProcess target;
+        target.start(QString::fromUtf8(MIGAKI_MEM_TARGET_PATH));
+        QVERIFY2(target.waitForStarted(3000), qPrintable(target.errorString()));
+        auto cleanup = qScopeGuard([&] {
+            if (target.state() != QProcess::NotRunning) {
+                mem::setProcessPaused(target.processId(), false);
+                target.write("quit\n");
+                target.waitForFinished(1000);
+                target.kill();
+                target.waitForFinished(1000);
+            }
+        });
+
+        QHash<QString, quint64> addrs;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 3000) {
+            if (!target.canReadLine() && !target.waitForReadyRead(200))
+                continue;
+            while (target.canReadLine()) {
+                const QString line = QString::fromUtf8(target.readLine()).trimmed();
+                if (line == "READY")
+                    goto ready;
+                const int eq = line.indexOf('=');
+                if (eq > 0) {
+                    quint64 a = 0;
+                    if (mem::parseAddressNumber(line.mid(eq + 1), &a))
+                        addrs.insert(line.left(eq), a);
+                }
+            }
+        }
+    ready:
+        QVERIFY(addrs.contains("ADDR_I32"));
+        const qint64 pid = target.processId();
+        QString err;
+        QVERIFY2(mem::probeProcessAccess(pid, &err), qPrintable(err));
+
+        auto sendCmd = [&](const QByteArray &cmd) -> QString {
+            target.write(cmd + "\n");
+            target.waitForBytesWritten(1000);
+            if (!target.waitForReadyRead(2000))
+                return {};
+            return QString::fromUtf8(target.readLine()).trimmed();
+        };
+
+        std::atomic<bool> cancel{false};
+        auto hasAddr = [](const mem::ScanResult &r, quint64 want) {
+            for (const auto &h : r.hits)
+                if (h.address == want) return true;
+            return false;
+        };
+
+        // 1. Exact scans for Int32, Int64, Float (rounded), Double, UTF-8, UTF-16LE, Shift-JIS, AoB
+        {
+            mem::ScanOptions o;
+            o.type = mem::ValueType::Int32; o.mode = mem::ScanMode::Exact; o.value1 = "1337001";
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_I32"]));
+
+            o.type = mem::ValueType::Int64; o.value1 = "9876543210123";
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_I64"]));
+
+            o.type = mem::ValueType::Float; o.value1 = "123.5"; o.floatRounded = true;
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_F32"]));
+
+            o.type = mem::ValueType::Double; o.value1 = "98765.4321"; o.floatRounded = true;
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_F64"]));
+
+            o.type = mem::ValueType::StringUtf8; o.value1 = "migakimemscantestutf8"; o.caseSensitive = false;
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_UTF8"]));
+
+            o.type = mem::ValueType::StringUtf16; o.value1 = "MigakiWideStrTest"; o.caseSensitive = true;
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_UTF16"]));
+
+            o.type = mem::ValueType::StringShiftJis; o.value1 = QString::fromUtf8("テスト");
+            const auto sjisRes = mem::firstScan(pid, o, cancel);
+            QVERIFY2(sjisRes.error.isEmpty(), qPrintable(sjisRes.error));
+            QVERIFY(hasAddr(sjisRes, addrs["ADDR_SJIS"]));
+
+            o.type = mem::ValueType::ByteArray; o.value1 = "DE AD ?? EF 13 37 ?? FE 42 99";
+            QVERIFY(hasAddr(mem::firstScan(pid, o, cancel), addrs["ADDR_AOB"]));
+        }
+
+        // 2. Unknown initial -> mutate -> IncreasedBy -> Decreased -> Undo
+        {
+            const QVector<mem::ProcessInfo> ranked = mem::listUserProcesses(pid, "migaki_mem_target", "native");
+            QVERIFY(!ranked.isEmpty());
+            QCOMPARE(ranked.first().pid, pid);
+            QCOMPARE(ranked.first().isDescendant, true);
+            QCOMPARE(ranked.first().isGameCandidate, true);
+
+            MemoryScanner scanner;
+            QTemporaryDir cfg;
+            // Calling setRefreshActive(true) must refresh even if processes() was previously non-empty.
+            scanner.setGameContext("test-mem", cfg.path(), "migaki_mem_target", "native", 0);
+            scanner.refreshProcesses();
+            QVERIFY(!scanner.processes().isEmpty());
+            scanner.setRunningGame("test-mem", pid, "migaki_mem_target", "native");
+            scanner.setRefreshActive(true);
+            QVERIFY(!scanner.suggestedProcess().isEmpty());
+            QCOMPARE(scanner.suggestedProcess().value("pid").toLongLong(), pid);
+            QVERIFY(scanner.attachPid(pid));
+
+            scanner.firstScan({{"type", "int32"}, {"mode", "unknown"}, {"startAddr", mem::formatHexAddress(addrs["ADDR_I32"] - 0x1000)}, {"endAddr", mem::formatHexAddress(addrs["ADDR_I32"] + 0x1000)}});
+            QTRY_VERIFY_WITH_TIMEOUT(scanner.hasScan() && !scanner.scanning(), 3000);
+            QCOMPARE(scanner.snapshotActive(), true);
+
+            QCOMPARE(sendCmd("inc_i32 42"), QString("OK 1337043"));
+            scanner.nextScan({{"mode", "increased_by"}, {"value1", "42"}});
+            QTRY_VERIFY_WITH_TIMEOUT(!scanner.scanning() && !scanner.snapshotActive(), 3000);
+            QVERIFY(scanner.totalHitCount() >= 1);
+            const int afterInc = scanner.totalHitCount();
+
+            QCOMPARE(sendCmd("set_i32 999"), QString("OK 999"));
+            scanner.nextScan({{"mode", "decreased"}});
+            QTRY_VERIFY_WITH_TIMEOUT(!scanner.scanning(), 3000);
+            QCOMPARE(scanner.totalHitCount(), 1);
+
+            scanner.undoScan();
+            QCOMPARE(scanner.totalHitCount(), afterInc);
+
+            // Restore target and write via MemoryScanner cheat table + freeze Exact & AllowIncrease
+            scanner.addScanHitToTable(0);
+            QCOMPARE(scanner.cheatCount(), 1);
+            QVERIFY(scanner.writeTableValue(0, "7777"));
+            QCOMPARE(sendCmd("get_i32"), QString("VAL 7777"));
+
+            scanner.setEntryFrozen(0, true);
+            QCOMPARE(scanner.frozenCount(), 1);
+            sendCmd("set_i32 100");
+            QTRY_COMPARE_WITH_TIMEOUT(sendCmd("get_i32"), QString("VAL 7777"), 2000);
+
+            // Cycle to AllowIncrease: dropping should restore, growing should stick.
+            scanner.cycleFreezeMode(0); // AllowIncrease
+            sendCmd("set_i32 500");
+            QTRY_COMPARE_WITH_TIMEOUT(sendCmd("get_i32"), QString("VAL 7777"), 2000);
+            sendCmd("set_i32 9000");
+            QTest::qWait(180);
+            QCOMPARE(sendCmd("get_i32"), QString("VAL 9000"));
+
+            // Pause & resume (must not leave process stopped)
+            scanner.togglePause();
+            QCOMPARE(scanner.paused(), true);
+            scanner.detach();
+            QCOMPARE(scanner.paused(), false);
+            QCOMPARE(sendCmd("ping"), QString("PONG"));
+        }
+    }
+
+    void memoryEnginePointerScanHexAndStructDissect() {
+        QProcess target;
+        target.start(QString::fromUtf8(MIGAKI_MEM_TARGET_PATH));
+        QVERIFY2(target.waitForStarted(3000), qPrintable(target.errorString()));
+        auto cleanup = qScopeGuard([&] {
+            if (target.state() != QProcess::NotRunning) {
+                target.write("quit\n");
+                target.waitForFinished(1000);
+                target.kill();
+                target.waitForFinished(1000);
+            }
+        });
+
+        QHash<QString, quint64> addrs;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 3000) {
+            if (!target.canReadLine() && !target.waitForReadyRead(200))
+                continue;
+            while (target.canReadLine()) {
+                const QString line = QString::fromUtf8(target.readLine()).trimmed();
+                if (line == "READY")
+                    goto ready2;
+                const int eq = line.indexOf('=');
+                if (eq > 0) {
+                    quint64 a = 0;
+                    if (mem::parseAddressNumber(line.mid(eq + 1), &a))
+                        addrs.insert(line.left(eq), a);
+                }
+            }
+        }
+    ready2:
+        const qint64 pid = target.processId();
+        const QVector<mem::ModuleInfo> modules = mem::readModules(pid);
+        QVERIFY(!modules.isEmpty());
+        std::atomic<bool> cancel{false};
+
+        // 1. Pointer scan for 2-level chain g_rootPtr -> MidNode -> LeafNode.gold
+        const mem::PointerScanResult ptrRes = mem::scanPointers(
+            pid, addrs["ADDR_GOLD"], 3, 0x100, 8, 500, cancel);
+        QVERIFY2(ptrRes.error.isEmpty(), qPrintable(ptrRes.error));
+        bool foundTargetChain = false;
+        for (const mem::PointerChain &c : ptrRes.chains) {
+            if (c.moduleName.contains("migaki_mem_target")) {
+                const QString expr = QStringLiteral("%1+0x%2").arg(c.moduleName, QString::number(c.moduleOffset, 16));
+                bool ok = false;
+                const quint64 resolved = mem::resolveAddress(pid, expr, c.offsets, 8, modules, &ok);
+                if (ok && resolved == addrs["ADDR_GOLD"]) {
+                    foundTargetChain = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY2(foundTargetChain, qPrintable(QString("Chains found: %1").arg(ptrRes.chains.size())));
+
+        // Rescan must retain matching chains
+        const mem::PointerScanResult reRes = mem::rescanPointers(pid, ptrRes.chains, addrs["ADDR_GOLD"], modules, cancel);
+        QVERIFY(!reRes.chains.isEmpty());
+
+        // 2. Hex Viewer read
+        const mem::HexPage page = mem::readHexPage(pid, addrs["ADDR_GOLD"], 64);
+        QVERIFY(page.error.isEmpty());
+        QCOMPARE(page.bytes.size(), 64);
+        QCOMPARE(page.validMask[0], true);
+        int32_t goldVal = 0;
+        std::memcpy(&goldVal, page.bytes.constData(), 4);
+        QCOMPARE(goldVal, 54321);
+
+        // 3. Struct Dissector on HeroStruct
+        const QVector<mem::MemoryRegion> regs = mem::readRegions(pid, false, true);
+        QString sErr;
+        const QVector<mem::StructRow> srows = mem::dissectStruct(
+            pid, addrs["ADDR_HERO"], 64, 4, 8, regs, modules, &sErr);
+        QVERIFY2(sErr.isEmpty(), qPrintable(sErr));
+        QVERIFY(srows.size() >= 6);
+        QCOMPARE(srows[0].int32Val, QString("750"));
+        QCOMPARE(srows[1].floatVal, QString("42.25"));
+        QCOMPARE(srows[2].doubleVal, QString("12345.6789"));
+        QVERIFY(srows[4].pointerValid); // offset +0x10 holds LeafNode* ptr
+    }
+
+    void memoryScannerPersistenceAndCtImportExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString ctPath = dir.filePath("sample.CT");
+        const QByteArray ctXml = R"(<?xml version="1.0" encoding="utf-8"?>
+<CheatTable CheatEngineTableVersion="45">
+  <CheatEntries>
+    <CheatEntry>
+      <ID>1</ID>
+      <Description>"Group"</Description>
+      <CheatEntries>
+        <CheatEntry>
+          <ID>2</ID>
+          <Description>"Party Gold"</Description>
+          <ShowAsHex>0</ShowAsHex>
+          <ShowAsSigned>1</ShowAsSigned>
+          <VariableType>4 Bytes</VariableType>
+          <Address>Game.exe+1A2B0</Address>
+          <Offsets>
+            <Offset>28</Offset>
+            <Offset>10</Offset>
+          </Offsets>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>3</ID>
+          <Description>"Hero Name"</Description>
+          <VariableType>String</VariableType>
+          <Length>16</Length>
+          <Unicode>1</Unicode>
+          <Address>Game.exe+2000</Address>
+        </CheatEntry>
+        <CheatEntry>
+          <ID>4</ID>
+          <Description>"God Script"</Description>
+          <VariableType>Auto Assembler Script</VariableType>
+          <AssemblerScript>nop</AssemblerScript>
+        </CheatEntry>
+      </CheatEntries>
+    </CheatEntry>
+  </CheatEntries>
+</CheatTable>)";
+        QVERIFY(writeTextFile(ctPath, ctXml));
+
+        QVector<mem::CheatEntry> entries;
+        int skipped = 0;
+        QString err;
+        QVERIFY2(mem::importCheatTableCt(ctPath, &entries, &skipped, &err), qPrintable(err));
+        QCOMPARE(skipped, 1);
+        QCOMPARE(entries.size(), 2);
+        QCOMPARE(entries[0].description, QString("Party Gold"));
+        QCOMPARE(entries[0].addressExpr, QString("Game.exe+1A2B0"));
+        // CE stores offsets bottom-to-top (28, 10) -> forward order must be (0x10, 0x28).
+        QCOMPARE(entries[0].offsets.size(), 2);
+        QCOMPARE(entries[0].offsets[0], static_cast<qint64>(0x10));
+        QCOMPARE(entries[0].offsets[1], static_cast<qint64>(0x28));
+        QCOMPARE(entries[1].type, mem::ValueType::StringUtf16);
+        QCOMPARE(entries[1].stringLength, 16);
+
+        // Export .CT round-trip preserves reversed offset order
+        const QString outCt = dir.filePath("exported.CT");
+        QVERIFY2(mem::exportCheatTableCt(outCt, entries, &err), qPrintable(err));
+        QVector<mem::CheatEntry> roundTrip;
+        QVERIFY2(mem::importCheatTableCt(outCt, &roundTrip, &skipped, &err), qPrintable(err));
+        QCOMPARE(roundTrip.size(), 2);
+        QCOMPARE(roundTrip[0].offsets, entries[0].offsets);
+
+        // Per-game persistence isolation via MemoryScanner
+        MemoryScanner scanner;
+        scanner.setGameContext("game-a", dir.path(), {}, "native", 0);
+        QVERIFY(scanner.importTableFromFile(ctPath));
+        QCOMPARE(scanner.cheatCount(), 2);
+        QVERIFY(QFileInfo::exists(dir.path() + "/cheats/game-a.json"));
+
+        scanner.setGameContext("game-b", dir.path(), {}, "native", 0);
+        QCOMPARE(scanner.cheatCount(), 0);
+        scanner.setGameContext("game-a", dir.path(), {}, "native", 0);
+        QCOMPARE(scanner.cheatCount(), 2);
+    }
+
+    void folderScanContinuousSelectionDuplicatesAndAutoPrune() {
+        QTemporaryDir cfg;
+        QTemporaryDir parentDir;
+        const QString parent = parentDir.path();
+
+        // 1. Ren'Py native (with BOTH .sh Linux runtime and Windows .exe)
+        const QString renNat = parent + "/RenNative";
+        QVERIFY(QDir().mkpath(renNat + "/renpy"));
+        QVERIFY(QDir().mkpath(renNat + "/game"));
+        QVERIFY(QDir().mkpath(renNat + "/lib/py3-linux-x86_64"));
+        const QString renSh = renNat + "/RenNative.sh";
+        QVERIFY(writeTextFile(renSh, "#!/bin/sh\n"));
+        QVERIFY(QFile::setPermissions(renSh, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString renElf = renNat + "/lib/py3-linux-x86_64/RenNative";
+        QVERIFY(writeTextFile(renElf, "\x7f""ELF"));
+        QVERIFY(QFile::setPermissions(renElf, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        makeExe(renNat, "RenNative.exe");
+
+        // 2. RPG Maker MV
+        const QString rmMv = parent + "/RpgMV";
+        QVERIFY(QDir().mkpath(rmMv + "/www/js"));
+        QVERIFY(writeTextFile(rmMv + "/www/index.html", "<html></html>"));
+        QVERIFY(writeTextFile(rmMv + "/www/js/rpg_core.js", "// mv"));
+        makeExe(rmMv, "Game.exe");
+
+        // 3. RPG Maker VX Ace (single Game.exe -> Proton)
+        const QString rmAce = parent + "/RpgVXAce";
+        QVERIFY(QDir().mkpath(rmAce + "/Data"));
+        QVERIFY(writeTextFile(rmAce + "/Game.ini", "[Game]\n"));
+        QVERIFY(writeTextFile(rmAce + "/Data/System.rvdata2", "rv2"));
+        const QString aceExe = makeExe(rmAce, "Game.exe");
+
+        // 4. Two multi-exe Proton folders (Alpha & Beta)
+        const QString alpha = parent + "/Alpha";
+        QVERIFY(QDir().mkpath(alpha));
+        const QString alphaMain = makeExe(alpha, "Alpha.exe");
+        makeExe(alpha, "Config.exe");
+
+        const QString beta = parent + "/Beta";
+        QVERIFY(QDir().mkpath(beta));
+        const QString betaEn = makeExe(beta, "Beta_en.exe");
+        const QString betaJp = makeExe(beta, "Beta_jp.exe");
+
+        // 5. Already imported game + legacy duplicate + deleted folder entry
+        const QString alreadyDir = parent + "/Already";
+        QVERIFY(QDir().mkpath(alreadyDir));
+        const QString alreadyExe = makeExe(alreadyDir, "Already.exe");
+
+        FakeFilePicker picker;
+        Backend backend(QString(), cfg.path(), &picker);
+        QVERIFY(addGameViaBackend(backend, "Already", alreadyExe, "proton"));
+        const QString alreadyGid = backend.selectedGid();
+
+        // Inject a legacy duplicate and a removed folder game directly into games.json
+        const QString gamesPath = backend.gamesJsonPath();
+        {
+            QJsonObject root = QJsonDocument::fromJson(readTextFile(gamesPath)).object();
+            QJsonObject games = root.value("games").toObject();
+            QJsonObject dup = games.value(alreadyGid).toObject();
+            dup.insert("name", "Already Dup");
+            games.insert("already-dup", dup);
+            QJsonObject gone;
+            gone.insert("name", "Deleted Game");
+            gone.insert("runner", "proton");
+            gone.insert("path", parent + "/GoneFolder/Game.exe");
+            gone.insert("variant", "L");
+            games.insert("deleted-game", gone);
+            root.insert("games", games);
+            QVERIFY(writeTextFile(gamesPath, QJsonDocument(root).toJson()));
+        }
+        backend.reloadFromDisk();
+        QCOMPARE(backend.totalGameCount(), 3);
+
+        // Scan parent folder
+        backend.scanParentFolder(parent);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.folderScan().value("phase").toString(), QString("selecting"), 5000);
+        QCOMPARE(backend.folderScan().value("pendingCount").toInt(), 2);
+        QCOMPARE(backend.folderScan().value("currentIndex").toInt(), 0);
+        QCOMPARE(backend.folderScan().value("currentItem").toMap().value("folder_name").toString(), QString("Alpha"));
+
+        // Continuous step 1 -> step 2
+        backend.selectScanCandidate(alphaMain);
+        QCOMPARE(backend.folderScan().value("phase").toString(), QString("selecting"));
+        QCOMPARE(backend.folderScan().value("currentIndex").toInt(), 1);
+        QCOMPARE(backend.folderScan().value("currentItem").toMap().value("folder_name").toString(), QString("Beta"));
+
+        // Select Beta_jp, then step back and switch to Beta_en
+        backend.selectScanCandidate(betaJp);
+        QCOMPARE(backend.folderScan().value("phase").toString(), QString("review"));
+        backend.previousScanCandidate();
+        QCOMPARE(backend.folderScan().value("phase").toString(), QString("selecting"));
+        QCOMPARE(backend.folderScan().value("currentIndex").toInt(), 1);
+        backend.selectScanCandidate(betaEn);
+        QCOMPARE(backend.folderScan().value("phase").toString(), QString("review"));
+        QCOMPARE(backend.folderScan().value("resolvedItems").toList().size(), 5);
+        QCOMPARE(backend.folderScan().value("removedItems").toList().size(), 1);
+        QCOMPARE(backend.folderScan().value("duplicateItems").toList().size(), 1);
+
+        // Commit scan
+        QVERIFY(backend.commitFolderScan());
+        // Already(1) + RenNative + RpgMV + RpgVXAce + Alpha + Beta = 6 (dup & deleted removed)
+        QCOMPARE(backend.totalGameCount(), 6);
+        const QJsonObject finalGames = QJsonDocument::fromJson(readTextFile(gamesPath)).object().value("games").toObject();
+        QVERIFY(!finalGames.contains("already-dup"));
+        QVERIFY(!finalGames.contains("deleted-game"));
+        QVERIFY(finalGames.contains(alreadyGid));
+
+        // Verify runners and targets
+        QHash<QString, QJsonObject> byName;
+        for (auto it = finalGames.constBegin(); it != finalGames.constEnd(); ++it)
+            byName.insert(it.value().toObject().value("name").toString(), it.value().toObject());
+        QCOMPARE(byName["RenNative"].value("runner").toString(), QString("native"));
+        QCOMPARE(byName["RenNative"].value("path").toString(), renSh);
+        QCOMPARE(byName["RpgMV"].value("runner").toString(), QString("rpgmaker"));
+        QCOMPARE(byName["RpgMV"].value("path").toString(), rmMv);
+        QCOMPARE(byName["RpgVXAce"].value("runner").toString(), QString("proton"));
+        QCOMPARE(byName["RpgVXAce"].value("path").toString(), aceExe);
+        QCOMPARE(byName["Alpha"].value("runner").toString(), QString("proton"));
+        QCOMPARE(byName["Alpha"].value("path").toString(), alphaMain);
+        QCOMPARE(byName["Beta"].value("runner").toString(), QString("proton"));
+        QCOMPARE(byName["Beta"].value("path").toString(), betaEn);
+
+        // Deleting ONLY an executable inside an existing folder must NOT auto-prune it.
+        QVERIFY(QFile::remove(aceExe));
+        QCOMPARE(backend.pruneRemovedGameFolders(true), 0);
+        QCOMPARE(backend.totalGameCount(), 6);
+
+        // Deleting the ENTIRE game folder triggers live automatic removal via watcher!
+        QVERIFY(QDir(beta).removeRecursively());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.totalGameCount(), 5, 3000);
+        const QJsonObject afterDel = QJsonDocument::fromJson(readTextFile(gamesPath)).object().value("games").toObject();
+        bool betaFound = false;
+        for (auto it = afterDel.constBegin(); it != afterDel.constEnd(); ++it) {
+            if (it.value().toObject().value("name").toString() == "Beta")
+                betaFound = true;
+        }
+        QVERIFY(!betaFound);
+
+        // Startup pruning when folder is deleted while Backend is closed.
+        QVERIFY(QDir(alpha).removeRecursively());
+        Backend restarted(QString(), cfg.path(), &picker);
+        QCOMPARE(restarted.totalGameCount(), 4);
+    }
+
+    void folderScanDialogFitsNarrowWindow() {
+        QTemporaryDir dir;
+        QTemporaryDir parentDir;
+        const QString multi = parentDir.path() + "/MultiGame";
+        QVERIFY(QDir().mkpath(multi));
+        makeExe(multi, "MultiGame.exe");
+        makeExe(multi, "Config.exe");
+
+        const QString langFile = dir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(dir.path());
+        Translator translator(langFile);
+        FakeFilePicker picker;
+        Backend backend(QString(), dir.path() + "/cfg", &picker);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        QList<QQmlError> qmlWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &warnings) {
+            qmlWarnings.append(warnings);
+        });
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->resize(680, 500);
+        QTest::qWait(80);
+
+        backend.scanParentFolder(parentDir.path());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.folderScan().value("phase").toString(), QString("selecting"), 5000);
+        QObject *dlg = win->findChild<QObject *>("folderScanDialog");
+        QVERIFY(dlg != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->property("visible").toBool(), 2000);
+        QTest::qWait(100);
+        const double x = dlg->property("x").toDouble();
+        const double y = dlg->property("y").toDouble();
+        const double w = dlg->property("width").toDouble();
+        const double h = dlg->property("height").toDouble();
+        QVERIFY(x >= -1.0 && y >= -1.0);
+        QVERIFY(x + w <= win->width() + 1.0);
+        QVERIFY(y + h <= win->height() + 1.0);
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.isEmpty() ? "" : qmlWarnings.first().toString()));
     }
 };
 

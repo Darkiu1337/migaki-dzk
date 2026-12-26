@@ -21,8 +21,10 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs
+    // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs, 4: Memory
     property int activeTab: 0
+    property bool memoryPopoutOpen: false
+    property var memoryPopoutWindow: null
     property bool preloadTabs: false
     property string logSearch: ""
     property bool comboPopupOpen: false
@@ -37,8 +39,32 @@ ApplicationWindow {
         return kept.length > 0 ? kept.join("\n") : qsTr("No matching lines.")
     }
 
+    function openMemoryPopout() {
+        if (!memoryPopoutWindow) {
+            memoryPopoutWindow = memoryPopoutComp.createObject(win)
+        }
+        memoryPopoutOpen = true
+        if (memoryPopoutWindow) {
+            memoryPopoutWindow.show()
+            memoryPopoutWindow.raise()
+            memoryPopoutWindow.requestActivate()
+        }
+        if (backend.memoryScanner)
+            backend.memoryScanner.refreshActive = true
+    }
+
+    function closeMemoryPopout() {
+        memoryPopoutOpen = false
+        if (memoryPopoutWindow)
+            memoryPopoutWindow.hide()
+        if (backend.memoryScanner)
+            backend.memoryScanner.refreshActive = (activeTab === 4)
+    }
+
     onActiveTabChanged: {
         backend.previewActive = (activeTab === 3)
+        if (backend.memoryScanner)
+            backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
         if (activeTab === 2) {
             backend.refreshTranslationStatus()
             backend.refreshTranslateConfig()
@@ -47,6 +73,8 @@ ApplicationWindow {
     }
     Component.onCompleted: {
         backend.previewActive = (activeTab === 3)
+        if (backend.memoryScanner)
+            backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
     }
 
     Timer {
@@ -104,6 +132,7 @@ ApplicationWindow {
     Shortcut { sequence: "?"; enabled: win.shortcutsEnabled; onActivated: dialogs.toggleHelp() }
     Shortcut { sequence: "Q"; enabled: win.shortcutsEnabled; onActivated: Qt.quit() }
     Shortcut { sequence: "N"; enabled: win.shortcutsEnabled; onActivated: dialogs.openAdd() }
+    Shortcut { sequence: "S"; enabled: win.shortcutsEnabled; onActivated: dialogs.openFolderScan() }
     Shortcut { sequence: "D"; enabled: win.shortcutsEnabled; onActivated: dialogs.openDoctor() }
     Shortcut { sequence: ","; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
     Shortcut { sequence: "Ctrl+,"; enabled: win.shortcutsEnabled; onActivated: dialogs.openSettings() }
@@ -114,6 +143,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 1 }
     Shortcut { sequence: "3"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 2 }
     Shortcut { sequence: "4"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 3 }
+    Shortcut { sequence: "5"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 4 }
     Shortcut {
         sequence: "Space"
         enabled: win.activationShortcutsEnabled && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
@@ -480,6 +510,16 @@ ApplicationWindow {
                             }
 
                             AppButton {
+                                objectName: "scanFolderButton"
+                                ghost: true
+                                compact: win.width < 760
+                                iconName: "folder"
+                                text: qsTr("Scan Folder")
+                                tooltip: qsTr("Scan a parent folder for games")
+                                onClicked: dialogs.openFolderScan()
+                            }
+
+                            AppButton {
                                 objectName: "addGameButton"
                                 primary: true
                                 compact: win.width < 760
@@ -552,12 +592,20 @@ ApplicationWindow {
                             font.weight: Font.DemiBold
                             color: theme.foreground
                         }
-                        AppButton {
+                        RowLayout {
                             Layout.alignment: Qt.AlignHCenter
-                            primary: true
-                            iconName: "plus"
-                            text: qsTr("Add Game")
-                            onClicked: dialogs.openAdd()
+                            spacing: 8
+                            AppButton {
+                                primary: true
+                                iconName: "plus"
+                                text: qsTr("Add Game")
+                                onClicked: dialogs.openAdd()
+                            }
+                            AppButton {
+                                iconName: "folder"
+                                text: qsTr("Scan Folder")
+                                onClicked: dialogs.openFolderScan()
+                            }
                         }
                     }
 
@@ -834,7 +882,8 @@ ApplicationWindow {
                                                     { idx: 0, title: qsTr("Shaders & Upscale") },
                                                     { idx: 1, title: qsTr("Runner Tools") },
                                                     { idx: 2, title: qsTr("System & Translation") },
-                                                    { idx: 3, title: qsTr("Logs & Command") }
+                                                    { idx: 3, title: qsTr("Logs & Command") },
+                                                    { idx: 4, title: qsTr("Memory") }
                                                 ]
                                                 Item {
                                                     objectName: "detailTab_" + modelData.idx
@@ -2656,6 +2705,39 @@ ApplicationWindow {
                                     }
                                 }
                             }
+
+                            // =================================================
+                            // TAB 4: Memory Scanner & Cheat Table (lazy-loaded)
+                            // =================================================
+                            Loader {
+                                active: win.activeTab === 4 || win.preloadTabs
+                                asynchronous: win.activeTab !== 4
+                                sourceComponent: Component {
+                                    Item {
+                                        MemoryScannerPane {
+                                            anchors.fill: parent
+                                            visible: !win.memoryPopoutOpen
+                                            onPopOutRequested: win.openMemoryPopout()
+                                        }
+                                        ColumnLayout {
+                                            anchors.centerIn: parent
+                                            visible: win.memoryPopoutOpen
+                                            spacing: 10
+                                            Label {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                text: qsTr("Memory Scanner is open in a separate window.")
+                                                color: theme.muted
+                                            }
+                                            AppButton {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                primary: true
+                                                text: qsTr("Dock Back Here")
+                                                onClicked: win.closeMemoryPopout()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2694,5 +2776,12 @@ ApplicationWindow {
         objectName: "dialogs"
         anchors.fill: parent
         rightToLeft: win.rightToLeft
+    }
+
+    Component {
+        id: memoryPopoutComp
+        MemoryPopoutWindow {
+            onDockRequested: win.closeMemoryPopout()
+        }
     }
 }

@@ -11,9 +11,12 @@
     <file>VariantCard.qml</file>
     <file>RunnerToolsPane.qml</file>
     <file>Dialogs.qml</file>
+    <file>FolderScanDialog.qml</file>
     <file>UnRenDialog.qml</file>
     <file>RpgLiveEditorDialog.qml</file>
     <file>RpgDecrypterDialog.qml</file>
+    <file>MemoryScannerPane.qml</file>
+    <file>MemoryPopoutWindow.qml</file>
     <file>migaki.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/pt-BR.json</file>

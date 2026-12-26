@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(migaki-gui VERSION 2.4.0 LANGUAGES CXX)
+project(migaki-gui VERSION 2.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +23,10 @@ add_executable(migaki-gui src/main.cpp src/resources.qrc)
 target_link_libraries(migaki-gui PRIVATE migaki_core)
 
 enable_testing()
+add_executable(migaki_mem_target tests/mem_target.cpp)
 add_executable(migaki_tests tests/migaki_tests.cpp src/resources.qrc)
+add_dependencies(migaki_tests migaki_mem_target)
 target_link_libraries(migaki_tests PRIVATE migaki_core Qt6::Test)
+target_compile_definitions(migaki_tests PRIVATE MIGAKI_MEM_TARGET_PATH="$<TARGET_FILE:migaki_mem_target>")
 add_test(NAME migaki_tests COMMAND migaki_tests)
 set_tests_properties(migaki_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)

@@ -16,12 +16,66 @@ _HELPER_PREFIXES = (
     "nwjc",
     "payload",
     "vcredist",
+    "vc_redist",
     "dxsetup",
     "dotnetfx",
     "crashpad_handler",
     "crash_reporter",
+    "crashhandler",
+    "bugsplat",
+    "senddmp",
+    "unins",
+    "ue4prereq",
+    "ueprereq",
+    "directx",
+    "zsync",
+    "elevate",
+    "7z",
+    "ffmpeg",
+    "ffprobe",
 )
 _HELPER_SUBSTRINGS = ("uninstall", "setup")
+
+_UTILITY_EXE_TOKENS = (
+    "config",
+    "setting",
+    "manual",
+    "readme",
+    "editor",
+    "tool",
+    "updater",
+    "benchmark",
+    "server",
+    "dedicated",
+    "register",
+    "32bit",
+    "-32",
+    "_32",
+)
+
+_SCAN_IGNORED_DIRS = {
+    "__macosx",
+    "saves",
+    "backups",
+    "redist",
+    "_commonredist",
+    "runtime",
+    "node_modules",
+}
+
+_GENERIC_INNER_DIRS = {
+    "game",
+    "bin",
+    "win",
+    "win64",
+    "win32",
+    "windows",
+    "linux",
+    "build",
+    "release",
+    "data",
+    "app",
+}
 
 
 def is_helper_exe(path: str | Path) -> bool:
@@ -38,6 +92,73 @@ def is_windows_pe(path: str | Path) -> bool:
             return f.read(2) == b"MZ"
     except OSError:
         return False
+
+
+def is_linux_elf(path: str | Path) -> bool:
+    """True when the file starts with the Linux ELF magic ('\\x7fELF')."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def game_folder_for(runner: str, path: str | Path) -> str:
+    """Return the normalized game root folder for a `(runner, path)` entry.
+
+    Works even after the path or folder has been deleted from disk.
+    """
+    p = str(path or "").strip()
+    if not p:
+        return ""
+    norm = os.path.normpath(os.path.abspath(os.path.expanduser(p)))
+    if runner == "rpgmaker" or os.path.isdir(norm):
+        return norm
+    return os.path.dirname(norm)
+
+
+def _is_utility_exe_name(filename: str) -> bool:
+    stem = os.path.splitext(filename.lower())[0]
+    return any(tok in stem for tok in _UTILITY_EXE_TOKENS)
+
+
+def _rank_windows_exes(directory: str | Path, exes: list[str]) -> list[str]:
+    """Order candidate `.exe` files so the most likely main game executable comes first."""
+    folder_stem = os.path.basename(os.path.normpath(str(directory))).lower()
+
+    def _key(p: str) -> tuple[int, int, str]:
+        base = os.path.basename(p)
+        low = base.lower()
+        stem = os.path.splitext(low)[0]
+        is_util = _is_utility_exe_name(base)
+        if not is_util and folder_stem and stem == folder_stem:
+            return (0, 0, low)
+        if low in ("game.exe", "rpg_rt.exe"):
+            return (1, 0, low)
+        if not is_util:
+            try:
+                size = os.path.getsize(p)
+            except OSError:
+                size = 0
+            return (2, -size, low)
+        return (3, 0, low)
+
+    return sorted(exes, key=_key)
+
+
+def _exe_rank_tier(directory: str | Path, exe_path: str) -> int:
+    folder_stem = os.path.basename(os.path.normpath(str(directory))).lower()
+    base = os.path.basename(exe_path)
+    low = base.lower()
+    stem = os.path.splitext(low)[0]
+    is_util = _is_utility_exe_name(base)
+    if not is_util and folder_stem and stem == folder_stem:
+        return 0
+    if low in ("game.exe", "rpg_rt.exe"):
+        return 1
+    if not is_util:
+        return 2
+    return 3
 
 
 def pe_arch(path: str | Path) -> str:
@@ -240,68 +361,106 @@ def detect_engine(target: str | Path) -> tuple[str, str, str, str, str]:
             return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core} (+ {', '.join(alts)})")
         return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core} desktop export")
 
-    # 2. RPG Maker XP / VX / VX Ace (RGSS)
-    data_dir = os.path.join(d, "Data")
-    if os.path.isdir(data_dir) and _has_ext(data_dir, (".rxdata", ".rvdata", ".rvdata2")):
-        if os.path.isfile(os.path.join(d, "Game.ini")):
-            return ("rpgmaker-xp", "proton", "high", d, "RPG Maker RGSS (XP/VX/VXAce) — runs best under Proton")
-        return ("rpgmaker-xp", "proton", "medium", d, "RPG Maker RGSS data without Game.ini")
-
-    # 3. Ren'Py (native Linux or Windows)
-    rp_root = _find_renpy_root(d)
-    if rp_root:
-        if renpy_launcher(rp_root):
-            return ("renpy-native", "native", "high", rp_root, "Ren'Py with Linux runtime")
-        if main_exe(rp_root):
-            return ("renpy-windows", "proton", "high", rp_root, "Ren'Py Windows build (ANGLE/DXVK under Proton)")
-        return ("renpy-unknown", "ask", "low", rp_root, "Ren'Py layout, no runnable launcher found")
-
-    # 4. Unity
+    # 2. RPG Maker 2000 / 2003 (RPG_RT)
     try:
         entries = sorted(os.listdir(d))
     except OSError:
         entries = []
+    entries_lower = {fn.lower() for fn in entries}
+
+    if (
+        "rpg_rt.ldb" in entries_lower
+        or "rpg_rt.lmt" in entries_lower
+        or ("rpg_rt.exe" in entries_lower and "rpg_rt.ini" in entries_lower)
+    ):
+        return ("rpgmaker-2k", "proton", "high", d, "RPG Maker 2000/2003 — runs under Proton")
+
+    # 3. RPG Maker XP / VX / VX Ace (RGSS)
+    data_dir = os.path.join(d, "Data")
+    has_rgss_archive = any(fn.lower().endswith((".rgssad", ".rgss2a", ".rgss3a")) for fn in entries)
+    if has_rgss_archive or (os.path.isdir(data_dir) and _has_ext(data_dir, (".rxdata", ".rvdata", ".rvdata2"))):
+        if has_rgss_archive or os.path.isfile(os.path.join(d, "Game.ini")):
+            return ("rpgmaker-xp", "proton", "high", d, "RPG Maker RGSS (XP/VX/VXAce) — runs best under Proton")
+        return ("rpgmaker-xp", "proton", "medium", d, "RPG Maker RGSS data without Game.ini")
+
+    # 4. Ren'Py (native Linux or Windows)
+    rp_root = _find_renpy_root(d)
+    if rp_root:
+        if renpy_launcher(rp_root):
+            return ("renpy-native", "native", "high", rp_root, "Ren'Py with Linux runtime")
+        if main_exe(rp_root) or list_windows_exes(rp_root):
+            return ("renpy-windows", "proton", "high", rp_root, "Ren'Py Windows build (ANGLE/DXVK under Proton)")
+        return ("renpy-unknown", "ask", "low", rp_root, "Ren'Py layout, no runnable launcher found")
+
+    # 5. Unity (prefer Linux ELF when both platforms exist)
     data_dirs = [fn for fn in entries if fn.endswith("_Data") and os.path.isdir(os.path.join(d, fn))]
     if data_dirs:
+        elf = ""
+        for fn in entries:
+            if fn.lower().endswith((".x86_64", ".x86")):
+                p = os.path.join(d, fn)
+                if os.path.isfile(p) and os.access(p, os.X_OK):
+                    elf = p
+                    break
+        if not elf:
+            prefixes = {dd[:-5] for dd in data_dirs}
+            for fn in entries:
+                if fn in prefixes:
+                    p = os.path.join(d, fn)
+                    if os.path.isfile(p) and os.access(p, os.X_OK) and is_linux_elf(p):
+                        elf = p
+                        break
+        if elf:
+            return ("unity-linux", "native", "high", d, "Unity Linux bundle")
         if (
             os.path.isfile(os.path.join(d, "GameAssembly.dll"))
             or os.path.isdir(os.path.join(d, "MonoBleedingEdge"))
             or os.path.isfile(os.path.join(d, "UnityPlayer.dll"))
         ):
-            if main_exe(d):
+            if main_exe(d) or list_windows_exes(d):
                 return ("unity-windows", "proton", "high", d, "Unity Windows bundle")
-        elf = ""
         for fn in entries:
             if fn.lower().endswith((".x86_64", ".x86")):
                 p = os.path.join(d, fn)
                 if os.path.isfile(p):
-                    elf = p
-                    break
-        if not elf:
-            for fn in entries:
-                p = os.path.join(d, fn)
-                if os.path.isfile(p) and os.access(p, os.X_OK) and "." not in fn:
-                    elf = p
-                    break
-        if elf:
-            return ("unity-linux", "native", "high", d, "Unity Linux bundle")
+                    return ("unity-linux", "native", "high", d, "Unity Linux bundle")
+        for fn in entries:
+            p = os.path.join(d, fn)
+            if os.path.isfile(p) and os.access(p, os.X_OK) and "." not in fn:
+                return ("unity-linux", "native", "high", d, "Unity Linux bundle")
 
-    # 5. Godot
+    # 6. Godot
     if _has_ext(d, (".pck",)):
-        if main_exe(d):
+        for fn in entries:
+            low = fn.lower()
+            if low.endswith((".exe", ".dll", ".so", ".pck")) or low.startswith("."):
+                continue
+            p = os.path.join(d, fn)
+            if os.path.isfile(p) and os.access(p, os.X_OK) and is_linux_elf(p):
+                return ("godot-linux", "native", "high", d, "Godot Linux bundle")
+        if main_exe(d) or list_windows_exes(d):
             return ("godot-windows", "proton", "medium", d, "Godot .pck + Windows executable")
         return ("godot", "ask", "low", d, "Godot data without clear launcher")
 
-    # 6. Electron / Chromium app
+    # 7. Electron / Chromium app
     res_dir = os.path.join(d, "resources")
     if os.path.isdir(res_dir) and _has_ext(res_dir, (".asar",)):
         return ("electron", "proton", "medium", d, "Electron bundle")
 
-    # 7. KiriKiri visual novels
-    if os.path.isfile(os.path.join(d, "data.xp3")) and main_exe(d):
+    # 8. KiriKiri visual novels
+    if "data.xp3" in entries_lower and (main_exe(d) or list_windows_exes(d)):
         return ("kirikiri", "proton", "high", d, "KiriKiri visual novel (DirectX)")
 
-    # 8. TyranoBuilder / TyranoScript
+    # 9. WOLF RPG Editor
+    has_wolf = (
+        "data.wolf" in entries_lower
+        or os.path.isfile(os.path.join(d, "Data", "BasicData", "Game.dat"))
+        or os.path.isfile(os.path.join(d, "Data", "BasicData", "SysDatabase.dat"))
+    )
+    if has_wolf and list_windows_exes(d):
+        return ("wolfrpg", "proton", "high", d, "WOLF RPG Editor — runs under Proton")
+
+    # 10. TyranoBuilder / TyranoScript
     if (
         os.path.isdir(os.path.join(d, "tyrano"))
         and os.path.isdir(os.path.join(d, "data"))
@@ -309,12 +468,12 @@ def detect_engine(target: str | Path) -> tuple[str, str, str, str, str]:
     ):
         return ("tyrano", "rpgmaker", "medium", d, "TyranoScript layout")
 
-    # 9. AppImage
+    # 11. AppImage
     for fn in entries:
         if fn.endswith(".AppImage") and os.path.isfile(os.path.join(d, fn)):
             return ("appimage", "native", "high", d, "AppImage bundle")
 
-    # 10. Fallbacks
+    # 12. Fallbacks
     if os.path.isfile(t):
         if t.lower().endswith(".exe") or is_windows_pe(t):
             arch = pe_arch(t)
@@ -325,6 +484,8 @@ def detect_engine(target: str | Path) -> tuple[str, str, str, str, str]:
 
     if main_exe(d):
         return ("exe", "proton", "low", d, "Folder with Windows executable")
+    if list_windows_exes(d):
+        return ("exe", "proton", "low", d, "Folder with multiple Windows executables")
 
     return ("unknown", "ask", "low", d, "No recognizable game markers")
 
@@ -339,11 +500,21 @@ def _launch_target_from_detection(t: str, detected: tuple) -> str:
         return root
     if engine == "tyrano":
         return root
-    if engine in ("renpy-windows", "unity-windows", "rpgmaker-xp", "kirikiri", "electron", "godot-windows", "exe"):
+    if engine in (
+        "renpy-windows",
+        "unity-windows",
+        "rpgmaker-2k",
+        "rpgmaker-xp",
+        "kirikiri",
+        "electron",
+        "godot-windows",
+        "wolfrpg",
+        "exe",
+    ):
         if os.path.isfile(t) and is_windows_pe(t) and not is_helper_exe(t):
             return t
         return main_exe(root) or t
-    if engine in ("unity-linux", "appimage", "elf"):
+    if engine in ("unity-linux", "godot-linux", "appimage", "elf"):
         if os.path.isfile(t) and os.access(t, os.X_OK) and not is_windows_pe(t):
             return t
         try:
@@ -353,8 +524,11 @@ def _launch_target_from_detection(t: str, detected: tuple) -> str:
                     if os.path.isfile(p):
                         return p
             for fn in sorted(os.listdir(root)):
+                low = fn.lower()
+                if low.endswith((".exe", ".dll", ".so", ".pck")) or low.startswith("."):
+                    continue
                 p = os.path.join(root, fn)
-                if os.path.isfile(p) and os.access(p, os.X_OK) and not fn.lower().endswith(".exe"):
+                if os.path.isfile(p) and os.access(p, os.X_OK):
                     return p
         except OSError:
             pass
@@ -502,4 +676,336 @@ def detect_summary(path: str | Path) -> dict:
         "candidates": cands,
         "supports_rpgmaker_tools": is_rpgmaker,
         "supports_renpy_tools": is_renpy,
+    }
+
+
+def _is_likely_unmounted_drive(missing_folder: str) -> bool:
+    """True when *missing_folder* appears to reside on an unmounted removable/external drive."""
+    anc = os.path.normpath(os.path.abspath(missing_folder))
+    while anc and not os.path.exists(anc):
+        parent = os.path.dirname(anc)
+        if parent == anc:
+            return True
+        anc = parent
+    if not anc or anc in ("/", "/mnt", "/media", "/run/media"):
+        return True
+    for prefix in ("/mnt/", "/media/", "/run/media/"):
+        if anc.startswith(prefix):
+            try:
+                if not os.listdir(anc):
+                    return True
+            except OSError:
+                return True
+    return False
+
+
+def _is_under_dir(child: str, parent: str) -> bool:
+    try:
+        common = os.path.commonpath([parent, child])
+    except ValueError:
+        return False
+    return common == parent and child != parent
+
+
+def _iter_game_dirs(parent_dir: str, max_depth: int = 2) -> tuple[list[tuple[str, str, tuple]], list[str]]:
+    """Discover game folders beneath *parent_dir*.
+
+    Returns `(found, skipped)` where each item in `found` is
+    `(display_name, detected_root, detect_tuple)`.
+    """
+    found: list[tuple[str, str, tuple]] = []
+    skipped: list[str] = []
+    seen_roots: set[str] = set()
+
+    def _walk(cur_dir: str, depth: int, wrapper_name: str = "") -> bool:
+        try:
+            entries = sorted(os.listdir(cur_dir))
+        except OSError:
+            return False
+        any_found = False
+        for fn in entries:
+            if fn.startswith(".") or fn.lower() in _SCAN_IGNORED_DIRS:
+                continue
+            sub = os.path.join(cur_dir, fn)
+            if not os.path.isdir(sub):
+                continue
+            detected = detect_engine(sub)
+            engine, _runner, _conf, root, _detail = detected
+            if engine != "unknown":
+                real_root = os.path.normpath(os.path.abspath(root or sub))
+                if real_root not in seen_roots:
+                    seen_roots.add(real_root)
+                    base_name = os.path.basename(real_root)
+                    if wrapper_name and base_name.lower() in _GENERIC_INNER_DIRS:
+                        disp_name = wrapper_name
+                    else:
+                        disp_name = base_name
+                    found.append((disp_name, real_root, detected))
+                any_found = True
+            elif depth < max_depth:
+                child_wrapper = wrapper_name or fn
+                if _walk(sub, depth + 1, child_wrapper):
+                    any_found = True
+                elif depth == 1:
+                    skipped.append(fn)
+            elif depth == 1:
+                skipped.append(fn)
+        return any_found
+
+    _walk(parent_dir, 1)
+    return found, skipped
+
+
+def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: int = 2) -> dict:
+    """Analyze *parent_dir* for game subfolders, duplicates, and removed library entries."""
+    raw = str(parent_dir or "").strip()
+    if not raw or not os.path.isdir(raw):
+        return {"ok": False, "error": f"Folder does not exist: {raw or '(empty)'}"}
+
+    norm_parent = os.path.normpath(os.path.realpath(os.path.abspath(os.path.expanduser(raw))))
+    if games is None:
+        from . import store
+        games = store.load_games()
+    if not isinstance(games, dict):
+        games = {}
+
+    # 1. Resolve duplicate library entries & removed/missing entries
+    def _entry_key_path(entry: dict) -> str:
+        p = str(entry.get("path", "") or "").strip()
+        if not p:
+            return ""
+        return os.path.normpath(os.path.realpath(os.path.abspath(os.path.expanduser(p))))
+
+    def _entry_key_folder(entry: dict) -> str:
+        runner = str(entry.get("runner", "proton") or "proton")
+        p = str(entry.get("path", "") or "").strip()
+        if not p:
+            return ""
+        f = game_folder_for(runner, p)
+        if not f:
+            return ""
+        return os.path.normpath(os.path.realpath(os.path.abspath(os.path.expanduser(f))))
+
+    # Sort deterministically, preferring entries whose path currently exists on disk.
+    sorted_items = sorted(
+        ((gid, g) for gid, g in games.items() if isinstance(g, dict)),
+        key=lambda kv: (not os.path.exists(str(kv[1].get("path", "") or "")), kv[0]),
+    )
+
+    kept_by_path: dict[str, tuple[str, dict]] = {}
+    kept_by_folder: dict[str, tuple[str, dict]] = {}
+    dup_gids: set[str] = set()
+    duplicate_entries: list[dict] = []
+
+    for gid, g in sorted_items:
+        ep = _entry_key_path(g)
+        ef = _entry_key_folder(g)
+        keeper = None
+        if ep and ep in kept_by_path:
+            keeper = kept_by_path[ep]
+        elif ef and _is_under_dir(ef, norm_parent) and ef in kept_by_folder:
+            keeper = kept_by_folder[ef]
+        if keeper is not None:
+            kept_gid, kept_g = keeper
+            dup_gids.add(gid)
+            duplicate_entries.append({
+                "gid": gid,
+                "name": str(g.get("name") or gid),
+                "path": str(g.get("path") or ""),
+                "runner": str(g.get("runner") or "proton"),
+                "kept_gid": kept_gid,
+                "kept_name": str(kept_g.get("name") or kept_gid),
+            })
+            continue
+        if ep:
+            kept_by_path[ep] = (gid, g)
+        if ef:
+            kept_by_folder[ef] = (gid, g)
+
+    removed: list[dict] = []
+    removed_gids: set[str] = set()
+    missing_exe_folders: set[str] = set()
+    existing_paths: set[str] = set()
+    existing_folders: set[str] = set()
+
+    for gid, g in sorted(
+        ((gid, g) for gid, g in games.items() if isinstance(g, dict)),
+        key=lambda kv: kv[0],
+    ):
+        if gid in dup_gids:
+            continue
+        ep_raw = str(g.get("path", "") or "").strip()
+        ep = _entry_key_path(g)
+        ef = _entry_key_folder(g)
+        under_parent = bool(ef) and _is_under_dir(ef, norm_parent)
+        folder_exists = bool(ef) and os.path.isdir(ef)
+        path_exists = bool(ep_raw) and os.path.exists(ep_raw)
+
+        if under_parent and not folder_exists:
+            removed.append({
+                "gid": gid,
+                "name": str(g.get("name") or gid),
+                "path": ep_raw,
+                "folder": ef,
+                "runner": str(g.get("runner") or "proton"),
+                "reason": "folder_removed",
+            })
+            removed_gids.add(gid)
+            continue
+        if under_parent and not path_exists:
+            removed.append({
+                "gid": gid,
+                "name": str(g.get("name") or gid),
+                "path": ep_raw,
+                "folder": ef,
+                "runner": str(g.get("runner") or "proton"),
+                "reason": "missing_executable",
+            })
+            removed_gids.add(gid)
+            missing_exe_folders.add(ef)
+            continue
+        if not under_parent and ef and not folder_exists and not _is_likely_unmounted_drive(ef):
+            removed.append({
+                "gid": gid,
+                "name": str(g.get("name") or gid),
+                "path": ep_raw,
+                "folder": ef,
+                "runner": str(g.get("runner") or "proton"),
+                "reason": "folder_removed",
+            })
+            removed_gids.add(gid)
+            continue
+
+        if ep:
+            existing_paths.add(ep)
+        if ef:
+            existing_folders.add(ef)
+
+    # 2. Discover candidate game subfolders
+    found, skipped = _iter_game_dirs(norm_parent, max_depth=max_depth)
+    if not found:
+        parent_det = detect_engine(norm_parent)
+        if parent_det[0] != "unknown" and parent_det[2] in ("high", "medium"):
+            real_root = os.path.normpath(os.path.abspath(parent_det[3] or norm_parent))
+            found = [(os.path.basename(real_root), real_root, parent_det)]
+            skipped = []
+
+    ready: list[dict] = []
+    needs_selection: list[dict] = []
+    already_in_library: list[dict] = []
+
+    for disp_name, root, detected in found:
+        engine, _det_runner, confidence, _det_root, detail = detected
+        real_root = os.path.normpath(os.path.realpath(os.path.abspath(root)))
+
+        if real_root in existing_folders and real_root not in missing_exe_folders:
+            already_in_library.append({
+                "folder_name": disp_name,
+                "folder": root,
+                "engine": engine,
+            })
+            continue
+
+        # Directive 1: Native Linux (including Ren'Py with Linux runtime, Unity/Godot Linux, AppImage)
+        if engine in ("renpy-native", "unity-linux", "godot-linux", "appimage", "elf"):
+            target = _launch_target_from_detection(root, detected)
+            if target and os.path.isfile(target) and not is_windows_pe(target):
+                real_tgt = os.path.normpath(os.path.realpath(os.path.abspath(target)))
+                if real_tgt in existing_paths:
+                    already_in_library.append({"folder_name": disp_name, "folder": root, "engine": engine})
+                    continue
+                ready.append({
+                    "name": disp_name,
+                    "folder_name": disp_name,
+                    "folder": root,
+                    "engine": engine,
+                    "detail": detail,
+                    "confidence": confidence,
+                    "runner": "native",
+                    "target": target,
+                    "status": "ready",
+                })
+                continue
+
+        # Directive 2: Browser-based RPG Maker MV/MZ and TyranoScript -> Linux rpgmaker runner
+        if engine in ("rpgmaker-mv", "tyrano"):
+            ready.append({
+                "name": disp_name,
+                "folder_name": disp_name,
+                "folder": root,
+                "engine": engine,
+                "detail": detail,
+                "confidence": confidence,
+                "runner": "rpgmaker",
+                "target": root,
+                "status": "ready",
+            })
+            continue
+
+        # Directive 3: Windows / Proton engines
+        exes = _rank_windows_exes(root, list_windows_exes(root))
+        if not exes:
+            skipped.append(disp_name)
+            continue
+        if len(exes) == 1:
+            exe = exes[0]
+            real_exe = os.path.normpath(os.path.realpath(os.path.abspath(exe)))
+            if real_exe in existing_paths:
+                already_in_library.append({"folder_name": disp_name, "folder": root, "engine": engine})
+                continue
+            ready.append({
+                "name": disp_name,
+                "folder_name": disp_name,
+                "folder": root,
+                "engine": engine,
+                "detail": detail,
+                "confidence": confidence,
+                "runner": "proton",
+                "target": exe,
+                "status": "ready",
+            })
+            continue
+
+        # Multiple Windows executables: queue for continuous popup selection
+        cands = []
+        for idx, exe in enumerate(exes):
+            base = os.path.basename(exe)
+            arch = pe_arch(exe)
+            try:
+                size_bytes = os.path.getsize(exe)
+            except OSError:
+                size_bytes = 0
+            tier = _exe_rank_tier(root, exe)
+            label = f"{base} ({arch})" if arch else base
+            cands.append({
+                "filename": base,
+                "label": label,
+                "path": exe,
+                "runner": "proton",
+                "arch": arch,
+                "size_bytes": size_bytes,
+                "recommended": (idx == 0 and tier in (0, 1)),
+            })
+        needs_selection.append({
+            "name": disp_name,
+            "folder_name": disp_name,
+            "folder": root,
+            "engine": engine,
+            "detail": detail,
+            "confidence": confidence,
+            "runner": "proton",
+            "target": "",
+            "status": "needs_selection",
+            "candidates": cands,
+        })
+
+    return {
+        "ok": True,
+        "parent": norm_parent,
+        "ready": ready,
+        "needs_selection": needs_selection,
+        "removed": removed,
+        "duplicate_entries": duplicate_entries,
+        "already_in_library": already_in_library,
+        "skipped": skipped,
     }

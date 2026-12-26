@@ -58,6 +58,8 @@
 | **Shaders & Upscale** | Ativação independente para **Anime4K Restore** (`S`–`UL`), **Restore Soft** e **3D Clear** via `vkBasalt` ou `gamescope`, além de **CuNNy NVL**, **Anime4K CNN**, **FSR 1.0** e **NIS** com limite de FPS e comparação A/B (`U`). |
 | **Runners & GPU** | **Proton** (`umu-run`, DXVK/VKD3D, Wayland), **RPG Maker MV/MZ** (runtime NW.js compartilhado) e **Linux Nativo** (Vulkan/Zink) com seleção de GPU híbrida. |
 | **Ferramentas** | Presets do **MangoHud**, Editor ao Vivo (`F7`) e Descriptografador de assets (**RPG Maker**), UnRenPy (`.rpa`/`.rpyc`), URM e Editor de Textbox (**Ren'Py**, `Shift+T`/`F8`). |
+| **Scanner de Memória** | Busca ao vivo (exata/aproximada), scanner de ponteiros, visualizador hex, dissector de structs, congelamento de valores, importar/exportar `.CT` do Cheat Engine e janela destacada. |
+| **Scanner de Biblioteca** | Descoberta em lote por pasta principal com diretivas inteligentes por engine, seletor contínuo de múltiplos executáveis, limpeza de duplicatas e remoção automática ao excluir a pasta do jogo. |
 | **Tradução ao vivo** | **Textractor** (x86/x64), **Tyrano/Electron** e **RPG Maker** integrados ao DeepL com overlay flutuante e glossário de nomes. |
 | **Desktop & CLI** | Interface nativa em Qt 6 Quick com suporte a tema escuro/claro ao vivo, `EN` / `pt-BR`, logs ao vivo, **Diagnóstico** e TUI/CLI `migaki`. |
 
@@ -91,8 +93,8 @@ Guias: [docs/translate.md](docs/translate.md) · [docs/limits.md](docs/limits.md
 
 | Tecla | Ação | Tecla | Ação |
 |---|---|---|---|
-| `Space` / `U` | Jogar-parar / comparação A/B | `1` – `4` | Trocar abas |
-| `N` / `/` | Adicionar jogo / buscar | `D` / `,` / `?` | Diagnóstico / Config / Ajuda |
+| `Space` / `U` | Jogar-parar / comparação A/B | `1` – `5` | Trocar abas |
+| `N` / `S` / `/` | Adicionar jogo / Analisar pasta / Buscar | `D` / `,` / `?` | Diagnóstico / Config / Ajuda |
 | `F7` *(no jogo)* | Editor ao vivo RPG Maker | `Shift+T` / `F8` *(Ren'Py)* | Editor de textbox |
 
 ## Licença

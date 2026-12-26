@@ -37,7 +37,9 @@ jobs:
 
   gui:
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    container:
+      image: archlinux:latest
+      options: --cap-add=SYS_PTRACE
     defaults:
       run:
         shell: bash

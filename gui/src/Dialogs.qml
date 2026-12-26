@@ -11,6 +11,7 @@ Item {
 
     required property bool rightToLeft
     property var addDialog: null
+    property var folderScanDialog: null
     property var settingsDialog: null
     property var doctorDialog: null
     property var threadDialog: null
@@ -23,6 +24,7 @@ Item {
     property var glossaryDialog: null
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
+                                    || Boolean(folderScanDialog && folderScanDialog.visible)
                                     || Boolean(settingsDialog && settingsDialog.visible)
                                     || Boolean(doctorDialog && doctorDialog.visible)
                                     || Boolean(threadDialog && threadDialog.visible)
@@ -65,6 +67,13 @@ Item {
     function openAdd() {
         backend.resetAddDraft()
         const d = ensureInlineDialog("addDialog", addComponent)
+        if (d) d.open()
+    }
+    function openFolderScan() {
+        backend.browseScanFolder()
+    }
+    function showFolderScan() {
+        const d = ensureDialog("folderScanDialog", folderScanComponent)
         if (d) d.open()
     }
     function openSettings() {
@@ -118,12 +127,16 @@ Item {
         if (doctorDialog && doctorDialog.visible) { doctorDialog.close(); return }
         if (glossaryDialog && glossaryDialog.visible) { glossaryDialog.close(); return }
         if (settingsDialog && settingsDialog.visible) { settingsDialog.close(); return }
+        if (folderScanDialog && folderScanDialog.visible) { folderScanDialog.close(); return }
         if (addDialog && addDialog.visible) { addDialog.close(); return }
         if (helpDialog && helpDialog.visible) { helpDialog.close(); return }
     }
 
     Connections {
         target: backend
+        function onFolderScanOpened() {
+            dialogs.showFolderScan()
+        }
         function onPromptChanged() {
             if (backend.activePrompt && backend.activePrompt.title) {
                 const d = dialogs.ensureInlineDialog("promptDialog", promptComponent)
@@ -368,6 +381,15 @@ Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
                 spacing: 8
+                AppButton {
+                    ghost: true
+                    iconName: "folder"
+                    text: qsTr("Scan Parent Folder…")
+                    onClicked: {
+                        addDialog.close()
+                        dialogs.openFolderScan()
+                    }
+                }
                 Item { Layout.fillWidth: true }
                 AppButton {
                     text: qsTr("Cancel")
@@ -1611,9 +1633,10 @@ Item {
                     { key: "Space", desc: qsTr("Launch or stop selected game") },
                     { key: "U", desc: qsTr("Launch unfiltered A/B comparison") },
                     { key: "N", desc: qsTr("Add a new game") },
+                    { key: "S", desc: qsTr("Scan parent folder for games") },
                     { key: "/", desc: qsTr("Search library") },
                     { key: "Up / Down", desc: qsTr("Select previous / next game") },
-                    { key: "1 – 4", desc: qsTr("Switch detail section tab") },
+                    { key: "1 – 5", desc: qsTr("Switch detail section tab") },
                     { key: "D", desc: qsTr("Open System Doctor") },
                     { key: ",", desc: qsTr("Open Settings") },
                     { key: "?", desc: qsTr("Show or hide shortcuts") },
@@ -1676,6 +1699,11 @@ Item {
             }
         }
         }
+    }
+
+    Component {
+        id: folderScanComponent
+        FolderScanDialog {}
     }
 
     Component {
