@@ -5717,6 +5717,8 @@ void Backend::drainPendingAutoEnrich() {
                 showToast(tr("Updated metadata for %1 of %2 game(s).").arg(matched).arg(processed));
         }
         drainPendingAutoEnrich();
+        if (!m_catalogEnrichBusy)
+            fetchMissingIcons();
     });
 }
 
@@ -5753,6 +5755,8 @@ void Backend::autoEnrichLibrary(bool onlyMissing) {
                 showToast(tr("No matching metadata found."));
         }
         drainPendingAutoEnrich();
+        if (!m_catalogEnrichBusy)
+            fetchMissingIcons();
     });
 }
 

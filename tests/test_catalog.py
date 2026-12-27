@@ -623,7 +623,7 @@ class CatalogAutoEnrichTests(unittest.TestCase):
                 "archived": "1",
                 "user_status": "completed",
                 "rating": 5,
-                "favorite": True,
+                "favorite": "1",
                 "notes": "Keep my notes",
                 "tags": ["custom"],
                 "icon_source": "local",
@@ -661,7 +661,7 @@ class CatalogAutoEnrichTests(unittest.TestCase):
         self.assertEqual(cat["archived"], "1")
         self.assertEqual(cat["user_status"], "completed")
         self.assertEqual(cat["rating"], 5)
-        self.assertTrue(cat["favorite"])
+        self.assertEqual(cat["favorite"], "1")
         self.assertEqual(cat["notes"], "Keep my notes")
         # Local icon_source must not be downgraded to provider
         self.assertEqual(cat["icon_source"], "local")
