@@ -918,6 +918,63 @@ class CatalogAutoEnrichTests(unittest.TestCase):
         self.assertTrue(library.versions_differ("21.0.0", "v21.0.0 wip.8648"))
         self.assertTrue(library.versions_differ("v0.15.0F", "v0.15.0F HF"))
 
+    def test_parallel_search_providers_order_and_error_isolation(self):
+        import time
+        from core.providers import base, registry
+
+        class _SlowOk:
+            def __init__(self, pid, delay, title):
+                self.id = pid
+                self.capabilities = base.ProviderCapabilities(can_search=True)
+                self._delay = delay
+                self._title = title
+
+            def search(self, query, limit=8):
+                time.sleep(self._delay)
+                return [{"provider": self.id, "id": "1", "title": f"{self._title}:{query}"}]
+
+        class _TimeoutProv:
+            def __init__(self, pid):
+                self.id = pid
+                self.capabilities = base.ProviderCapabilities(can_search=True)
+
+            def search(self, query, limit=8):
+                raise base.ProviderError("Network error: The read operation timed out", provider=self.id)
+
+        fake = {
+            "f95zone": _TimeoutProv("f95zone"),
+            "ryuugames": _SlowOk("ryuugames", 0.08, "RY"),
+            "dlsite": _SlowOk("dlsite", 0.08, "DL"),
+            "kimochi": _SlowOk("kimochi", 0.08, "KM"),
+        }
+        with mock.patch.dict(registry.PROVIDERS, fake, clear=True):
+            t0 = time.monotonic()
+            out = registry.search_providers("Test", ["f95zone", "ryuugames", "dlsite", "kimochi"], limit=5)
+            elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.22)  # concurrent, not 0.24s+ sequential
+        self.assertEqual([r["provider"] for r in out["results"]], ["ryuugames", "dlsite", "kimochi"])
+        self.assertIn("f95zone", out["errors"])
+        self.assertIn("timed out", out["errors"]["f95zone"])
+
+    def test_f95zone_search_retries_longest_token_on_timeout(self):
+        from core.providers import base, f95zone
+
+        seen = []
+
+        def _fake_latest(self, params):
+            q = params.get("search", "")
+            seen.append(q)
+            if " " in q:
+                raise base.ProviderError("Network error: The read operation timed out", provider="f95zone")
+            return [{"provider": "f95zone", "id": "253115", "title": "Duskthrone: The Forsaken Realm"}]
+
+        prov = f95zone.F95zoneProvider()
+        with mock.patch.object(f95zone.F95zoneProvider, "_latest_query", _fake_latest):
+            hits = prov.search("Duskthrone: The Forsaken Realm", limit=5)
+        self.assertEqual(seen, ["Duskthrone Forsaken Realm", "Duskthrone"])
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["id"], "253115")
+
 
 if __name__ == "__main__":
     unittest.main()

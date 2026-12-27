@@ -356,6 +356,8 @@ private:
     void ensureGameDirWatcherPaths();
     void rebuildFolderScanState();
     void refreshDiskSnapshot();
+    void refreshGamesDiskSnapshot();
+    void syncGamesFromDiskQuiet();
     bool hasRelevantDiskChange() const;
     bool refetchGamesFromDisk();
     bool refetchUpscaleFromDisk();
@@ -416,6 +418,8 @@ private:
     QTimer m_gameDirCheckTimer;
     QTimer m_reloadDebounce;
     qint64 m_saveGuardUntil = 0;
+    qint64 m_lastQuietSyncMs = 0;
+    qint64 m_lastGamesSaveMs = 0;
     struct DiskFileStat {
         bool exists = false;
         qint64 size = -1;

@@ -17,6 +17,7 @@ Dialog {
     property bool useVndb: true
     property bool useDlsite: true
     property bool useRyuugames: true
+    property bool useKimochi: true
     property bool useF95: backend.f95CookieConfigured
     property int selectedIndex: -1
 
@@ -52,6 +53,7 @@ Dialog {
         if (useF95) provs.push("f95zone")
         if (useRyuugames) provs.push("ryuugames")
         if (useDlsite) provs.push("dlsite")
+        if (useKimochi) provs.push("kimochi")
         if (useVndb) provs.push("vndb")
         backend.searchCatalogMetadata(raw, provs)
     }
@@ -119,6 +121,7 @@ Dialog {
             }
             CheckBox { text: "Ryuugames"; checked: searchDialog.useRyuugames; onToggled: searchDialog.useRyuugames = checked }
             CheckBox { text: "DLsite"; checked: searchDialog.useDlsite; onToggled: searchDialog.useDlsite = checked }
+            CheckBox { text: "Kimochi"; checked: searchDialog.useKimochi; onToggled: searchDialog.useKimochi = checked }
             CheckBox { text: "VNDB"; checked: searchDialog.useVndb; onToggled: searchDialog.useVndb = checked }
         }
 

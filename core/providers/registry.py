@@ -1,6 +1,8 @@
 """Central metadata provider registry for Migaki."""
 from __future__ import annotations
 
+import concurrent.futures
+
 from .base import MetadataProvider, ProviderError
 from .dlsite import DlsiteProvider
 from .f95zone import F95zoneProvider
@@ -44,19 +46,33 @@ def search_providers(query: str, provider_ids: list[str] | None = None, limit: i
         for pid in (provider_ids or list(PROVIDERS.keys()))
         if str(pid).strip().lower() in PROVIDERS
     ]
+    searchable = [pid for pid in selected if PROVIDERS[pid].capabilities.can_search]
     results: list[dict] = []
     errors: dict[str, str] = {}
-    for pid in selected:
+
+    def _run_one(pid: str) -> tuple[list[dict], str]:
         prov = PROVIDERS[pid]
-        if not prov.capabilities.can_search:
-            continue
         try:
-            hits = prov.search(q, limit=limit)
-            results.extend(hits)
+            return list(prov.search(q, limit=limit)), ""
         except ProviderError as exc:
-            errors[pid] = str(exc)
+            return [], str(exc)
         except Exception as exc:
-            errors[pid] = f"Unexpected error: {exc}"
+            return [], f"Unexpected error: {exc}"
+
+    if len(searchable) <= 1:
+        for pid in searchable:
+            hits, err = _run_one(pid)
+            results.extend(hits)
+            if err:
+                errors[pid] = err
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(searchable))) as pool:
+            futs = {pid: pool.submit(_run_one, pid) for pid in searchable}
+            for pid in searchable:
+                hits, err = futs[pid].result()
+                results.extend(hits)
+                if err:
+                    errors[pid] = err
     return {"results": results, "errors": errors}
 
 

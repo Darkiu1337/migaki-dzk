@@ -428,11 +428,24 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     connect(&m_reloadDebounce, &QTimer::timeout, this, [this] {
         if (m_demoMode)
             return;
+        ensureWatcherPaths();
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now < m_saveGuardUntil) {
             // An external write landed while our own save guard was active:
             // re-schedule instead of silently dropping the reload.
             m_reloadDebounce.start(static_cast<int>(m_saveGuardUntil - now + 20));
+            return;
+        }
+        if (m_catalogEnrichBusy || m_catalogUpdatesBusy) {
+            const qint64 sinceLast = now - m_lastQuietSyncMs;
+            if (sinceLast < 1500) {
+                m_reloadDebounce.start(static_cast<int>(1500 - sinceLast));
+                return;
+            }
+            if (!hasRelevantDiskChange())
+                return;
+            m_lastQuietSyncMs = now;
+            syncGamesFromDiskQuiet();
             return;
         }
         if (!hasRelevantDiskChange())
@@ -858,14 +871,10 @@ void Backend::setupWatcher() {
         connect(m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
             if (path != gamesJsonPath() && path != upscaleJsonPath() && path != configJsonPath())
                 return;
-            ensureWatcherPaths();
-            if (hasRelevantDiskChange())
-                m_reloadDebounce.start();
+            m_reloadDebounce.start();
         });
         connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &) {
-            ensureWatcherPaths();
-            if (hasRelevantDiskChange())
-                m_reloadDebounce.start();
+            m_reloadDebounce.start();
         });
     }
     ensureWatcherPaths();
@@ -916,6 +925,34 @@ void Backend::refreshDiskSnapshot() {
     }
 }
 
+void Backend::refreshGamesDiskSnapshot() {
+    const QString p = gamesJsonPath();
+    const DiskFileStat st = m_lastValidatedStat.value(p);
+    if (st.exists && m_lastValidatedRaw.contains(p)) {
+        m_diskStats.insert(p, st);
+        m_diskHashes.insert(p, QCryptographicHash::hash(m_lastValidatedRaw.value(p), QCryptographicHash::Sha256));
+        return;
+    }
+    const auto meta = fileMetaTuple(p);
+    m_diskStats.insert(p, {meta.first, meta.second.first, meta.second.second});
+    const QByteArray hash = fileContentHash(p);
+    if (!hash.isEmpty())
+        m_diskHashes.insert(p, hash);
+}
+
+void Backend::syncGamesFromDiskQuiet() {
+    if (m_demoMode)
+        return;
+    const QJsonObject prevSelected = m_selectedGid.isEmpty() ? QJsonObject{} : m_games.value(m_selectedGid).toObject();
+    if (!refetchGamesFromDisk())
+        return;
+    refreshGamesDiskSnapshot();
+    rebuildIconCache();
+    syncGamesModel();
+    if (!m_selectedGid.isEmpty() && m_games.value(m_selectedGid).toObject() != prevSelected)
+        rebuildSelectedGameCache(true);
+}
+
 bool Backend::hasRelevantDiskChange() const {
     for (const QString &p : {gamesJsonPath(), upscaleJsonPath(), configJsonPath()}) {
         const auto meta = fileMetaTuple(p);
@@ -957,16 +994,25 @@ void Backend::reloadFromDisk() {
 bool Backend::refetchGamesFromDisk() {
     if (m_demoMode)
         return true;
+    const QString path = gamesJsonPath();
+    if (!m_corruptPaths.contains(path) && m_lastGamesSaveMs > 0
+        && (QDateTime::currentMSecsSinceEpoch() - m_lastGamesSaveMs) >= 50) {
+        const auto meta = fileMetaTuple(path);
+        const DiskFileStat curStat{meta.first, meta.second.first, meta.second.second};
+        const DiskFileStat cachedStat = m_lastValidatedStat.value(path);
+        if (curStat.exists && curStat.size == cachedStat.size && curStat.mtimeMs == cachedStat.mtimeMs)
+            return true;
+    }
     QJsonObject root;
     QString err;
-    if (readJsonObjectChecked(gamesJsonPath(), root, err)) {
+    if (readJsonObjectChecked(path, root, err)) {
         m_games = root.value("games").toObject();
-        if (m_corruptPaths.remove(gamesJsonPath()))
+        if (m_corruptPaths.remove(path))
             emit storesChanged();
         return true;
     }
-    if (!m_corruptPaths.contains(gamesJsonPath())) {
-        m_corruptPaths.insert(gamesJsonPath());
+    if (!m_corruptPaths.contains(path)) {
+        m_corruptPaths.insert(path);
         emit storesChanged();
     }
     showStoreError(tr("%1 — restore the backup first.").arg(err));
@@ -1077,6 +1123,8 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     if (!out.commit())
         return showStoreError(tr("Could not save %1: %2").arg(fileName, out.errorString()));
     m_saveGuardUntil = QDateTime::currentMSecsSinceEpoch() + 900;
+    if (path == gamesJsonPath())
+        m_lastGamesSaveMs = QDateTime::currentMSecsSinceEpoch();
     m_diskHashes.insert(path, QCryptographicHash::hash(payload, QCryptographicHash::Sha256));
     {
         const auto meta = fileMetaTuple(path);
@@ -3042,6 +3090,7 @@ void Backend::submitAddGame() {
             return;
         }
         refetchGamesFromDisk();
+        refreshGamesDiskSnapshot();
         refetchUpscaleFromDisk();
         m_missingCache.remove(gid);
         m_iconAttempted.remove(gid);
@@ -3998,6 +4047,7 @@ void Backend::runNextScanUpgradeTask(const QList<QStringList> &tasks, int idx, i
             return;
         }
         refetchGamesFromDisk();
+        refreshGamesDiskSnapshot();
         refetchUpscaleFromDisk();
         syncGamesModel();
         ensureGameDirWatcherPaths();
@@ -5140,6 +5190,7 @@ void Backend::linkFolderToSelected() {
                 runCoreJson({"catalog-detect-local", gid}, [this, gid](const QJsonObject &, bool ok, const QString &) {
                     if (ok) {
                         refetchGamesFromDisk();
+                        refreshGamesDiskSnapshot();
                         syncGamesModel();
                         rebuildSelectedGameCache(true);
                     }
@@ -5495,12 +5546,99 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
         }
     }
 
-    if (applyTitle && !title.isEmpty())
-        updateField("name", title);
-    if (!catUpdates.isEmpty())
-        updateCatalogFieldsForGid(gid, catUpdates);
-    if (!srcId.isEmpty() || !srcUrl.isEmpty())
-        addCatalogSource(prov, !srcUrl.isEmpty() ? srcUrl : srcId, title, version, devStatus);
+    if (applyTitle || !catUpdates.isEmpty() || !srcId.isEmpty() || !srcUrl.isEmpty()) {
+        StateFileLock gamesLock;
+        QString lockErr;
+        if (!m_demoMode) {
+            if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr)) {
+                showStoreError(tr("Could not lock %1: %2").arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+                return;
+            }
+            if (!refetchGamesFromDisk()) {
+                refreshSelectionUiAfterFailure();
+                return;
+            }
+            if (!m_games.contains(gid)) {
+                refreshSelectionUiAfterFailure();
+                return;
+            }
+        }
+        const QJsonObject oldEntry = m_games.value(gid).toObject();
+        QJsonObject entry = oldEntry;
+        if (applyTitle && !title.isEmpty())
+            entry.insert("name", title);
+
+        QJsonObject cat = defaultCatalogObj();
+        const QJsonObject existingCat = oldEntry.value("catalog").toObject();
+        for (auto it = existingCat.constBegin(); it != existingCat.constEnd(); ++it)
+            cat.insert(it.key(), it.value());
+
+        for (auto it = catUpdates.constBegin(); it != catUpdates.constEnd(); ++it) {
+            const QString &k = it.key();
+            if (k == "tags") {
+                QJsonArray arr;
+                QSet<QString> seen;
+                for (const QVariant &tv : it.value().toList()) {
+                    const QString ts = tv.toString().trimmed().left(64);
+                    const QString low = ts.toLower();
+                    if (!ts.isEmpty() && !seen.contains(low)) {
+                        seen.insert(low);
+                        arr.append(ts);
+                    }
+                }
+                cat.insert(k, arr);
+            } else {
+                cat.insert(k, QJsonValue::fromVariant(it.value()));
+            }
+        }
+
+        if (!srcId.isEmpty() || !srcUrl.isEmpty()) {
+            const QString ref = !srcUrl.isEmpty() ? srcUrl : srcId;
+            QString cleanId = srcId;
+            QString cleanUrl = srcUrl;
+            if (cleanUrl.isEmpty() && (ref.startsWith("http://") || ref.startsWith("https://")))
+                cleanUrl = ref;
+            if (cleanId.isEmpty())
+                cleanId = ref;
+            QJsonArray sources = cat.value("sources").toArray();
+            bool replaced = false;
+            QJsonObject srcObj{
+                {"provider", prov},
+                {"id", cleanId},
+                {"url", cleanUrl},
+                {"title", title},
+                {"version", version},
+                {"dev_status", devStatus.isEmpty() ? QStringLiteral("unknown") : devStatus},
+                {"synced_at", utcNowIso()},
+            };
+            for (int i = 0; i < sources.size(); ++i) {
+                const QJsonObject s = sources.at(i).toObject();
+                if (s.value("provider").toString() == prov && s.value("id").toString() == cleanId) {
+                    sources.replace(i, srcObj);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                sources.append(srcObj);
+            cat.insert("sources", sources);
+        }
+
+        if (cat.value("added_at").toString().isEmpty())
+            cat.insert("added_at", utcNowIso());
+        entry.insert("catalog", cat);
+        if (entry != oldEntry) {
+            m_games.insert(gid, entry);
+            if (!m_demoMode && !saveGamesStoreLocked(false)) {
+                m_games.insert(gid, oldEntry);
+                refreshSelectionUiAfterFailure();
+                return;
+            }
+            syncGamesModel();
+            if (m_selectedGid == gid)
+                rebuildSelectedGameCache(true);
+        }
+    }
 
     if (applyCover && !coverUrl.isEmpty()) {
         runCoreJson({"catalog-fetch-cover", coverUrl}, [this, gid, promoteIcon](const QJsonObject &obj, bool ok, const QString &err) {
@@ -5543,6 +5681,7 @@ void Backend::checkCatalogUpdates(const QString &gid) {
         const int checked = obj.value("checked").toInt(0);
         const int updated = obj.value("updated").toArray().size();
         refetchGamesFromDisk();
+        refreshGamesDiskSnapshot();
         syncGamesModel();
         rebuildSelectedGameCache(true);
         if (checked == 0)
@@ -5607,6 +5746,7 @@ void Backend::drainPendingAutoEnrich() {
             showToast(err.isEmpty() ? tr("Auto-fill metadata failed.") : err, true);
         } else {
             refetchGamesFromDisk();
+            refreshGamesDiskSnapshot();
             rebuildIconCache();
             syncGamesModel();
             rebuildSelectedGameCache(true);
@@ -5644,6 +5784,7 @@ void Backend::autoEnrichLibrary(bool onlyMissing) {
             showToast(err.isEmpty() ? tr("Auto-fill metadata failed.") : err, true);
         } else {
             refetchGamesFromDisk();
+            refreshGamesDiskSnapshot();
             m_iconAttempted.clear();
             rebuildIconCache();
             syncGamesModel();

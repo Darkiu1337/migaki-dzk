@@ -411,7 +411,7 @@ class F95zoneProvider(MetadataProvider):
         for attempt in range(2):
             self._pace_request()
             try:
-                payload = safe_http_json(url, headers=headers, provider=self.id)
+                payload = safe_http_json(url, headers=headers, timeout=20.0, provider=self.id)
                 break
             except ProviderError as exc:
                 if exc.status_code in (401, 403):
@@ -455,14 +455,31 @@ class F95zoneProvider(MetadataProvider):
             return []
         tokens = sanitize_f95_query(q)
         primary = " ".join(tokens) if tokens else q
-        rows = self._latest_query({
-            "cmd": "list",
-            "cat": "games",
-            "search": primary,
-            "page": 1,
-            "rows": 30,
-            "sort": "likes",
-        })
+        try:
+            rows = self._latest_query({
+                "cmd": "list",
+                "cat": "games",
+                "search": primary,
+                "page": 1,
+                "rows": 30,
+                "sort": "likes",
+            })
+        except ProviderError as exc:
+            if "timed out" in str(exc).lower() and len(tokens) >= 2:
+                shortest_key = max(tokens, key=len)
+                if shortest_key.lower() != primary.lower():
+                    rows = self._latest_query({
+                        "cmd": "list",
+                        "cat": "games",
+                        "search": shortest_key,
+                        "page": 1,
+                        "rows": 30,
+                        "sort": "likes",
+                    })
+                else:
+                    raise
+            else:
+                raise
         if allow_fallback and not rows and tokens:
             for fb in _f95_fallback_queries(tokens, primary):
                 rows = self._latest_query({

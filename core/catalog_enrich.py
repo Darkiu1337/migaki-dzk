@@ -546,6 +546,38 @@ def enrich_games(
     icons_provider = 0
     skipped = 0
     by_provider: dict[str, int] = {}
+    pending_saves: list[tuple[str, str, dict, dict | None, str, str, dict]] = []
+    flush_count = 0
+
+    def _flush_pending() -> None:
+        nonlocal flush_count
+        if not pending_saves:
+            return
+        batch = list(pending_saves)
+        pending_saves.clear()
+        save_errors: dict[str, str] = {}
+
+        def _save_batch(cur_games):
+            for _gid, _orig, _upd, _m, _fv, _dv, _summary in batch:
+                if _gid not in cur_games:
+                    continue
+                merged = _merge_enrichment_into_latest(cur_games[_gid], _orig, _upd, _m, _fv, _dv)
+                bad = ""
+                for field in ("name", "catalog"):
+                    reason = library.validate_field(field, merged.get(field))
+                    if reason:
+                        bad = reason
+                        break
+                if bad:
+                    save_errors[_gid] = bad
+                    continue
+                cur_games[_gid] = merged
+
+        store.mutate_games(_save_batch, backup=(flush_count == 0))
+        flush_count += 1
+        for _gid, _orig, _upd, _m, _fv, _dv, _summary in batch:
+            if _gid in save_errors:
+                _summary["save_error"] = save_errors[_gid]
 
     for idx, gid in enumerate(targets):
         game = games[gid]
@@ -600,28 +632,18 @@ def enrich_games(
             skipped += 1
 
         if not dry_run:
-            save_err: list[str] = []
-
-            def _save(cur_games, _gid=gid, _orig=orig_name, _upd=updated, _m=match, _fv=f95_ver, _dv=det_ver, _err=save_err):
-                if _gid not in cur_games:
-                    return
-                merged = _merge_enrichment_into_latest(cur_games[_gid], _orig, _upd, _m, _fv, _dv)
-                for field in ("name", "catalog"):
-                    reason = library.validate_field(field, merged.get(field))
-                    if reason:
-                        _err.append(reason)
-                        return
-                cur_games[_gid] = merged
-
-            store.mutate_games(_save)
-            if save_err:
-                summary["save_error"] = save_err[0]
+            pending_saves.append((gid, orig_name, updated, match, f95_ver, det_ver, summary))
+            if len(pending_saves) >= 5:
+                _flush_pending()
 
         items.append(summary)
         if rate_delay > 0 and idx + 1 < len(targets):
             f95_err = str((res.get("errors") or {}).get("f95zone") or "")
             if "429" in f95_err:
                 time.sleep(max(rate_delay, 5.0))
+
+    if not dry_run and pending_saves:
+        _flush_pending()
 
     return {
         "ok": True,
