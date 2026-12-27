@@ -4,8 +4,10 @@ Default provider preference order:
     f95zone -> ryuugames -> dlsite -> kimochi
 
 Icon policy:
-    Use a genuine local game icon whenever available; otherwise download the
-    provider's cover image and promote it to the game's library icon.
+    Use a genuine local game icon whenever available (including preserving a
+    previously cached genuine local icon when the folder is temporarily absent
+    or `icoextract` is unavailable); otherwise download the provider's cover
+    image and promote it to the game's library icon.
 
 Name policy:
     Update the display name with the canonical provider title when a confident
@@ -16,10 +18,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import re
+import shutil
 import time
 
 from . import catalog_local, icons, library, store
-from .providers import auth, base, covers, dlsite, f95zone, kimochi, registry, ryuugames
+from .providers import auth, base, covers, dlsite, f95zone, kimochi, registry
 
 DEFAULT_ENRICH_ORDER = ("f95zone", "ryuugames", "dlsite", "kimochi")
 MATCH_THRESHOLD = 0.78
@@ -27,21 +30,36 @@ MATCH_THRESHOLD = 0.78
 _STOPWORDS = frozenset({
     "the", "of", "a", "an", "in", "to", "my", "and", "or", "for", "with", "on", "at", "by", "from",
 })
+_GENERIC_TITLES = frozenset({
+    "game", "rpg", "test", "project", "untitled", "novel", "visual novel", "demo", "play", "start",
+})
+_ROMAN_NUMERALS = {
+    "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+}
 _SUBTITLE_SEP_RE = re.compile(r"\s*(?:[~–—:]|\s-\s)\s*")
 _BRACKET_RE = re.compile(r"\[[^\]]*\]|\([^\)]*\)")
 _VER_CLEAN_RE = re.compile(r"\b(?:v|ver\.?)\s*\d+(?:\.\d+)*[a-z]?\b|\b\d+\.\d+(?:\.\d+)*[a-z]?\b", re.IGNORECASE)
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\u3040-\u30ff\u4e00-\u9faf]+")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _clean_ctrl(text: str) -> str:
+    return _CTRL_RE.sub(" ", str(text or "")).strip()
+
+
 def _normalize_for_match(text: str) -> str:
     s = str(text or "").lower()
     s = _BRACKET_RE.sub(" ", s)
     s = _VER_CLEAN_RE.sub(" ", s)
-    s = re.sub(r"\b(?:eng|english|raw|jp|jpn|mtl|ai\s*tl|uncensored|decensored|cracked|patch|win|linux|mac|pc|full|demo)\b", " ", s)
+    s = re.sub(
+        r"\b(?:eng|english|raw|jp|jpn|mtl|ai\s*tl|uncensored|decensored|cracked|patch|win|linux|mac|pc|full|demo)\b",
+        " ",
+        s,
+    )
     s = _NON_ALNUM_RE.sub(" ", s)
     return re.sub(r"\s+", " ", s).strip()
 
@@ -51,32 +69,51 @@ def _significant_tokens(norm: str) -> list[str]:
     return toks if toks else norm.split()
 
 
+def _sequel_numbers(norm: str) -> tuple[str, ...]:
+    """Extract normalized sequel/part numbers (Arabic or Roman >= II)."""
+    nums: list[str] = []
+    for tok in norm.split():
+        if tok.isdigit() and len(tok) <= 2:
+            nums.append(str(int(tok)))
+        elif tok in _ROMAN_NUMERALS:
+            nums.append(_ROMAN_NUMERALS[tok])
+    return tuple(nums)
+
+
 def _score_pair(query: str, candidate: str) -> float:
     nq = _normalize_for_match(query)
     nc = _normalize_for_match(candidate)
     if not nq or not nc:
         return 0.0
+    if nq in _GENERIC_TITLES or nc in _GENERIC_TITLES:
+        return 0.0
     if nq == nc:
         return 0.98
+
     sq = nq.replace(" ", "")
     sc = nc.replace(" ", "")
     if sq and sq == sc and len(sq) >= 5:
         return 0.94
 
-    # Check exact prefix match before subtitle separator (e.g. "Dohna Dohna" vs "Dohna Dohna ~Lets Do Bad Things Together~")
+    # Reject mismatched or one-sided sequel/part numbers (e.g. "Amakano" vs "Amakano 2", "Part 1" vs "Part 2").
+    q_nums = _sequel_numbers(nq)
+    c_nums = _sequel_numbers(nc)
+    if q_nums != c_nums:
+        return 0.0
+
+    # Subtitle prefix match requires at least 2 significant tokens (prevents "Summer" -> "Summer: The Lost Island").
+    q_toks = _significant_tokens(nq)
     cand_main = _normalize_for_match(_SUBTITLE_SEP_RE.split(str(candidate or ""), 1)[0])
     if cand_main and (cand_main == nq or (len(sq) >= 5 and cand_main.replace(" ", "") == sq)):
-        q_toks = _significant_tokens(nq)
-        if len(q_toks) >= 2 or len(nq) >= 5:
+        if len(q_toks) >= 2:
             return 0.90
 
-    # Contiguous word-boundary match when shorter covers a large share of longer.
-    if (f" {nq} " in f" {nc} " or f" {nc} " in f" {nq} "):
+    # Contiguous word-boundary match requires >= 2 tokens and high length ratio.
+    if len(q_toks) >= 2 and (f" {nq} " in f" {nc} " or f" {nc} " in f" {nq} "):
         ratio = min(len(nq), len(nc)) / max(len(nq), len(nc))
-        if ratio >= 0.65:
+        if ratio >= 0.72:
             return 0.85
 
-    q_toks = _significant_tokens(nq)
     c_toks = _significant_tokens(nc)
     if not q_toks or not c_toks:
         return 0.0
@@ -85,22 +122,18 @@ def _score_pair(query: str, candidate: str) -> float:
     overlap = len(q_set & c_set)
     if overlap == 0:
         return 0.0
-    # Guard against single short-word accidents in WordPress full-text search.
     if len(q_set) >= 2 and overlap < 2:
         return 0.0
     if len(q_set) == 1 and len(next(iter(q_set))) < 5:
         return 0.0
 
-    # Also compare compact forms without spaces to handle "Friendlyhousewife" vs "Friendly Housewife".
-    sq = nq.replace(" ", "")
-    sc = nc.replace(" ", "")
     seq_ratio = max(SequenceMatcher(None, nq, nc).ratio(), SequenceMatcher(None, sq, sc).ratio())
     precision = overlap / len(c_set)
     recall = overlap / len(q_set)
     f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
     score = 0.55 * f1 + 0.45 * seq_ratio
-    if overlap == len(q_set) and len(q_set) >= 2 and recall == 1.0:
-        score = max(score, 0.82 if precision >= 0.5 else score)
+    if overlap == len(q_set) and len(q_set) >= 2 and recall == 1.0 and precision >= 0.67:
+        score = max(score, 0.82)
     return round(score, 4)
 
 
@@ -132,8 +165,10 @@ def _dedupe_titles(items: list[str]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for raw in items:
-        s = str(raw or "").strip()
+        s = _clean_ctrl(raw)
         if not s:
+            continue
+        if _normalize_for_match(s) in _GENERIC_TITLES:
             continue
         key = s.lower()
         if key not in seen:
@@ -178,12 +213,9 @@ def resolve_best_metadata(
         local_hints.get("clean_title", ""),
         name,
     ])
-    # Primary search query prefers exe_title when clean_title is a short acronym
-    primary_query = local_hints.get("suggested_query") or (titles[0] if titles else name)
-    # If suggested_query is a DLsite code, still keep best text query for text-search providers.
-    text_query = local_hints.get("engine_title") or local_hints.get("exe_title") or local_hints.get("clean_title") or name
+    text_query = titles[0] if titles else ""
     if local_hints.get("dlsite_code") and text_query.upper() == local_hints["dlsite_code"].upper():
-        text_query = local_hints.get("clean_title") or name
+        text_query = next((t for t in titles if t.upper() != local_hints["dlsite_code"].upper()), "")
     search_queries = _dedupe_titles([text_query, local_hints.get("exe_title", ""), local_hints.get("clean_title", "")])
 
     linked = _linked_source_map(game)
@@ -208,6 +240,11 @@ def resolve_best_metadata(
                     hit = prov.lookup(tid)
                     if hit and hit.get("title"):
                         return {"match": hit, "score": 1.0, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": hit.get("version", "")}
+                    # Keep the linked thread's version; never replace a linked tid via generic text search.
+                    if hit and hit.get("version"):
+                        f95_version_only = str(hit["version"]).strip()
+                    notes.append("f95zone_version_only")
+                    continue
                 elif tid:
                     vers = prov.check_updates([tid])
                     f95_version_only = vers.get(tid, "")
@@ -229,13 +266,11 @@ def resolve_best_metadata(
                     if hit and hit.get("title"):
                         return {"match": hit, "score": 1.0, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": f95_version_only}
                 for q in search_queries[:2]:
-                    if len(_normalize_for_match(q)) < 3:
+                    if len(_normalize_for_match(q)) < 4:
                         continue
                     hits = prov.search(q, limit=6)
                     best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
                     if best:
-                        if not dlsite_code and best.get("extra", {}).get("dlsite_code"):
-                            dlsite_code = str(best["extra"]["dlsite_code"]).upper()
                         return {"match": best, "score": sc, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": f95_version_only}
 
             elif pid == "dlsite":
@@ -256,7 +291,7 @@ def resolve_best_metadata(
                     notes.append("kimochi_no_url")
 
             else:
-                if prov.capabilities.can_search and primary_query:
+                if prov.capabilities.can_search and text_query:
                     hits = prov.search(text_query, limit=6)
                     best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
                     if best:
@@ -280,16 +315,16 @@ def resolve_best_metadata(
 def _upsert_source(sources: list, hit: dict) -> list[dict]:
     out = [dict(s) for s in sources if isinstance(s, dict)]
     prov = str(hit.get("provider") or "manual").strip().lower()
-    src_id = str(hit.get("id") or "").strip()
-    url = str(hit.get("url") or "").strip()
+    src_id = _clean_ctrl(hit.get("id") or "")
+    url = _clean_ctrl(hit.get("url") or "")
     entry = {
         "provider": prov,
         "id": src_id,
         "url": url,
-        "title": str(hit.get("title") or "").strip(),
-        "version": str(hit.get("version") or "").strip(),
+        "title": _clean_ctrl(hit.get("title") or ""),
+        "version": _clean_ctrl(hit.get("version") or ""),
         "dev_status": str(hit.get("dev_status") or "unknown").strip() or "unknown",
-        "synced_at": str(hit.get("synced_at") or _utc_now_iso()).strip(),
+        "synced_at": _clean_ctrl(hit.get("synced_at") or _utc_now_iso()),
         "extra": hit.get("extra") if isinstance(hit.get("extra"), dict) else {},
     }
     for i, existing in enumerate(out):
@@ -331,18 +366,17 @@ def apply_enrichment(
         "cover_saved": False,
     }
 
-    # Always fill installed_version from offline detection when empty.
-    det_ver = str(local_hints.get("detected_version") or "").strip()
+    det_ver = _clean_ctrl(local_hints.get("detected_version") or "")
     if det_ver and not str(cat.get("installed_version") or "").strip():
         cat["installed_version"] = det_ver
 
     if f95_version and not (match and match.get("version")):
-        cat["latest_version"] = f95_version
+        cat["latest_version"] = _clean_ctrl(f95_version)
         cat["last_checked_at"] = _utc_now_iso()
 
     if match:
         now_iso = _utc_now_iso()
-        new_title = str(match.get("title") or "").strip()
+        new_title = _clean_ctrl(match.get("title") or "")
         if new_title:
             cat["preferred_title"] = new_title
             if update_name and new_title != old_name:
@@ -355,26 +389,26 @@ def apply_enrichment(
         if match.get("dev_status") and match["dev_status"] != "unknown":
             cat["dev_status"] = match["dev_status"]
         if match.get("version"):
-            cat["latest_version"] = str(match["version"]).strip()
+            cat["latest_version"] = _clean_ctrl(match["version"])
             cat["last_checked_at"] = now_iso
         if match.get("developer") and not str(cat.get("developer") or "").strip():
-            cat["developer"] = str(match["developer"]).strip()
+            cat["developer"] = _clean_ctrl(match["developer"])
         if match.get("release_date"):
-            cat["release_date"] = str(match["release_date"]).strip()
+            cat["release_date"] = _clean_ctrl(match["release_date"])
         if match.get("updated_date"):
-            cat["updated_date"] = str(match["updated_date"]).strip()
+            cat["updated_date"] = _clean_ctrl(match["updated_date"])
         if match.get("synopsis") and not str(cat.get("synopsis") or "").strip():
             cat["synopsis"] = str(match["synopsis"]).strip()
         if match.get("tags"):
             existing_tags = list(cat.get("tags") or [])
-            cat["tags"] = existing_tags + list(match["tags"])
+            cat["tags"] = existing_tags + [_clean_ctrl(t) for t in match["tags"] if _clean_ctrl(t)]
 
         cat["sources"] = _upsert_source(cat.get("sources") or [], match)
 
         if not str(cat.get("added_at") or "").strip():
             cat["added_at"] = now_iso
 
-        # Icon policy: prefer genuine local icon first; fall back to provider cover.
+        # Icon policy: genuine local icon always wins — including a previously cached local icon.
         cover_url = str(match.get("cover_url") or "").strip()
         local_cover_path = ""
         if cover_url and not dry_run:
@@ -386,24 +420,32 @@ def apply_enrichment(
                 local_cover_path = ""
 
         if update_icon:
+            has_cached_local = (cat.get("icon_source") == "local" and bool(icons.cached_icon(gid)))
             if dry_run:
-                has_local = icons.find_local_icon_source(runner, path) is not None
-                if has_local:
+                local_src = icons.find_local_icon_source(runner, path)
+                usable_local = has_cached_local or (
+                    local_src is not None
+                    and (local_src[0] == "img" or shutil.which("icoextract") is not None)
+                )
+                if usable_local:
                     summary["icon_action"] = "local"
                 elif cover_url:
                     summary["icon_action"] = "provider"
             else:
-                local_icon = icons.resolve_local_icon(runner, path, gid)
-                if local_icon:
-                    cat["icon_source"] = "local"
+                if has_cached_local:
                     summary["icon_action"] = "local"
-                elif local_cover_path:
-                    try:
-                        icons.promote_cover_as_icon(local_cover_path, gid)
-                        cat["icon_source"] = "provider"
-                        summary["icon_action"] = "provider"
-                    except ValueError:
-                        pass
+                else:
+                    local_icon = icons.resolve_local_icon(runner, path, gid)
+                    if local_icon:
+                        cat["icon_source"] = "local"
+                        summary["icon_action"] = "local"
+                    elif local_cover_path:
+                        try:
+                            icons.promote_cover_as_icon(local_cover_path, gid)
+                            cat["icon_source"] = "provider"
+                            summary["icon_action"] = "provider"
+                        except ValueError:
+                            pass
 
     cand["catalog"] = library.normalize_catalog(cat)
     return cand, summary
@@ -412,6 +454,45 @@ def apply_enrichment(
 def _needs_enrichment(game: dict) -> bool:
     cat = game.get("catalog") if isinstance(game.get("catalog"), dict) else {}
     return not (cat.get("sources") and (cat.get("cover") or cat.get("preferred_title")))
+
+
+def _merge_enrichment_into_latest(latest: dict, orig_name: str, updated: dict, match: dict | None, f95_version: str, det_ver: str) -> dict:
+    """Merge enrichment result onto the freshest store snapshot without clobbering concurrent edits."""
+    out = dict(latest)
+    latest_cat = dict(out.get("catalog") if isinstance(out.get("catalog"), dict) else library.default_catalog())
+    upd_cat = updated["catalog"]
+
+    # Preserve name if user renamed the game concurrently during HTTP fetch.
+    if str(out.get("name") or "") == orig_name and updated.get("name") != orig_name:
+        if not str(latest_cat.get("original_name") or "").strip() and upd_cat.get("original_name"):
+            latest_cat["original_name"] = upd_cat["original_name"]
+        out["name"] = updated["name"]
+
+    if det_ver and not str(latest_cat.get("installed_version") or "").strip():
+        latest_cat["installed_version"] = det_ver
+    if f95_version and not (match and match.get("version")):
+        latest_cat["latest_version"] = _clean_ctrl(f95_version)
+        if upd_cat.get("last_checked_at"):
+            latest_cat["last_checked_at"] = upd_cat["last_checked_at"]
+
+    if match:
+        for k in ("preferred_title", "dev_status", "latest_version", "last_checked_at",
+                  "release_date", "updated_date", "cover", "added_at"):
+            val = upd_cat.get(k)
+            if val and (k != "dev_status" or val != "unknown"):
+                latest_cat[k] = val
+        for k in ("developer", "synopsis"):
+            if not str(latest_cat.get(k) or "").strip() and upd_cat.get(k):
+                latest_cat[k] = upd_cat[k]
+        if upd_cat.get("icon_source") and not (latest_cat.get("icon_source") == "local"):
+            latest_cat["icon_source"] = upd_cat["icon_source"]
+        if match.get("tags"):
+            new_tags = [_clean_ctrl(t) for t in match["tags"] if _clean_ctrl(t)]
+            latest_cat["tags"] = list(latest_cat.get("tags") or []) + new_tags
+        latest_cat["sources"] = _upsert_source(latest_cat.get("sources") or [], match)
+
+    out["catalog"] = library.normalize_catalog(latest_cat)
+    return out
 
 
 def enrich_games(
@@ -445,7 +526,10 @@ def enrich_games(
             time.sleep(rate_delay)
         res = resolve_best_metadata(game, gid, provider_order=order)
         match = res.get("match")
-        if match is None:
+        f95_ver = str(res.get("f95_version") or "").strip()
+        det_ver = str(res["local_hints"].get("detected_version") or "").strip()
+
+        if match is None and not f95_ver and not det_ver:
             skipped += 1
             items.append({
                 "gid": gid,
@@ -460,43 +544,49 @@ def enrich_games(
             })
             continue
 
+        orig_name = str(game.get("name") or gid)
         updated, summary = apply_enrichment(
             game,
             gid,
             res["local_hints"],
             match,
-            f95_version=res.get("f95_version", ""),
+            f95_version=f95_ver,
             update_name=update_name,
             update_icon=update_icon,
             dry_run=dry_run,
         )
-        summary["matched"] = True
+        summary["matched"] = match is not None
         summary["score"] = res.get("score", 0.0)
-        matched += 1
-        prov = summary["provider"]
-        by_provider[prov] = by_provider.get(prov, 0) + 1
-        if summary["renamed"]:
-            renamed += 1
-        if summary["icon_action"] == "local":
-            icons_local += 1
-        elif summary["icon_action"] == "provider":
-            icons_provider += 1
+        if match is not None:
+            matched += 1
+            prov = summary["provider"]
+            by_provider[prov] = by_provider.get(prov, 0) + 1
+            if summary["renamed"]:
+                renamed += 1
+            if summary["icon_action"] == "local":
+                icons_local += 1
+            elif summary["icon_action"] == "provider":
+                icons_provider += 1
+        else:
+            skipped += 1
 
         if not dry_run:
-            def _save(cur_games, _gid=gid, _updated=updated):
-                if _gid in cur_games:
-                    # Re-apply only catalog/name changes onto latest snapshot so concurrent edits survive.
-                    latest = dict(cur_games[_gid])
-                    latest["name"] = _updated["name"]
-                    latest_cat = dict(latest.get("catalog") if isinstance(latest.get("catalog"), dict) else library.default_catalog())
-                    upd_cat = _updated["catalog"]
-                    # Preserve personal fields from latest snapshot.
-                    for pk in ("archived", "user_status", "rating", "favorite", "notes"):
-                        upd_cat[pk] = latest_cat.get(pk, upd_cat.get(pk))
-                    latest["catalog"] = library.normalize_catalog(upd_cat)
-                    cur_games[_gid] = latest
+            save_err: list[str] = []
+
+            def _save(cur_games, _gid=gid, _orig=orig_name, _upd=updated, _m=match, _fv=f95_ver, _dv=det_ver, _err=save_err):
+                if _gid not in cur_games:
+                    return
+                merged = _merge_enrichment_into_latest(cur_games[_gid], _orig, _upd, _m, _fv, _dv)
+                for field in ("name", "catalog"):
+                    reason = library.validate_field(field, merged.get(field))
+                    if reason:
+                        _err.append(reason)
+                        return
+                cur_games[_gid] = merged
 
             store.mutate_games(_save)
+            if save_err:
+                summary["save_error"] = save_err[0]
 
         items.append(summary)
 

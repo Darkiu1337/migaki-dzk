@@ -152,7 +152,8 @@ def find_local_icon_source(runner, path):
 
 
 def resolve_local_icon(runner, path, gid):
-    """Extract/copy ONLY a genuine local game icon into ICON_CACHE, or None."""
+    """Extract/copy ONLY a genuine local game icon into ICON_CACHE atomically,
+    removing any prior cached icons of other extensions, or return None."""
     from . import library
     if library.validate_id(gid) is not None:
         return None
@@ -167,26 +168,47 @@ def resolve_local_icon(runner, path, gid):
         ext = os.path.splitext(spath)[1].lower()
         if ext not in COVER_EXTS and ext != ".ico":
             return None
-        dst = os.path.realpath(os.path.join(root, gid + ext))
-        if os.path.commonpath([root, dst]) != root:
+    else:
+        if shutil.which("icoextract") is None:
             return None
-        try:
-            shutil.copyfile(spath, dst)
-            return dst
-        except OSError:
-            return spath
-    if shutil.which("icoextract") is None:
-        return None
-    dst = os.path.realpath(os.path.join(root, gid + ".ico"))
+        ext = ".ico"
+
+    dst = os.path.realpath(os.path.join(root, gid + ext))
     if os.path.commonpath([root, dst]) != root:
         return None
+    fd, tmp = tempfile.mkstemp(prefix=".icon.", suffix=ext, dir=root)
+    os.close(fd)
     try:
-        subprocess.run(["icoextract", spath, dst], timeout=30,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       check=True)
-        return dst if os.path.isfile(dst) else None
+        if kind == "img":
+            shutil.copyfile(spath, tmp)
+        else:
+            subprocess.run(["icoextract", spath, tmp], timeout=30,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True)
+            if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+                return None
+        os.chmod(tmp, 0o644)
+        for old_ext in ICON_EXTS:
+            old_path = os.path.realpath(os.path.join(root, gid + old_ext))
+            if (
+                old_ext != ext
+                and os.path.commonpath([root, old_path]) == root
+                and os.path.isfile(old_path)
+            ):
+                try:
+                    os.unlink(old_path)
+                except OSError:
+                    pass
+        os.replace(tmp, dst)
+        return dst
     except (OSError, subprocess.SubprocessError):
         return None
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def resolve_icon(runner, path, gid):

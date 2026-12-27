@@ -442,6 +442,232 @@ class CatalogAutoEnrichTests(unittest.TestCase):
                     self.assertEqual(saved["no-local"]["catalog"]["icon_source"], "provider")
                     self.assertIsNotNone(icons.cached_icon("no-local"))
 
+    def test_r4_strict_matching_rejects_sequel_subtitle_and_generic_titles(self):
+        from core import catalog_enrich
+        # Reject mismatched or one-sided sequel numbers (Arabic & Roman)
+        self.assertLess(
+            catalog_enrich.score_title_match("Amakano", "Amakano 2"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertLess(
+            catalog_enrich.score_title_match("Super Hero Adventure 2", "Super Hero Adventure 3"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertLess(
+            catalog_enrich.score_title_match("Chronicles", "Chronicles II"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        # Reject single-word subtitle prefix and loose 2-token substring matches
+        self.assertLess(
+            catalog_enrich.score_title_match("Summer", "Summer: The Lost Island"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertLess(
+            catalog_enrich.score_title_match("Hero Quest", "Hero Quest Adventures of Darkness"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        # Reject generic titles
+        self.assertEqual(catalog_enrich.score_title_match("Game", "Game"), 0.0)
+        self.assertEqual(catalog_enrich.score_title_match("RPG", "RPG"), 0.0)
+        # Still accept genuine exact / subtitle (>= 2 tokens) / compact matches
+        self.assertGreaterEqual(
+            catalog_enrich.score_title_match("Dohna Dohna", "Dohna Dohna ~Lets Do Bad Things Together~"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertGreaterEqual(
+            catalog_enrich.score_title_match("Friendlyhousewife", "Friendly Housewife"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+
+    def test_r4_cached_local_icon_preserved_and_stale_provider_ext_replaced(self):
+        from core import catalog_enrich
+        with tempfile.TemporaryDirectory() as tmp:
+            icon_dir = os.path.join(tmp, "icons")
+            covers_dir = os.path.join(tmp, "covers")
+            games_file = os.path.join(tmp, "games.json")
+            os.makedirs(icon_dir, exist_ok=True)
+            os.makedirs(covers_dir, exist_ok=True)
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+            ico_bytes = b"\x00\x00\x01\x00\x01\x00" + b"\x00" * 16
+
+            # 1) Cached local icon must be preserved even when folder is missing & icoextract absent.
+            cached_local = os.path.join(icon_dir, "keep-local.ico")
+            with open(cached_local, "wb") as f:
+                f.write(ico_bytes)
+            with mock.patch.dict(os.environ, {
+                "MIGAKI_ICON_CACHE": icon_dir,
+                "MIGAKI_COVERS_DIR": covers_dir,
+            }), mock.patch.object(paths, "GAMES_JSON", games_file):
+                store.save_games({
+                    "keep-local": {
+                        "name": "Dohna Dohna",
+                        "runner": "proton",
+                        "path": os.path.join(tmp, "unmounted"),
+                        "catalog": {"icon_source": "local"},
+                    },
+                })
+                match = {
+                    "provider": "ryuugames", "id": "1",
+                    "url": "https://www.ryuugames.com/dohna/",
+                    "title": "Dohna Dohna", "version": "v1.0",
+                    "dev_status": "completed",
+                    "cover_url": "https://www.ryuugames.com/c.png",
+                    "tags": [], "synced_at": "2026-12-27T00:00:00Z", "extra": {},
+                }
+                def _fake_dl(url, **_kw):
+                    dst = os.path.join(covers_dir, "c.png")
+                    with open(dst, "wb") as f:
+                        f.write(png_bytes)
+                    return dst
+                with mock.patch.object(catalog_enrich.shutil, "which", return_value=None), \
+                     mock.patch.object(covers, "download_cover", _fake_dl):
+                    dry_upd, dry_sum = catalog_enrich.apply_enrichment(
+                        store.load_games()["keep-local"], "keep-local", {}, match, dry_run=True,
+                    )
+                    self.assertEqual(dry_sum["icon_action"], "local")
+                    live_upd, live_sum = catalog_enrich.apply_enrichment(
+                        store.load_games()["keep-local"], "keep-local", {}, match, dry_run=False,
+                    )
+                    self.assertEqual(live_sum["icon_action"], "local")
+                    self.assertEqual(live_upd["catalog"]["icon_source"], "local")
+                    self.assertTrue(os.path.isfile(cached_local))
+                    self.assertFalse(os.path.exists(os.path.join(icon_dir, "keep-local.png")))
+
+                # 2) Stale provider .png removed when resolve_local_icon extracts .ico atomically.
+                game_dir = os.path.join(tmp, "exe-game")
+                os.makedirs(game_dir)
+                exe_path = os.path.join(game_dir, "game.exe")
+                with open(exe_path, "wb") as f:
+                    f.write(b"MZ" + b"\x00" * 16)
+                stale_png = os.path.join(icon_dir, "swap-ico.png")
+                with open(stale_png, "wb") as f:
+                    f.write(png_bytes)
+
+                def _fake_icoextract(cmd, **_kw):
+                    out_path = cmd[2]
+                    with open(out_path, "wb") as out:
+                        out.write(ico_bytes)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with mock.patch.object(icons.shutil, "which", return_value="/usr/bin/icoextract"), \
+                     mock.patch.object(icons.subprocess, "run", side_effect=_fake_icoextract):
+                    res = icons.resolve_local_icon("proton", exe_path, "swap-ico")
+                self.assertEqual(res, os.path.realpath(os.path.join(icon_dir, "swap-ico.ico")))
+                self.assertTrue(os.path.isfile(res))
+                self.assertFalse(os.path.exists(stale_png))
+
+                # 3) Path traversal gid rejected by resolve_local_icon.
+                self.assertIsNone(icons.resolve_local_icon("proton", exe_path, "../escape"))
+
+    def test_r4_f95_cookie_priority_linked_tid_and_version_only_save(self):
+        from core import catalog_enrich
+        with tempfile.TemporaryDirectory() as tmp:
+            games_file = os.path.join(tmp, "games.json")
+            auth_file = os.path.join(tmp, "provider_auth.json")
+            with mock.patch.dict(os.environ, {"MIGAKI_PROVIDER_AUTH_JSON": auth_file}), \
+                 mock.patch.object(paths, "GAMES_JSON", games_file):
+                auth.set_provider_cookie("f95zone", "xf_session=secret")
+                # Case A: F95zone cookie enabled takes priority #1 over ryuugames.
+                store.save_games({
+                    "p1": {"name": "Crimson Tale", "runner": "proton", "path": ""},
+                    "linked-notitle": {
+                        "name": "My Game v0.1",
+                        "runner": "proton",
+                        "path": "",
+                        "catalog": {
+                            "sources": [{"provider": "f95zone", "id": "12345", "url": "https://f95zone.to/threads/12345/"}],
+                        },
+                    },
+                    "ver-only": {"name": "Alpha-v1.2.3-pc", "runner": "proton", "path": ""},
+                })
+                f95_search_hit = {
+                    "provider": "f95zone", "id": "999",
+                    "url": "https://f95zone.to/threads/999/",
+                    "title": "Crimson Tale", "version": "v2.0",
+                    "dev_status": "ongoing", "tags": [],
+                    "synced_at": "2026-12-27T00:00:00Z", "extra": {},
+                }
+                ryuu_called = []
+                def _f95_search(self, q, limit=8):
+                    if "crimson" in q.lower():
+                        return [f95_search_hit]
+                    return []
+                def _f95_lookup(self, tid):
+                    # Linked tid lookup returns version only (no title) -> must NOT fall through to search!
+                    return {"provider": "f95zone", "id": tid, "title": "", "version": "v0.9"}
+                def _ryuu_search(self, q, limit=6):
+                    ryuu_called.append(q)
+                    return []
+
+                with mock.patch.object(f95zone.F95zoneProvider, "search", _f95_search), \
+                     mock.patch.object(f95zone.F95zoneProvider, "lookup", _f95_lookup), \
+                     mock.patch.object(ryuugames.RyuugamesProvider, "search", _ryuu_search):
+                    rep = catalog_enrich.enrich_games(dry_run=False, rate_delay=0.0)
+                self.assertEqual(rep["by_provider"], {"f95zone": 1})
+                saved = store.load_games()
+                self.assertEqual(saved["p1"]["catalog"]["sources"][0]["provider"], "f95zone")
+                self.assertEqual(saved["linked-notitle"]["catalog"]["latest_version"], "v0.9")
+                self.assertEqual(saved["linked-notitle"]["catalog"]["sources"][0]["id"], "12345")
+                # Even when match is None, detected_version from folder/name is saved.
+                self.assertEqual(saved["ver-only"]["catalog"]["installed_version"], "v1.2.3")
+                # p1 matched f95zone so ryuugames was NOT called for Crimson Tale.
+                self.assertFalse(any("crimson" in q.lower() for q in ryuu_called))
+
+    def test_r4_merge_preserves_concurrent_user_edits_and_personal_fields(self):
+        from core import catalog_enrich
+        latest = {
+            "name": "User Custom Rename",
+            "runner": "proton",
+            "path": "",
+            "catalog": {
+                "archived": "1",
+                "user_status": "completed",
+                "rating": 5,
+                "favorite": True,
+                "notes": "Keep my notes",
+                "tags": ["custom"],
+                "icon_source": "local",
+                "sources": [],
+            },
+        }
+        updated = {
+            "name": "Provider Canonical Title",
+            "runner": "proton",
+            "path": "",
+            "catalog": {
+                "original_name": "Old Folder Name",
+                "preferred_title": "Provider Canonical Title",
+                "dev_status": "completed",
+                "latest_version": "v1.5",
+                "last_checked_at": "2026-12-27T00:00:00Z",
+                "icon_source": "provider",
+                "tags": ["custom", "RPG"],
+                "sources": [],
+            },
+        }
+        match = {
+            "provider": "ryuugames", "id": "42",
+            "url": "https://www.ryuugames.com/x/",
+            "title": "Provider Canonical Title",
+            "version": "v1.5", "dev_status": "completed",
+            "tags": ["RPG"], "synced_at": "2026-12-27T00:00:00Z", "extra": {},
+        }
+        merged = catalog_enrich._merge_enrichment_into_latest(
+            latest, "Old Folder Name", updated, match, "", "",
+        )
+        # Concurrent rename and personal fields preserved
+        self.assertEqual(merged["name"], "User Custom Rename")
+        cat = merged["catalog"]
+        self.assertEqual(cat["archived"], "1")
+        self.assertEqual(cat["user_status"], "completed")
+        self.assertEqual(cat["rating"], 5)
+        self.assertTrue(cat["favorite"])
+        self.assertEqual(cat["notes"], "Keep my notes")
+        # Local icon_source must not be downgraded to provider
+        self.assertEqual(cat["icon_source"], "local")
+        # Existing + new tags preserved without duplication
+        self.assertEqual(cat["tags"], ["custom", "RPG"])
+
 
 if __name__ == "__main__":
     unittest.main()

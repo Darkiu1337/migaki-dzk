@@ -737,7 +737,7 @@ Item {
                     font.pixelSize: theme.textSize - 2
                     color: theme.muted
                 }
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
                     spacing: 8
                     CheckBox {
@@ -747,12 +747,11 @@ Item {
                         checked: backend.autoEnrichNewGames
                         onToggled: backend.autoEnrichNewGames = checked
                     }
-                    Item { Layout.fillWidth: true }
                     AppButton {
                         compact: true
                         iconName: "sparkles"
                         enabled: !backend.catalogEnrichBusy
-                        text: backend.catalogEnrichBusy ? qsTr("Enriching…") : qsTr("Auto-fill Library")
+                        text: backend.catalogEnrichBusy ? qsTr("Enriching…") : qsTr("Auto-fill Metadata")
                         onClicked: backend.autoEnrichLibrary(false)
                     }
                 }

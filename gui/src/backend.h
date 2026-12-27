@@ -423,6 +423,8 @@ private:
     void runCoreJsonWithStdin(const QStringList &args, const QString &stdinData, JsonCallback cb);
     void probeSystemAsync();
     void fetchMissingIcons();
+    void enqueueAutoEnrichGids(const QStringList &gids, bool showSingleToast = false);
+    void drainPendingAutoEnrich();
     void scheduleSelectionRefresh();
     void schedulePreviewRefresh();
     void refreshPreview();
@@ -522,6 +524,8 @@ private:
     bool m_catalogLocalBusy = false;
     bool m_catalogUpdatesBusy = false;
     bool m_catalogEnrichBusy = false;
+    QStringList m_pendingEnrichGids;
+    bool m_pendingEnrichSingleToast = false;
     bool m_autoEnrichNewGames = true;
     bool m_f95CookieConfigured = false;
     bool m_f95TestBusy = false;
