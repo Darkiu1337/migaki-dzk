@@ -1,11 +1,15 @@
 """High-value unit tests for Migaki catalog schema, local detection, icons, and providers."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 from core import catalog_local, icons, library, paths, store
@@ -85,18 +89,32 @@ class CatalogLocalAndIconsTests(unittest.TestCase):
             self.assertEqual(det_rm["engine_title"], "Castle Tale")
             self.assertEqual(det_rm["detected_version"], "v1.4")
 
+            # Underscore delimiter must still detect DLsite code
+            det_us = catalog_local.detect_local_metadata(name="My_Game_RJ01014447_v1.0")
+            self.assertEqual(det_us["dlsite_code"], "RJ01014447")
+
     def test_icons_empty_path_guard_and_cover_promotion(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(icons, "ICON_CACHE", os.path.join(tmp, "icons")):
+            icon_dir = os.path.join(tmp, "icons")
+            with mock.patch.dict(os.environ, {"MIGAKI_ICON_CACHE": icon_dir}):
                 self.assertIsNone(icons.resolve_icon("rpgmaker", "", "cat-only"))
-                # Create fake png then promote jpg cover -> png replaced by jpg
-                os.makedirs(icons.ICON_CACHE, exist_ok=True)
-                old_png = os.path.join(icons.ICON_CACHE, "g1.png")
-                with open(old_png, "wb") as f:
-                    f.write(b"\x89PNG\r\n\x1a\nold")
+                # Reject path traversal gid and non-raster content
+                os.makedirs(icon_dir, exist_ok=True)
                 cover_jpg = os.path.join(tmp, "cover.jpg")
                 with open(cover_jpg, "wb") as f:
                     f.write(b"\xff\xd8\xff\xe0fakejpg")
+                with self.assertRaises(ValueError):
+                    icons.promote_cover_as_icon(cover_jpg, "./../escaped")
+                self.assertFalse(os.path.exists(os.path.join(tmp, "escaped.jpg")))
+                fake_png = os.path.join(tmp, "fake.png")
+                with open(fake_png, "wb") as f:
+                    f.write(b"not a png")
+                with self.assertRaises(ValueError):
+                    icons.promote_cover_as_icon(fake_png, "g1")
+
+                old_png = os.path.join(icon_dir, "g1.png")
+                with open(old_png, "wb") as f:
+                    f.write(b"\x89PNG\r\n\x1a\nold")
                 promoted = icons.promote_cover_as_icon(cover_jpg, "g1")
                 self.assertTrue(promoted.endswith(".jpg"))
                 self.assertFalse(os.path.exists(old_png))
@@ -184,18 +202,73 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             covers_dir = os.path.join(tmp, "covers")
             auth_file = os.path.join(tmp, "provider_auth.json")
-            # Reject non-HTTPS and private/loopback literals
+            # Reject non-HTTPS, invalid port, CGNAT, and private/loopback literals
             with self.assertRaises(base.ProviderError):
                 base.validate_https_url("http://example.com/a.png")
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("https://example.com:99999/a.png")
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("https://100.64.0.1/a.png")
             with self.assertRaises(base.ProviderError):
                 base.validate_https_url("https://127.0.0.1/secret.png")
             with self.assertRaises(base.ProviderError):
                 base.validate_https_url("https://192.168.1.10/a.png")
 
-            # Reject SVG MIME even with HTTPS
+            # Cross-port redirect must strip Cookie/Authorization and close HTTPError
+            seen_headers = []
+            closed = []
+
+            class _FakeResp:
+                status = 200
+                headers = {"Content-Type": "image/png"}
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def getcode(self): return 200
+                def read(self, n=-1): return b"\x89PNG\r\n\x1a\nok"
+
+            class _FakeRedirect(urllib.error.HTTPError):
+                def close(self): closed.append(True)
+
+            def _fake_open(req, timeout=12):
+                seen_headers.append(dict(req.header_items()))
+                if len(seen_headers) == 1:
+                    raise _FakeRedirect(
+                        req.full_url, 302, "Found",
+                        {"Location": "https://93.184.216.34:8443/next.png"},
+                        io.BytesIO(b""),
+                    )
+                return _FakeResp()
+
+            with mock.patch.object(base._NO_REDIRECT_OPENER, "open", side_effect=_fake_open):
+                st_code, _hdrs, body, _final = base.safe_http_request(
+                    "https://93.184.216.34/start.png",
+                    headers={"Cookie": "s=1", "Authorization": "Bearer t"},
+                )
+            self.assertEqual(st_code, 200)
+            self.assertTrue(body.startswith(b"\x89PNG"))
+            self.assertTrue(closed)
+            self.assertNotIn("Cookie", seen_headers[1])
+            self.assertNotIn("Authorization", seen_headers[1])
+
+            # Reject redirect to loopback IP
+            def _bad_redir(req, timeout=12):
+                raise _FakeRedirect(
+                    req.full_url, 302, "Found",
+                    {"Location": "https://127.0.0.1/secret.png"},
+                    io.BytesIO(b""),
+                )
+
+            with mock.patch.object(base._NO_REDIRECT_OPENER, "open", side_effect=_bad_redir):
+                with self.assertRaises(base.ProviderError):
+                    base.safe_http_request("https://93.184.216.34/start.png")
+
+            # Reject SVG MIME and PNG MIME with bogus magic bytes
             with mock.patch.object(covers, "safe_http_request", return_value=(200, {"content-type": "image/svg+xml"}, b"<svg/>", "https://example.com/x.svg")):
                 with self.assertRaises(base.ProviderError):
                     covers.download_cover("https://example.com/x.svg", covers_dir=covers_dir)
+            with mock.patch.object(covers, "safe_http_request", return_value=(200, {"content-type": "image/png"}, b"<html>no</html>", "https://example.com/x.png")):
+                with self.assertRaises(base.ProviderError):
+                    covers.download_cover("https://example.com/x.png", covers_dir=covers_dir)
 
             # Accept valid PNG and write inside covers_dir
             png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -223,6 +296,35 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
                 store.save_games({"g1": {"name": "G1", "runner": "proton", "path": ""}})
                 g = store.load_games()["g1"]
                 self.assertEqual(g["name"], "G1")
+
+    def test_worker_stdin_secret_and_catalog_only_add(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["MIGAKI_GAMES_JSON"] = os.path.join(tmp, "games.json")
+            env["MIGAKI_PROVIDER_AUTH_JSON"] = os.path.join(tmp, "auth.json")
+            reqs = "\n".join([
+                json.dumps({"id": 1, "args": ["provider-auth-set", "f95zone", "--from-stdin"]}),
+                json.dumps({"id": 2, "args": ["provider-auth-set", "f95zone", "--from-stdin"], "stdin": "xf_session=tok123"}),
+                json.dumps({"id": 3, "args": ["add", "--name", "CatOnly", "--runner", "proton", "--catalog-only"]}),
+            ]) + "\n"
+            proc = subprocess.run(
+                [sys.executable, "-m", "core", "worker"],
+                input=reqs, text=True, capture_output=True, env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+            by_id = {x["id"]: x for x in lines}
+            # Request 1 without "stdin" must NOT deadlock or store control JSON
+            self.assertTrue(by_id[1]["ok"])
+            self.assertFalse(by_id[1]["data"]["configured"])
+            # Request 2 stores cookie cleanly with 0600
+            self.assertTrue(by_id[2]["ok"])
+            self.assertTrue(by_id[2]["data"]["configured"])
+            self.assertEqual(stat.S_IMODE(os.stat(env["MIGAKI_PROVIDER_AUTH_JSON"]).st_mode), 0o600)
+            # Request 3 adds catalog-only archived entry
+            self.assertTrue(by_id[3]["ok"])
+            saved = json.loads(open(env["MIGAKI_GAMES_JSON"], encoding="utf-8").read())["games"]
+            self.assertEqual(saved["catonly"]["catalog"]["archived"], "1")
 
 
 if __name__ == "__main__":

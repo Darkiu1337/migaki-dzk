@@ -72,13 +72,21 @@ def clear_provider_cookie(provider: str) -> dict:
     key = str(provider or "").strip().lower()
     if key not in KNOWN_AUTH_PROVIDERS:
         raise ValueError(f"Provider '{provider}' does not use session cookies.")
-    doc = _load_doc()
+    p = _auth_path()
+    data, err, _bak = store.read_json_state(p, {})
+    if err is not None:
+        if os.path.exists(p):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        return {"ok": True, "provider": key, "configured": False}
+    doc = data if isinstance(data, dict) else {}
     if key in doc:
         doc.pop(key, None)
         if doc:
             _save_doc(doc)
         else:
-            p = _auth_path()
             if os.path.exists(p):
                 try:
                     os.unlink(p)

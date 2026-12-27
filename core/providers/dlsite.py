@@ -6,7 +6,7 @@ import urllib.parse
 
 from .base import MetadataProvider, ProviderCapabilities, ProviderError, normalize_result, safe_http_json
 
-_CODE_RE = re.compile(r"\b((?:RJ|VJ|BJ)\d{6,8})\b", re.IGNORECASE)
+_CODE_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?![A-Za-z0-9])", re.IGNORECASE)
 _DLSITE_URL_RE = re.compile(r"dlsite\.com/[^/]+/(?:work|announce)/=/product_id/((?:RJ|VJ|BJ)\d{6,8})", re.IGNORECASE)
 _SITE_SECTIONS = ("maniax", "home", "pro")
 

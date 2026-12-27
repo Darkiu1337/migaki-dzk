@@ -11,6 +11,28 @@ ICON_EXTS = (".png", ".ico", ".jpg", ".jpeg", ".webp")
 COVER_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
+def _icon_cache_dir():
+    env = os.environ.get("MIGAKI_ICON_CACHE")
+    if env:
+        return env
+    return ICON_CACHE
+
+
+def _sniff_raster_ext(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return ""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
 def _manifest_icon(game_dir):
     for mf in (os.path.join(game_dir, "package.json"),
                os.path.join(game_dir, "www", "package.json")):
@@ -42,8 +64,12 @@ def _exe_of(game_dir):
 def cached_icon(gid):
     """Existing cached icon path, or None. Never extracts — safe to call on
     the GUI thread (extraction may run icoextract)."""
+    from . import library
+    if library.validate_id(gid) is not None:
+        return None
+    cache_dir = _icon_cache_dir()
     for ext in ICON_EXTS:
-        hit = os.path.join(ICON_CACHE, gid + ext)
+        hit = os.path.join(cache_dir, gid + ext)
         if os.path.isfile(hit):
             return hit
     return None
@@ -52,6 +78,10 @@ def cached_icon(gid):
 def promote_cover_as_icon(cover_path, gid):
     """Copy a local raster cover image into ICON_CACHE for *gid*, replacing any
     prior cached icon formats atomically."""
+    from . import library
+    err = library.validate_id(gid)
+    if err is not None:
+        raise ValueError(err)
     if not cover_path or not isinstance(cover_path, str):
         raise ValueError("Cover path is empty.")
     src = os.path.realpath(os.path.expanduser(cover_path))
@@ -60,16 +90,27 @@ def promote_cover_as_icon(cover_path, gid):
         raise ValueError(f"Unsupported cover format '{ext}' (expected PNG, JPG or WEBP).")
     if not os.path.isfile(src):
         raise ValueError("Cover image file does not exist.")
-    os.makedirs(ICON_CACHE, exist_ok=True)
-    dst = os.path.join(ICON_CACHE, gid + ext)
-    fd, tmp = tempfile.mkstemp(prefix=f".{gid}.", suffix=ext, dir=ICON_CACHE)
+    sniffed = _sniff_raster_ext(src)
+    if not sniffed:
+        raise ValueError("Cover file is not a valid PNG, JPG or WEBP image.")
+    cache_dir = _icon_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
+    root = os.path.realpath(cache_dir)
+    dst = os.path.realpath(os.path.join(root, gid + sniffed))
+    if os.path.commonpath([root, dst]) != root:
+        raise ValueError("Invalid icon destination path.")
+    fd, tmp = tempfile.mkstemp(prefix=".icon.", suffix=sniffed, dir=root)
     os.close(fd)
     try:
         shutil.copyfile(src, tmp)
         os.chmod(tmp, 0o644)
         for old_ext in ICON_EXTS:
-            old_path = os.path.join(ICON_CACHE, gid + old_ext)
-            if old_ext != ext and os.path.isfile(old_path):
+            old_path = os.path.realpath(os.path.join(root, gid + old_ext))
+            if (
+                old_ext != sniffed
+                and os.path.commonpath([root, old_path]) == root
+                and os.path.isfile(old_path)
+            ):
                 try:
                     os.unlink(old_path)
                 except OSError:
@@ -90,7 +131,8 @@ def resolve_icon(runner, path, gid):
     then sibling exe, for rpgmaker/native titles. Cached icons survive
     unplugged drives (see docs/limits.md). Blocking: call off the GUI
     thread when the icon may be uncached."""
-    os.makedirs(ICON_CACHE, exist_ok=True)
+    cache_dir = _icon_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
     hit = cached_icon(gid)
     if hit:
         return hit
@@ -116,7 +158,7 @@ def resolve_icon(runner, path, gid):
         return None
     kind, spath = src
     if kind == "img":
-        dst = os.path.join(ICON_CACHE, gid + os.path.splitext(spath)[1].lower())
+        dst = os.path.join(cache_dir, gid + os.path.splitext(spath)[1].lower())
         try:
             shutil.copyfile(spath, dst)
             return dst
@@ -124,7 +166,7 @@ def resolve_icon(runner, path, gid):
             return spath
     if shutil.which("icoextract") is None:
         return None
-    dst = os.path.join(ICON_CACHE, gid + ".ico")
+    dst = os.path.join(cache_dir, gid + ".ico")
     try:
         subprocess.run(["icoextract", spath, dst], timeout=30,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

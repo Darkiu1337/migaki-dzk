@@ -97,14 +97,7 @@ def normalize_result(
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
         ip_obj = ip_obj.ipv4_mapped
-    return (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
-    )
+    return (not ip_obj.is_global) or ip_obj.is_multicast
 
 
 def validate_https_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.SplitResult:
@@ -112,7 +105,11 @@ def validate_https_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.Sp
     raw = str(url or "").strip()
     if not raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
         raise ProviderError("Invalid URL.")
-    parsed = urllib.parse.urlsplit(raw)
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise ProviderError(f"Invalid URL: {exc}") from exc
     if parsed.scheme.lower() != "https":
         raise ProviderError("Only https:// URLs are allowed.")
     host = parsed.hostname
@@ -120,7 +117,6 @@ def validate_https_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.Sp
         raise ProviderError("URL is missing a hostname.")
     if parsed.username or parsed.password:
         raise ProviderError("URLs with embedded credentials are not allowed.")
-    port = parsed.port or 443
     if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
         raise ProviderError("Localhost URLs are not allowed.")
 
@@ -182,17 +178,17 @@ def safe_http_request(
         cur_headers.update(headers)
     cur_method = method.upper()
     cur_body = body
-    initial_host = ""
+    initial_origin: tuple[str, str, int] | None = None
 
     for hop in range(max_redirects + 1):
         parsed = validate_https_url(cur_url)
-        cur_host = (parsed.hostname or "").lower()
+        cur_origin = (parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port or 443)
         if hop == 0:
-            initial_host = cur_host
-        elif cur_host != initial_host:
-            # Never forward session cookies or auth headers across hosts.
+            initial_origin = cur_origin
+        elif cur_origin != initial_origin:
+            # Never forward session cookies or auth headers across origins (scheme/host/port).
             for hk in list(cur_headers):
-                if hk.lower() in ("cookie", "authorization"):
+                if hk.lower() in ("cookie", "authorization", "proxy-authorization"):
                     cur_headers.pop(hk, None)
 
         req = urllib.request.Request(cur_url, data=cur_body, headers=cur_headers, method=cur_method)
@@ -215,30 +211,39 @@ def safe_http_request(
                     )
                 return status, resp_headers, data, cur_url
         except urllib.error.HTTPError as exc:
-            if exc.code in (301, 302, 303, 307, 308):
-                loc = exc.headers.get("Location") if exc.headers else None
-                if not loc:
-                    raise ProviderError("Redirect missing Location header.", provider=provider, status_code=exc.code) from exc
-                if hop >= max_redirects:
-                    raise ProviderError("Too many redirects.", provider=provider, status_code=exc.code) from exc
-                cur_url = urllib.parse.urljoin(cur_url, loc)
-                if exc.code in (301, 302, 303) and cur_method != "GET":
-                    cur_method = "GET"
-                    cur_body = None
-                continue
-            status = exc.code
-            resp_headers = {k.lower(): v for k, v in (exc.headers.items() if exc.headers else ())}
             try:
-                err_data = exc.read(min(max_bytes, 64 * 1024))
-            except OSError:
-                err_data = b""
-            if status in allowed_statuses:
-                return status, resp_headers, err_data, cur_url
-            raise ProviderError(
-                f"HTTP {status}",
-                provider=provider,
-                status_code=status,
-            ) from exc
+                if exc.code in (301, 302, 303, 307, 308):
+                    loc = exc.headers.get("Location") if exc.headers else None
+                    if not loc:
+                        raise ProviderError("Redirect missing Location header.", provider=provider, status_code=exc.code) from exc
+                    if hop >= max_redirects:
+                        raise ProviderError("Too many redirects.", provider=provider, status_code=exc.code) from exc
+                    cur_url = urllib.parse.urljoin(cur_url, loc)
+                    if exc.code in (301, 302, 303) and cur_method != "GET":
+                        cur_method = "GET"
+                        cur_body = None
+                        for hk in list(cur_headers):
+                            if hk.lower() in ("content-type", "content-length"):
+                                cur_headers.pop(hk, None)
+                    continue
+                status = exc.code
+                resp_headers = {k.lower(): v for k, v in (exc.headers.items() if exc.headers else ())}
+                try:
+                    err_data = exc.read(min(max_bytes, 64 * 1024))
+                except OSError:
+                    err_data = b""
+                if status in allowed_statuses:
+                    return status, resp_headers, err_data, cur_url
+                raise ProviderError(
+                    f"HTTP {status}",
+                    provider=provider,
+                    status_code=status,
+                ) from exc
+            finally:
+                try:
+                    exc.close()
+                except OSError:
+                    pass
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderError(f"Network error: {exc}", provider=provider) from exc
 

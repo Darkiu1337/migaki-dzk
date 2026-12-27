@@ -154,7 +154,10 @@ def _add(args):
     store.mutate_games(_insert)
     if holder.get("error"):
         return _fail(holder["error"])
-    print(holder["gid"])
+    if getattr(_TLS, "capture", None) is not None:
+        _jprint({"ok": True, "gid": holder["gid"]})
+    else:
+        print(holder["gid"])
     return 0
 
 
@@ -628,6 +631,9 @@ def _read_secret_stdin() -> str:
     cap = getattr(_TLS, "stdin_data", None)
     if cap is not None:
         return str(cap)
+    # Inside the persistent NDJSON worker, never consume the control pipe.
+    if getattr(_TLS, "capture", None) is not None:
+        return ""
     return sys.stdin.read()
 
 
@@ -789,17 +795,23 @@ def _catalog_check_updates(args):
                 continue
             cand = dict(items[gid])
             cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+            srcs = [dict(s) if isinstance(s, dict) else s for s in (cat.get("sources") or [])]
+            matched_indices = [
+                idx for idx, s in enumerate(srcs)
+                if isinstance(s, dict)
+                and s.get("provider") == "f95zone"
+                and f95zone.parse_thread_id(s.get("id") or s.get("url") or "") == tid
+            ]
+            if not matched_indices:
+                continue
             cat["last_checked_at"] = now_iso
             ver = versions.get(tid, "")
             if ver:
                 prev_lat = str(cat.get("latest_version") or "")
                 cat["latest_version"] = ver
-                # Keep source version in sync
-                srcs = list(cat.get("sources") or [])
-                for s in srcs:
-                    if isinstance(s, dict) and s.get("provider") == "f95zone":
-                        s["version"] = ver
-                        s["synced_at"] = now_iso
+                for idx in matched_indices:
+                    srcs[idx]["version"] = ver
+                    srcs[idx]["synced_at"] = now_iso
                 cat["sources"] = srcs
                 if library.versions_differ(cat.get("installed_version", ""), ver) or (ver != prev_lat and not cat.get("installed_version")):
                     updated.append({"gid": gid, "thread_id": tid, "latest_version": ver})

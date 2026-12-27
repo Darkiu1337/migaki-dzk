@@ -21,11 +21,11 @@ from .base import (
 )
 
 _META_PROP_RE = re.compile(
-    r'<meta[^>]+(?:property|name)\s*=\s*["\']([^"\']+)["\'][^>]+content\s*=\s*["\']([^"\']*)["\']',
+    r'<meta[^>]+(?:property|name)\s*=\s*(?:"([^"]+)"|\'([^\']+)\')[^>]+content\s*=\s*(?:"([^"]*)"|\'([^\']*)\')',
     re.IGNORECASE,
 )
 _META_REV_RE = re.compile(
-    r'<meta[^>]+content\s*=\s*["\']([^"\']*)["\'][^>]+(?:property|name)\s*=\s*["\']([^"\']+)["\']',
+    r'<meta[^>]+content\s*=\s*(?:"([^"]*)"|\'([^\']*)\')[^>]+(?:property|name)\s*=\s*(?:"([^"]+)"|\'([^\']+)\')',
     re.IGNORECASE,
 )
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
@@ -33,7 +33,7 @@ _JSONLD_RE = re.compile(
     r'<script[^>]+type\s*=\s*["\']application/ld\+json["\'][^>]*>(.*?)</script>',
     re.IGNORECASE | re.DOTALL,
 )
-_RJ_RE = re.compile(r"\b((?:RJ|VJ|BJ)\d{6,8})\b", re.IGNORECASE)
+_RJ_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?![A-Za-z0-9])", re.IGNORECASE)
 _VER_RE = re.compile(r"\b(v\d+(?:\.\d+)+[a-z]?)\b", re.IGNORECASE)
 
 
@@ -50,10 +50,10 @@ def parse_kimochi_html(page_html: str, url: str) -> dict | None:
     if not page_html:
         return None
     meta: dict[str, str] = {}
-    for k, v in _META_PROP_RE.findall(page_html):
-        meta.setdefault(k.strip().lower(), html.unescape(v.strip()))
-    for v, k in _META_REV_RE.findall(page_html):
-        meta.setdefault(k.strip().lower(), html.unescape(v.strip()))
+    for k1, k2, v1, v2 in _META_PROP_RE.findall(page_html):
+        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 if k1 else v2).strip()))
+    for v1, v2, k1, k2 in _META_REV_RE.findall(page_html):
+        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 if v1 else v2).strip()))
 
     title = meta.get("og:title") or ""
     if not title:

@@ -15,7 +15,7 @@ from .base import (
 
 RYUUGAMES_API_URL = "https://www.ryuugames.com/wp-json/wp/v2/posts"
 _RYUU_URL_RE = re.compile(r"https?://(?:www\.)?ryuugames\.com/([^/?#]+)", re.IGNORECASE)
-_RJ_RE = re.compile(r"\b((?:RJ|VJ|BJ)\d{6,8})\b", re.IGNORECASE)
+_RJ_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?![A-Za-z0-9])", re.IGNORECASE)
 _VER_RE = re.compile(r"\b(v\d+(?:\.\d+)+[a-z]?)\b", re.IGNORECASE)
 _PREFIX_TAG_RE = re.compile(r"^\s*(?:\[(?:eng|raw|jp|jpn|mtl|complete[d]?|win|linux)\]\s*)+", re.IGNORECASE)
 

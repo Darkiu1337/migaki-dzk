@@ -10,13 +10,13 @@ import json
 import os
 import re
 
-_DLSITE_RE = re.compile(r"\b((?:RJ|VJ|BJ)\d{6,8})\b", re.IGNORECASE)
+_DLSITE_RE = re.compile(r"(?<![A-Za-z0-9])((?:RJ|VJ|BJ)\d{6,8})(?![A-Za-z0-9])", re.IGNORECASE)
 _VERSION_RE = re.compile(
     r"(?:^|[\s._\-\[\(])(v(?:er\.?)?\s*\d+(?:\.\d+){1,3}[a-z]?|\d+(?:\.\d+){1,3}[a-z]?|final|gold)(?:$|[\s._\-\]\)])",
     re.IGNORECASE,
 )
-_RENPY_VERSION_RE = re.compile(r'config\.version\s*=\s*["\']([^"\'\r\n]{1,64})["\']')
-_RENPY_NAME_RE = re.compile(r'config\.name\s*=\s*(?:_\(\s*)?["\']([^"\'\r\n]{1,128})["\']')
+_RENPY_VERSION_RE = re.compile(r'config\.version\s*=\s*(?:"([^"\r\n]{1,64})"|\'([^\'\r\n]{1,64})\')')
+_RENPY_NAME_RE = re.compile(r'config\.name\s*=\s*(?:_\(\s*)?(?:"([^"\r\n]{1,128})"|\'([^\'\r\n]{1,128})\')')
 _NOISE_TAGS_RE = re.compile(
     r"[\[\(](?:eng|english|jp|jpn|raw|uncen(?:sored)?|decen(?:sored)?|win|linux|mac|pc|"
     r"full|demo|rj\d+|vj\d+|bj\d+|v?\d+(?:\.\d+)+[a-z]?|final|mtl|ren'?py|rpgm[vz]?)[\]\)]",
@@ -66,7 +66,9 @@ def _detect_renpy(base: str) -> tuple[str, str]:
             text = _read_bounded_text(cand, _MAX_OPTIONS_BYTES)
             mv = _RENPY_VERSION_RE.search(text)
             mn = _RENPY_NAME_RE.search(text)
-            return (mn.group(1).strip() if mn else ""), (mv.group(1).strip() if mv else "")
+            title = (mn.group(1) or mn.group(2)).strip() if mn else ""
+            ver = (mv.group(1) or mv.group(2)).strip() if mv else ""
+            return title, ver
     return "", ""
 
 
