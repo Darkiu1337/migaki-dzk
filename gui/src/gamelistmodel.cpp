@@ -27,6 +27,18 @@ QVariant GameListModel::data(const QModelIndex &index, int role) const {
     case TranslateOnRole: return r.translateOn;
     case RunningRole: return r.running;
     case MissingRole: return r.missing;
+    case ArchivedRole: return r.archived;
+    case UserStatusRole: return r.userStatus;
+    case DevStatusRole: return r.devStatus;
+    case FavoriteRole: return r.favorite;
+    case RatingRole: return r.rating;
+    case UpdateAvailableRole: return r.updateAvailable;
+    case InstalledVersionRole: return r.installedVersion;
+    case LatestVersionRole: return r.latestVersion;
+    case CoverRole: return r.cover;
+    case DeveloperRole: return r.developer;
+    case AddedAtRole: return r.addedAt;
+    case TagsRole: return r.tags;
     default: return {};
     }
 }
@@ -46,6 +58,18 @@ QHash<int, QByteArray> GameListModel::roleNames() const {
         {TranslateOnRole, "translateOn"},
         {RunningRole, "running"},
         {MissingRole, "missing"},
+        {ArchivedRole, "archived"},
+        {UserStatusRole, "userStatus"},
+        {DevStatusRole, "devStatus"},
+        {FavoriteRole, "favorite"},
+        {RatingRole, "rating"},
+        {UpdateAvailableRole, "updateAvailable"},
+        {InstalledVersionRole, "installedVersion"},
+        {LatestVersionRole, "latestVersion"},
+        {CoverRole, "cover"},
+        {DeveloperRole, "developer"},
+        {AddedAtRole, "addedAt"},
+        {TagsRole, "tags"},
     };
 }
 
@@ -81,6 +105,18 @@ QVariantList GameListModel::toVariantList() const {
         m.insert("translateOn", r.translateOn);
         m.insert("running", r.running);
         m.insert("missing", r.missing);
+        m.insert("archived", r.archived);
+        m.insert("userStatus", r.userStatus);
+        m.insert("devStatus", r.devStatus);
+        m.insert("favorite", r.favorite);
+        m.insert("rating", r.rating);
+        m.insert("updateAvailable", r.updateAvailable);
+        m.insert("installedVersion", r.installedVersion);
+        m.insert("latestVersion", r.latestVersion);
+        m.insert("cover", r.cover);
+        m.insert("developer", r.developer);
+        m.insert("addedAt", r.addedAt);
+        m.insert("tags", r.tags);
         out.append(m);
     }
     return out;

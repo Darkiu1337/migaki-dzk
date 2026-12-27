@@ -21,8 +21,9 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs, 4: Memory
+    // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs, 4: Memory, 5: Catalog
     property int activeTab: 0
+    property bool filtersExpanded: false
     property bool memoryPopoutOpen: false
     property var memoryPopoutWindow: null
     property bool preloadTabs: false
@@ -116,6 +117,7 @@ ApplicationWindow {
     readonly property bool typing: dialogs.anyOpen || textInputFocused || win.comboPopupOpen
     readonly property var curGame: backend.selectedGame
     readonly property bool hasSelection: Boolean(backend.selectedGid && curGame && curGame.gid)
+    readonly property bool curArchived: Boolean(curGame && curGame.catalog && curGame.catalog.archived === "1")
 
     // Intercept WM close requests (e.g. Hyprland Mod+Q) when a submenu/dialog is open
     // so only the active dialog closes instead of terminating the whole launcher.
@@ -144,15 +146,16 @@ ApplicationWindow {
     Shortcut { sequence: "3"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 2 }
     Shortcut { sequence: "4"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 3 }
     Shortcut { sequence: "5"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 4 }
+    Shortcut { sequence: "6"; enabled: win.shortcutsEnabled; onActivated: win.activeTab = 5 }
     Shortcut {
         sequence: "Space"
-        enabled: win.activationShortcutsEnabled && win.hasSelection && (!backend.running || backend.runningGid === backend.selectedGid)
+        enabled: win.activationShortcutsEnabled && win.hasSelection && !win.curArchived && (!backend.running || backend.runningGid === backend.selectedGid)
         onActivated: (backend.running && backend.runningGid === backend.selectedGid)
                      ? backend.stopGame() : backend.launchSelected("normal")
     }
     Shortcut {
         sequence: "U"
-        enabled: win.activationShortcutsEnabled && win.hasSelection && !backend.running
+        enabled: win.activationShortcutsEnabled && win.hasSelection && !win.curArchived && !backend.running
         onActivated: backend.launchSelected("unfiltered")
     }
 
@@ -181,19 +184,200 @@ ApplicationWindow {
                         anchors.margins: 12
                         spacing: 10
 
-                        AppTextField {
-                            id: searchField
-                            objectName: "searchField"
+                        RowLayout {
                             Layout.fillWidth: true
-                            implicitHeight: 34
-                            searchStyle: true
-                            showClear: true
-                            placeholderText: qsTr("Search library… (/)")
-                            text: backend.searchQuery
-                            onTextEdited: backend.searchQuery = text
-                            Keys.onEscapePressed: {
-                                backend.searchQuery = ""
-                                searchField.focus = false
+                            spacing: 4
+                            AppTextField {
+                                id: searchField
+                                objectName: "searchField"
+                                Layout.fillWidth: true
+                                implicitHeight: 34
+                                searchStyle: true
+                                showClear: true
+                                placeholderText: qsTr("Search library… (/)")
+                                text: backend.searchQuery
+                                onTextEdited: backend.searchQuery = text
+                                Keys.onEscapePressed: {
+                                    backend.searchQuery = ""
+                                    searchField.focus = false
+                                }
+                            }
+                            AppButton {
+                                objectName: "sidebarFilterToggle"
+                                compact: true
+                                implicitHeight: 34
+                                implicitWidth: backend.activeFilterCount > 0 ? 44 : 34
+                                ghost: !win.filtersExpanded && backend.activeFilterCount === 0
+                                iconName: "filter"
+                                text: backend.activeFilterCount > 0 ? String(backend.activeFilterCount) : ""
+                                tooltip: qsTr("Filters & sort")
+                                onClicked: win.filtersExpanded = !win.filtersExpanded
+                            }
+                        }
+
+                        // Compact full-width availability segmented filter
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 26
+                            radius: Math.max(4, theme.controlRadius - 1)
+                            color: theme.surfaceRecessed
+                            border.width: 1
+                            border.color: theme.borderSubtle
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                spacing: 1
+                                Repeater {
+                                    model: [
+                                        { val: "all", lbl: qsTr("All") },
+                                        { val: "installed", lbl: qsTr("Installed") },
+                                        { val: "archived", lbl: qsTr("Archived") }
+                                    ]
+                                    Rectangle {
+                                        required property var modelData
+                                        readonly property bool act: backend.availabilityFilter === modelData.val
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        radius: Math.max(3, theme.controlRadius - 2)
+                                        color: act ? theme.surfaceElevated : (avHov.hovered ? theme.surfaceHover : "transparent")
+                                        border.width: act ? 1 : 0
+                                        border.color: theme.borderStrong
+                                        Label {
+                                            anchors.centerIn: parent
+                                            width: parent.width - 2
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
+                                            text: modelData.lbl
+                                            font.pixelSize: Math.max(9.5, theme.textSize - 3.5)
+                                            font.weight: act ? Font.DemiBold : Font.Medium
+                                            color: act ? theme.foreground : theme.muted
+                                        }
+                                        HoverHandler { id: avHov; cursorShape: Qt.PointingHandCursor }
+                                        TapHandler { onTapped: backend.availabilityFilter = modelData.val }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collapsible filter/sort controls
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: win.filtersExpanded
+                            spacing: 6
+
+                            AppComboBox {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 3)
+                                accessibleLabel: qsTr("Filter by my status")
+                                readonly property var items: [
+                                    { value: "all", label: qsTr("My status: All") },
+                                    { value: "playing", label: qsTr("Playing") },
+                                    { value: "waiting_update", label: qsTr("Waiting for Update") },
+                                    { value: "backlog", label: qsTr("Backlog") },
+                                    { value: "on_hold", label: qsTr("On Hold") },
+                                    { value: "completed", label: qsTr("Completed") },
+                                    { value: "dropped", label: qsTr("Dropped") }
+                                ]
+                                model: items
+                                textRole: "label"
+                                currentIndex: {
+                                    for (let i = 0; i < items.length; ++i)
+                                        if (items[i].value === backend.userStatusFilter) return i
+                                    return 0
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < items.length)
+                                        backend.userStatusFilter = items[idx].value
+                                }
+                            }
+
+                            AppComboBox {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 3)
+                                accessibleLabel: qsTr("Filter by game status")
+                                readonly property var items: [
+                                    { value: "all", label: qsTr("Game status: All") },
+                                    { value: "ongoing", label: qsTr("Ongoing") },
+                                    { value: "completed", label: qsTr("Completed") },
+                                    { value: "on_hold", label: qsTr("On Hold") },
+                                    { value: "abandoned", label: qsTr("Abandoned") }
+                                ]
+                                model: items
+                                textRole: "label"
+                                currentIndex: {
+                                    for (let i = 0; i < items.length; ++i)
+                                        if (items[i].value === backend.devStatusFilter) return i
+                                    return 0
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < items.length)
+                                        backend.devStatusFilter = items[idx].value
+                                }
+                            }
+
+                            AppComboBox {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 3)
+                                accessibleLabel: qsTr("Sort library")
+                                readonly property var items: [
+                                    { value: "name", label: qsTr("Sort: Name") },
+                                    { value: "user_status", label: qsTr("Sort: My Status") },
+                                    { value: "rating", label: qsTr("Sort: Rating") },
+                                    { value: "updates", label: qsTr("Sort: Updates") },
+                                    { value: "recent", label: qsTr("Sort: Recently Added") }
+                                ]
+                                model: items
+                                textRole: "label"
+                                currentIndex: {
+                                    for (let i = 0; i < items.length; ++i)
+                                        if (items[i].value === backend.sortBy) return i
+                                    return 0
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < items.length)
+                                        backend.sortBy = items[idx].value
+                                }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                AppButton {
+                                    compact: true
+                                    ghost: !backend.favoriteOnly
+                                    iconName: backend.favoriteOnly ? "star-filled" : "star"
+                                    text: qsTr("Fav")
+                                    onClicked: backend.favoriteOnly = !backend.favoriteOnly
+                                }
+                                AppButton {
+                                    compact: true
+                                    ghost: !backend.updatesOnly
+                                    iconName: "arrow-up-circle"
+                                    text: backend.updatesAvailableCount > 0
+                                          ? qsTr("Updates (%1)").arg(backend.updatesAvailableCount)
+                                          : qsTr("Updates")
+                                    onClicked: backend.updatesOnly = !backend.updatesOnly
+                                }
+                                AppButton {
+                                    compact: true
+                                    ghost: true
+                                    visible: backend.activeFilterCount > 0 || backend.searchQuery.length > 0
+                                    text: qsTr("Clear Filters")
+                                    onClicked: backend.clearCatalogFilters()
+                                }
+                            }
+
+                            AppButton {
+                                Layout.fillWidth: true
+                                compact: true
+                                iconName: "refresh"
+                                enabled: !backend.catalogUpdatesBusy
+                                text: backend.catalogUpdatesBusy ? qsTr("Checking…") : qsTr("Check Updates")
+                                onClicked: backend.checkCatalogUpdates("")
                             }
                         }
 
@@ -228,6 +412,10 @@ ApplicationWindow {
                                     required property bool running
                                     required property bool translateOn
                                     required property bool missing
+                                    required property bool archived
+                                    required property string userStatus
+                                    required property bool favorite
+                                    required property bool updateAvailable
                                     required property string path
                                     readonly property bool isSelected: gid === backend.selectedGid
 
@@ -237,6 +425,8 @@ ApplicationWindow {
                                     Accessible.role: Accessible.ListItem
                                     Accessible.name: rowDelegate.name + " — " + rowDelegate.runnerLabel
                                                     + (rowDelegate.modeTag.length > 0 ? " · " + rowDelegate.modeTag : "")
+                                                    + (rowDelegate.favorite ? " · " + qsTr("Favorite") : "")
+                                                    + (rowDelegate.updateAvailable ? " · " + qsTr("Update Available") : "")
                                                     + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
                                                     + (rowDelegate.translateOn ? " · TR" : "")
                                     Accessible.description: rowDelegate.path
@@ -336,16 +526,37 @@ ApplicationWindow {
                                             anchors.verticalCenter: parent.verticalCenter
                                             height: rowTitleLbl.implicitHeight + rowSubItem.implicitHeight + 2
 
-                                            Label {
+                                            RowLayout {
                                                 id: rowTitleLbl
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.top: parent.top
-                                                text: rowDelegate.name
-                                                elide: Text.ElideRight
-                                                font.pixelSize: theme.textSize - 1
-                                                font.weight: rowDelegate.isSelected ? Font.DemiBold : Font.Medium
-                                                color: theme.foreground
+                                                spacing: 4
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: rowDelegate.name
+                                                    elide: Text.ElideRight
+                                                    font.pixelSize: theme.textSize - 1
+                                                    font.weight: rowDelegate.isSelected ? Font.DemiBold : Font.Medium
+                                                    color: rowDelegate.archived ? theme.textSecondary : theme.foreground
+                                                }
+                                                AppIcon {
+                                                    visible: rowDelegate.updateAvailable
+                                                    Layout.preferredWidth: 13
+                                                    Layout.preferredHeight: 13
+                                                    name: "arrow-up-circle"
+                                                    size: 13
+                                                    color: theme.warning
+                                                }
+                                                AppIcon {
+                                                    visible: rowDelegate.favorite
+                                                    Layout.preferredWidth: 12
+                                                    Layout.preferredHeight: 12
+                                                    name: "star-filled"
+                                                    size: 12
+                                                    color: theme.warning
+                                                }
                                             }
 
                                             Item {
@@ -391,9 +602,11 @@ ApplicationWindow {
                                                     font.weight: Font.Medium
                                                     color: rowDelegate.missing
                                                            ? theme.danger
-                                                           : (rowDelegate.upscaleOn
-                                                              ? theme.accentSecondary
-                                                              : (rowDelegate.shadersOn ? theme.accent : theme.muted))
+                                                           : (rowDelegate.archived
+                                                              ? theme.muted
+                                                              : (rowDelegate.upscaleOn
+                                                                 ? theme.accentSecondary
+                                                                 : (rowDelegate.shadersOn ? theme.accent : theme.muted)))
                                                 }
 
                                                 Rectangle {
@@ -412,17 +625,28 @@ ApplicationWindow {
                                 }
                             }
 
-                            Label {
+                            ColumnLayout {
                                 anchors.centerIn: parent
                                 width: parent.width - 16
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.Wrap
                                 visible: gameList.count === 0
-                                text: backend.totalGameCount === 0
-                                      ? qsTr("Press N to add a game")
-                                      : qsTr("No games match \"%1\".").arg(backend.searchQuery)
-                                color: theme.muted
-                                font.pixelSize: theme.textSize - 2
+                                spacing: 8
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    text: backend.totalGameCount === 0
+                                          ? qsTr("Press N to add a game")
+                                          : qsTr("No games match the current filters.")
+                                    color: theme.muted
+                                    font.pixelSize: theme.textSize - 2
+                                }
+                                AppButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    compact: true
+                                    visible: backend.totalGameCount > 0 && (backend.activeFilterCount > 0 || backend.searchQuery.length > 0)
+                                    text: qsTr("Clear Filters")
+                                    onClicked: backend.clearCatalogFilters()
+                                }
                             }
                         }
 
@@ -434,7 +658,9 @@ ApplicationWindow {
 
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("%Ln game(s) · N Add · Space Play", "", backend.totalGameCount)
+                            text: (backend.activeFilterCount > 0 || backend.searchQuery.length > 0)
+                                  ? qsTr("%1 / %2 games").arg(gameList.count).arg(backend.totalGameCount)
+                                  : qsTr("%Ln game(s) · N Add · Space Play", "", backend.totalGameCount)
                             font.pixelSize: Math.max(10, theme.textSize - 3)
                             color: theme.muted
                             elide: Text.ElideRight
@@ -769,37 +995,44 @@ ApplicationWindow {
                                             readonly property bool thisRunning: backend.running && backend.runningGid === win.curGame.gid
                                             primary: !thisRunning
                                             danger: thisRunning
-                                            enabled: !backend.running || thisRunning
+                                            enabled: !win.curArchived && (!backend.running || thisRunning)
                                             iconName: thisRunning ? "square" : "play"
                                             text: thisRunning ? qsTr("Stop") : qsTr("Play")
-                                            tooltip: backend.running && !thisRunning
-                                                     ? qsTr("Another game is running.")
-                                                     : (thisRunning ? qsTr("Stop the running game") : "")
+                                            tooltip: win.curArchived
+                                                     ? qsTr("Archived — link a local folder first.")
+                                                     : (backend.running && !thisRunning
+                                                        ? qsTr("Another game is running.")
+                                                        : (thisRunning ? qsTr("Stop the running game") : ""))
                                             onClicked: thisRunning ? backend.stopGame() : backend.launchSelected("normal")
                                         }
 
                                         AppButton {
                                             visible: Boolean(win.curGame.translate && win.curGame.translate.enabled === "1")
-                                            enabled: !backend.running
+                                            enabled: !win.curArchived && !backend.running
                                             iconName: "globe"
                                             text: qsTr("Translate")
-                                            tooltip: backend.running ? qsTr("Stop the running game first.") : ""
+                                            tooltip: win.curArchived
+                                                     ? qsTr("Archived — link a local folder first.")
+                                                     : (backend.running ? qsTr("Stop the running game first.") : "")
                                             onClicked: backend.launchSelected("translate")
                                         }
 
                                         AppButton {
                                             objectName: "abButton"
-                                            enabled: !backend.running
+                                            enabled: !win.curArchived && !backend.running
                                             iconName: "split"
                                             text: qsTr("A/B")
-                                            tooltip: backend.running
-                                                     ? qsTr("Stop the running game first.")
-                                                     : qsTr("Launch unfiltered baseline")
+                                            tooltip: win.curArchived
+                                                     ? qsTr("Archived — link a local folder first.")
+                                                     : (backend.running
+                                                        ? qsTr("Stop the running game first.")
+                                                        : qsTr("Launch unfiltered baseline"))
                                             onClicked: backend.launchSelected("unfiltered")
                                         }
 
                                         AppButton {
                                             objectName: "folderButton"
+                                            enabled: !win.curArchived
                                             iconName: "folder"
                                             text: qsTr("Folder")
                                             onClicked: backend.openGameFolder()
@@ -814,9 +1047,40 @@ ApplicationWindow {
                                     }
                                 }
 
+                                // Archived info banner (neutral, not error)
+                                Rectangle {
+                                    visible: win.curArchived
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.rightMargin: detailPane.width < 560 ? 14 : 20
+                                    Layout.bottomMargin: 8
+                                    implicitHeight: archRow.implicitHeight + 16
+                                    radius: theme.controlRadius
+                                    color: theme.surfaceRaised
+                                    border.width: 1
+                                    border.color: theme.border
+
+                                    RowLayout {
+                                        id: archRow
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 8
+                                        AppIcon { name: "archive"; size: 15; Layout.preferredWidth: 15; Layout.preferredHeight: 15; color: theme.muted }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Archived — no local folder.")
+                                            wrapMode: Text.Wrap
+                                            font.pixelSize: theme.textSize - 2
+                                            font.weight: Font.Medium
+                                            color: theme.textSecondary
+                                        }
+                                        AppButton { text: qsTr("Link Folder…"); onClicked: backend.linkFolderToSelected() }
+                                    }
+                                }
+
                                 // Missing path warning with repair actions
                                 Rectangle {
-                                    visible: Boolean(win.curGame.pathMissing)
+                                    visible: !win.curArchived && Boolean(win.curGame.pathMissing)
                                     Layout.fillWidth: true
                                     Layout.leftMargin: detailPane.width < 560 ? 14 : 20
                                     Layout.rightMargin: detailPane.width < 560 ? 14 : 20
@@ -841,6 +1105,7 @@ ApplicationWindow {
                                             color: theme.foreground
                                         }
                                         AppButton { text: qsTr("Relocate…"); onClicked: backend.relocateSelected() }
+                                        AppButton { text: qsTr("Archive"); onClicked: backend.archiveSelectedGame(true, false) }
                                         AppButton { text: qsTr("Re-detect"); onClicked: backend.redetectSelected() }
                                         AppButton { text: qsTr("Remove"); onClicked: dialogs.openDeleteConfirm() }
                                     }
@@ -883,7 +1148,8 @@ ApplicationWindow {
                                                     { idx: 1, title: qsTr("Runner Tools") },
                                                     { idx: 2, title: qsTr("System & Translation") },
                                                     { idx: 3, title: qsTr("Logs & Command") },
-                                                    { idx: 4, title: qsTr("Memory") }
+                                                    { idx: 4, title: qsTr("Memory") },
+                                                    { idx: 5, title: qsTr("Catalog") }
                                                 ]
                                                 Item {
                                                     objectName: "detailTab_" + modelData.idx
@@ -2734,6 +3000,21 @@ ApplicationWindow {
                                                 text: qsTr("Dock Back Here")
                                                 onClicked: win.closeMemoryPopout()
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =================================================
+                            // TAB 5: Catalog (lazy-loaded)
+                            // =================================================
+                            Loader {
+                                active: win.activeTab === 5 || win.preloadTabs
+                                asynchronous: win.activeTab !== 5
+                                sourceComponent: Component {
+                                    CatalogPane {
+                                        onOpenSearchRequested: function(initialQuery) {
+                                            dialogs.openCatalogSearch(initialQuery)
                                         }
                                     }
                                 }

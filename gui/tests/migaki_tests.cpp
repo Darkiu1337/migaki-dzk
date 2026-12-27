@@ -22,6 +22,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "gamelistmodel.h"
 #include "iconprovider.h"
 #include "memoryengine.h"
 #include "memoryscanner.h"
@@ -593,7 +594,7 @@ private slots:
 
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         QVERIFY(win != nullptr);
-        QCOMPARE(backend.totalGameCount(), 3);
+        QCOMPARE(backend.totalGameCount(), 4);
 
         // Verify responsive tiling behavior at 50%-screen widths (800px and 940px):
         // every hero action button and the centered FPS cap row must stay inside window bounds.
@@ -2582,6 +2583,162 @@ private slots:
         QVERIFY(x >= -1.0 && y >= -1.0);
         QVERIFY(x + w <= win->width() + 1.0);
         QVERIFY(y + h <= win->height() + 1.0);
+        QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.isEmpty() ? "" : qmlWarnings.first().toString()));
+    }
+
+    void catalogOnlyArchiveAndLaunchGuard() {
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        Backend backend("", cfgDir.path());
+        backend.resetAddDraft();
+        backend.setAddDraftField("catalog_only", true);
+        backend.setAddDraftField("name", "Catalog Only Title");
+        backend.setAddDraftField("runner", "proton");
+        QVERIFY(backend.commitAddGame());
+
+        const QString gid = backend.selectedGid();
+        QVERIFY(!gid.isEmpty());
+        QCOMPARE(backend.selectedGame().value("pathMissing").toBool(), false);
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("archived").toString(), QString("1"));
+
+        QVERIFY(backend.updateCatalogFields({
+            {"user_status", "waiting_update"},
+            {"dev_status", "ongoing"},
+            {"rating", 5},
+            {"favorite", true},
+            {"installed_version", "v0.8"},
+            {"latest_version", "v0.9"},
+            {"developer", "Studio Alpha"},
+            {"tags", QStringList{"Mystery", "mystery", "VN"}},
+            {"notes", "Route 1 done."},
+        }));
+        QVERIFY(backend.addCatalogSource("f95zone", "https://f95zone.to/threads/sample.2013/", "Sample", "v0.9", "ongoing"));
+        QVERIFY(backend.selectedGame().value("catalog").toMap().value("update_available").toBool());
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("tags").toStringList().size(), 2);
+
+        // Cannot unarchive without linking a valid local folder.
+        QVERIFY(!backend.archiveSelectedGame(false, false));
+
+        // Archived entry must refuse launch.
+        backend.launchSelected("normal");
+        QVERIFY(!backend.running());
+
+        // Reload from disk and verify persistence.
+        Backend reloaded("", cfgDir.path());
+        reloaded.selectGame(gid);
+        const QVariantMap cat = reloaded.selectedGame().value("catalog").toMap();
+        QCOMPARE(cat.value("user_status").toString(), QString("waiting_update"));
+        QCOMPARE(cat.value("rating").toInt(), 5);
+        QCOMPARE(cat.value("notes").toString(), QString("Route 1 done."));
+        QCOMPARE(cat.value("sources").toList().size(), 1);
+    }
+
+    void catalogPrunePreservesDataAndUpscale() {
+        QTemporaryDir cfgDir;
+        QTemporaryDir gameRoot;
+        QVERIFY(cfgDir.isValid() && gameRoot.isValid());
+        const QString catFolder = gameRoot.path() + "/Cataloged";
+        const QString plainFolder = gameRoot.path() + "/Plain";
+        QVERIFY(QDir().mkpath(catFolder) && QDir().mkpath(plainFolder));
+
+        QFile fGames(cfgDir.path() + "/games.json");
+        QVERIFY(fGames.open(QIODevice::WriteOnly));
+        QJsonObject games;
+        QJsonObject catGame{
+            {"name", "Cataloged Game"}, {"runner", "rpgmaker"}, {"path", catFolder},
+            {"catalog", QJsonObject{{"archived", "0"}, {"user_status", "completed"}, {"rating", 4}, {"notes", "Great"}}},
+        };
+        QJsonObject plainGame{
+            {"name", "Plain Game"}, {"runner", "rpgmaker"}, {"path", plainFolder},
+        };
+        games.insert("cataloged", catGame);
+        games.insert("plain", plainGame);
+        fGames.write(QJsonDocument(QJsonObject{{"games", games}}).toJson());
+        fGames.close();
+
+        QFile fUp(cfgDir.path() + "/upscale.json");
+        QVERIFY(fUp.open(QIODevice::WriteOnly));
+        fUp.write(QJsonDocument(QJsonObject{
+            {"games", QJsonObject{
+                {"cataloged", QJsonObject{{"filter", "cunny"}}},
+                {"plain", QJsonObject{{"filter", "fsr"}}},
+            }},
+        }).toJson());
+        fUp.close();
+
+        // Remove both game folders on disk.
+        QVERIFY(QDir(catFolder).removeRecursively());
+        QVERIFY(QDir(plainFolder).removeRecursively());
+
+        Backend backend("", cfgDir.path());
+        backend.pruneRemovedGameFolders(true);
+
+        // Cataloged game must be auto-archived (not deleted) with upscale preserved.
+        backend.selectGame("cataloged");
+        QCOMPARE(backend.selectedGame().value("gid").toString(), QString("cataloged"));
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("archived").toString(), QString("1"));
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("notes").toString(), QString("Great"));
+        QCOMPARE(backend.selectedGame().value("pathMissing").toBool(), false);
+        QFile fUpAfter(cfgDir.path() + "/upscale.json");
+        QVERIFY(fUpAfter.open(QIODevice::ReadOnly));
+        const QJsonObject upAfter = QJsonDocument::fromJson(fUpAfter.readAll()).object().value("games").toObject();
+        QVERIFY(upAfter.contains("cataloged"));
+        QVERIFY(!upAfter.contains("plain"));
+    }
+
+    void catalogFiltersSortAndQmlLoad() {
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        Backend backend("", cfgDir.path());
+        backend.loadDemoData();
+
+        QCOMPARE(backend.totalGameCount(), 4);
+        QCOMPARE(backend.archivedCount(), 1);
+        QCOMPARE(backend.installedCount(), 3);
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+
+        backend.setAvailabilityFilter("archived");
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+        QCOMPARE(backend.gamesModel()->data(backend.gamesModel()->index(0, 0), GameListModel::GidRole).toString(),
+                 QString("crimson-manor"));
+
+        backend.clearCatalogFilters();
+        backend.setSearchQuery("RJ01014447");
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+        backend.setSearchQuery("Atelier Snow");
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+
+        backend.clearCatalogFilters();
+        backend.setUpdatesOnly(true);
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+        QCOMPARE(backend.gamesModel()->data(backend.gamesModel()->index(0, 0), GameListModel::GidRole).toString(),
+                 QString("white-album-tale"));
+
+        backend.clearCatalogFilters();
+        backend.setSortBy("rating");
+        QCOMPARE(backend.gamesModel()->data(backend.gamesModel()->index(0, 0), GameListModel::GidRole).toString(),
+                 QString("white-album-tale"));
+
+        // Verify tab 5 (CatalogPane) loads cleanly with zero QML warnings.
+        Theme theme(cfgDir.path());
+        Translator translator;
+        translator.setLanguage("pt-BR");
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        QList<QQmlError> qmlWarnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &warnings) {
+            qmlWarnings.append(warnings);
+        });
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        win->setProperty("activeTab", 5);
+        QTest::qWait(150);
+        QVERIFY2(win->findChild<QObject *>("catalogPane") != nullptr, "CatalogPane did not load on tab 5");
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.isEmpty() ? "" : qmlWarnings.first().toString()));
     }
 };

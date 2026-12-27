@@ -22,6 +22,7 @@ Item {
     property var rpgLiveEditorDialog: null
     property var rpgDecrypterDialog: null
     property var glossaryDialog: null
+    property var catalogSearchDialog: null
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
                                     || Boolean(folderScanDialog && folderScanDialog.visible)
@@ -35,6 +36,7 @@ Item {
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
                                     || Boolean(glossaryDialog && glossaryDialog.visible)
+                                    || Boolean(catalogSearchDialog && catalogSearchDialog.visible)
 
     function ensureInlineDialog(propName, comp) {
         if (!dialogs[propName])
@@ -78,8 +80,13 @@ Item {
     }
     function openSettings() {
         backend.refreshTranslateConfig()
+        backend.refreshProviderAuthStatus()
         const d = ensureInlineDialog("settingsDialog", settingsComponent)
         if (d) d.open()
+    }
+    function openCatalogSearch(initialQuery) {
+        const d = ensureDialog("catalogSearchDialog", catalogSearchComponent)
+        if (d) d.openWithQuery(initialQuery || "")
     }
     function openGlossary() {
         backend.refreshGlossary()
@@ -119,6 +126,7 @@ Item {
     }
     function closeActive() {
         if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
+        if (catalogSearchDialog && catalogSearchDialog.visible) { catalogSearchDialog.close(); return }
         if (deleteDialog && deleteDialog.visible) { deleteDialog.close(); return }
         if (rpgLiveEditorDialog && rpgLiveEditorDialog.visible) { rpgLiveEditorDialog.close(); return }
         if (rpgDecrypterDialog && rpgDecrypterDialog.visible) { rpgDecrypterDialog.close(); return }
@@ -223,20 +231,42 @@ Item {
                     objectName: "addPathField"
                     Layout.fillWidth: true
                     implicitHeight: 36
+                    enabled: !Boolean(backend.addDraft.catalog_only)
                     font.pixelSize: theme.textSize - 1
-                    placeholderText: qsTr("Path to .exe, .sh, or game folder")
+                    placeholderText: Boolean(backend.addDraft.catalog_only)
+                                     ? qsTr("No local folder (catalog only)")
+                                     : qsTr("Path to .exe, .sh, or game folder")
                     text: backend.addDraft.path || ""
                     onEditingFinished: backend.inspectAddPath(text)
                     onTextEdited: backend.setAddDraftField("path", text)
                 }
                 AppButton {
                     text: qsTr("File…")
+                    enabled: !Boolean(backend.addDraft.catalog_only)
                     onClicked: backend.browseAddFile()
                 }
                 AppButton {
                     text: qsTr("Folder…")
+                    enabled: !Boolean(backend.addDraft.catalog_only)
                     onClicked: backend.browseAddFolder()
                 }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    text: qsTr("Add to catalog only (no local folder)")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppSwitch {
+                    objectName: "addCatalogOnlySwitch"
+                    label: qsTr("Add to catalog only (no local folder)")
+                    checked: Boolean(backend.addDraft.catalog_only)
+                    onToggled: function(val) { backend.setAddDraftField("catalog_only", val) }
+                }
+                Item { Layout.fillWidth: true }
             }
 
             Rectangle {
@@ -693,6 +723,73 @@ Item {
                     onToggled: backend.updateTranslateConfig("browser_hidden", checked ? "0" : "1")
                 }
                 Item { Layout.fillWidth: true }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            Label { text: qsTr("Catalog & Providers"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.f95CookieConfigured
+                          ? qsTr("F95zone session cookie saved (mode 0600).")
+                          : qsTr("Optional F95zone session cookie for search and full metadata.")
+                    wrapMode: Text.Wrap
+                    font.pixelSize: theme.textSize - 2
+                    color: backend.f95CookieConfigured ? theme.success : theme.muted
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    AppTextField {
+                        id: f95CookieField
+                        objectName: "f95CookieField"
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        echoMode: TextInput.Password
+                        accessibleLabel: qsTr("F95zone session cookie")
+                        placeholderText: backend.f95CookieConfigured
+                                         ? qsTr("Cookie saved — paste new value to replace")
+                                         : qsTr("Paste F95zone Cookie header")
+                    }
+                    AppButton {
+                        text: qsTr("Save Cookie")
+                        enabled: f95CookieField.text.trim().length > 0
+                        onClicked: {
+                            backend.saveF95Cookie(f95CookieField.text.trim())
+                            f95CookieField.text = ""
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    AppButton {
+                        objectName: "f95TestBtn"
+                        enabled: backend.f95CookieConfigured && !backend.f95TestBusy
+                        text: backend.f95TestBusy ? qsTr("Testing…") : qsTr("Test Connection")
+                        onClicked: backend.testF95Connection()
+                    }
+                    AppButton {
+                        ghost: true
+                        enabled: backend.f95CookieConfigured
+                        text: qsTr("Clear Cookie")
+                        onClicked: {
+                            f95CookieField.text = ""
+                            backend.clearF95Cookie()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: backend.f95TestStatus.length > 0 || backend.f95TestError.length > 0
+                        elide: Text.ElideRight
+                        text: backend.f95TestError.length > 0 ? backend.f95TestError : backend.f95TestStatus
+                        font.pixelSize: theme.textSize - 2
+                        color: backend.f95TestError.length > 0 ? theme.danger : theme.success
+                    }
+                }
             }
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
@@ -1547,6 +1644,16 @@ Item {
                     onClicked: deleteDialog.close()
                 }
                 AppButton {
+                    objectName: "deleteArchiveButton"
+                    iconName: "archive"
+                    visible: !(backend.selectedGame.catalog && backend.selectedGame.catalog.archived === "1")
+                    text: qsTr("Archive")
+                    onClicked: {
+                        if (backend.archiveSelectedGame(true, false))
+                            deleteDialog.close()
+                    }
+                }
+                AppButton {
                     objectName: "deleteConfirmButton"
                     danger: true
                     text: qsTr("Remove")
@@ -1636,7 +1743,7 @@ Item {
                     { key: "S", desc: qsTr("Scan parent folder for games") },
                     { key: "/", desc: qsTr("Search library") },
                     { key: "Up / Down", desc: qsTr("Select previous / next game") },
-                    { key: "1 – 5", desc: qsTr("Switch detail section tab") },
+                    { key: "1 – 6", desc: qsTr("Switch detail section tab") },
                     { key: "D", desc: qsTr("Open System Doctor") },
                     { key: ",", desc: qsTr("Open Settings") },
                     { key: "?", desc: qsTr("Show or hide shortcuts") },
@@ -1719,5 +1826,10 @@ Item {
     Component {
         id: decrypterComponent
         RpgDecrypterDialog {}
+    }
+
+    Component {
+        id: catalogSearchComponent
+        CatalogSearchDialog {}
     }
 }

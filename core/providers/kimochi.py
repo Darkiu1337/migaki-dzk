@@ -51,9 +51,9 @@ def parse_kimochi_html(page_html: str, url: str) -> dict | None:
         return None
     meta: dict[str, str] = {}
     for k1, k2, v1, v2 in _META_PROP_RE.findall(page_html):
-        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 if k1 else v2).strip()))
+        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 or v2).strip()))
     for v1, v2, k1, k2 in _META_REV_RE.findall(page_html):
-        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 if v1 else v2).strip()))
+        meta.setdefault((k1 or k2).strip().lower(), html.unescape((v1 or v2).strip()))
 
     title = meta.get("og:title") or ""
     if not title:

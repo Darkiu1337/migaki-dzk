@@ -17,6 +17,8 @@
     <file>RpgDecrypterDialog.qml</file>
     <file>MemoryScannerPane.qml</file>
     <file>MemoryPopoutWindow.qml</file>
+    <file>CatalogPane.qml</file>
+    <file>CatalogSearchDialog.qml</file>
     <file>migaki.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/pt-BR.json</file>

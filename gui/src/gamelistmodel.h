@@ -20,6 +20,18 @@ struct GameRow {
     bool translateOn = false;
     bool running = false;
     bool missing = false;
+    bool archived = false;
+    QString userStatus;
+    QString devStatus;
+    bool favorite = false;
+    int rating = 0;
+    bool updateAvailable = false;
+    QString installedVersion;
+    QString latestVersion;
+    QString cover;
+    QString developer;
+    QString addedAt;
+    QStringList tags;
 
     bool operator==(const GameRow &o) const {
         return gid == o.gid
@@ -34,7 +46,19 @@ struct GameRow {
             && upscaleOn == o.upscaleOn
             && translateOn == o.translateOn
             && running == o.running
-            && missing == o.missing;
+            && missing == o.missing
+            && archived == o.archived
+            && userStatus == o.userStatus
+            && devStatus == o.devStatus
+            && favorite == o.favorite
+            && rating == o.rating
+            && updateAvailable == o.updateAvailable
+            && installedVersion == o.installedVersion
+            && latestVersion == o.latestVersion
+            && cover == o.cover
+            && developer == o.developer
+            && addedAt == o.addedAt
+            && tags == o.tags;
     }
 };
 
@@ -60,6 +84,18 @@ public:
         TranslateOnRole,
         RunningRole,
         MissingRole,
+        ArchivedRole,
+        UserStatusRole,
+        DevStatusRole,
+        FavoriteRole,
+        RatingRole,
+        UpdateAvailableRole,
+        InstalledVersionRole,
+        LatestVersionRole,
+        CoverRole,
+        DeveloperRole,
+        AddedAtRole,
+        TagsRole,
     };
 
     explicit GameListModel(QObject *parent = nullptr);

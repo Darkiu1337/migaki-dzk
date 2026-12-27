@@ -173,6 +173,8 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
         self.assertEqual(k["version"], "v0.5")
         self.assertEqual(k["extra"]["dlsite_code"], "RJ01099999")
         self.assertIsNone(kimochi.parse_kimochi_html("<title>Just a moment...</title>", "https://kimochi.info/x/"))
+        mixed = kimochi.parse_kimochi_html("<meta property=\"og:title\" content='Mixed Quote Title'>", "https://kimochi.info/m/")
+        self.assertEqual(mixed["title"], "Mixed Quote Title")
 
     def test_f95zone_checker_latest_and_403(self):
         self.assertEqual(f95zone.parse_thread_id("https://f95zone.to/threads/my-game.2013/"), "2013")
@@ -209,6 +211,8 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
                 base.validate_https_url("https://example.com:99999/a.png")
             with self.assertRaises(base.ProviderError):
                 base.validate_https_url("https://100.64.0.1/a.png")
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("https://[64:ff9b::127.0.0.1]/a.png")
             with self.assertRaises(base.ProviderError):
                 base.validate_https_url("https://127.0.0.1/secret.png")
             with self.assertRaises(base.ProviderError):
@@ -323,7 +327,8 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(env["MIGAKI_PROVIDER_AUTH_JSON"]).st_mode), 0o600)
             # Request 3 adds catalog-only archived entry
             self.assertTrue(by_id[3]["ok"])
-            saved = json.loads(open(env["MIGAKI_GAMES_JSON"], encoding="utf-8").read())["games"]
+            with open(env["MIGAKI_GAMES_JSON"], encoding="utf-8") as gf:
+                saved = json.load(gf)["games"]
             self.assertEqual(saved["catonly"]["catalog"]["archived"], "1")
 
 

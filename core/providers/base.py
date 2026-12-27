@@ -97,7 +97,7 @@ def normalize_result(
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
         ip_obj = ip_obj.ipv4_mapped
-    return (not ip_obj.is_global) or ip_obj.is_multicast
+    return (not ip_obj.is_global) or ip_obj.is_multicast or ip_obj.is_reserved
 
 
 def validate_https_url(url: str, *, resolve_dns: bool = True) -> urllib.parse.SplitResult:

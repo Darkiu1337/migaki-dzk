@@ -70,6 +70,25 @@ class Backend : public QObject {
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY previewChanged)
     Q_PROPERTY(bool previewActive READ previewActive WRITE setPreviewActive NOTIFY previewActiveChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchChanged)
+    Q_PROPERTY(QString availabilityFilter READ availabilityFilter WRITE setAvailabilityFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QString userStatusFilter READ userStatusFilter WRITE setUserStatusFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QString devStatusFilter READ devStatusFilter WRITE setDevStatusFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(bool favoriteOnly READ favoriteOnly WRITE setFavoriteOnly NOTIFY catalogFilterChanged)
+    Q_PROPERTY(bool updatesOnly READ updatesOnly WRITE setUpdatesOnly NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QString sortBy READ sortBy WRITE setSortBy NOTIFY catalogFilterChanged)
+    Q_PROPERTY(int activeFilterCount READ activeFilterCount NOTIFY catalogFilterChanged)
+    Q_PROPERTY(int installedCount READ installedCount NOTIFY gamesChanged)
+    Q_PROPERTY(int archivedCount READ archivedCount NOTIFY gamesChanged)
+    Q_PROPERTY(int updatesAvailableCount READ updatesAvailableCount NOTIFY gamesChanged)
+    Q_PROPERTY(bool catalogSearchBusy READ catalogSearchBusy NOTIFY catalogSearchChanged)
+    Q_PROPERTY(QVariantList catalogSearchResults READ catalogSearchResults NOTIFY catalogSearchChanged)
+    Q_PROPERTY(QString catalogSearchError READ catalogSearchError NOTIFY catalogSearchChanged)
+    Q_PROPERTY(bool catalogLocalBusy READ catalogLocalBusy NOTIFY catalogStateChanged)
+    Q_PROPERTY(bool catalogUpdatesBusy READ catalogUpdatesBusy NOTIFY catalogStateChanged)
+    Q_PROPERTY(bool f95CookieConfigured READ f95CookieConfigured NOTIFY providerAuthChanged)
+    Q_PROPERTY(bool f95TestBusy READ f95TestBusy NOTIFY providerAuthChanged)
+    Q_PROPERTY(QString f95TestStatus READ f95TestStatus NOTIFY providerAuthChanged)
+    Q_PROPERTY(QString f95TestError READ f95TestError NOTIFY providerAuthChanged)
     Q_PROPERTY(bool doctorRunning READ doctorRunning NOTIFY doctorChanged)
     Q_PROPERTY(QVariantList doctorRows READ doctorRows NOTIFY doctorChanged)
     Q_PROPERTY(QVariantList liveThreads READ liveThreads NOTIFY threadsChanged)
@@ -137,6 +156,25 @@ public:
     QString commandPreview() const { return m_commandPreview; }
     bool previewActive() const { return m_previewActive; }
     QString searchQuery() const { return m_searchQuery; }
+    QString availabilityFilter() const { return m_availabilityFilter; }
+    QString userStatusFilter() const { return m_userStatusFilter; }
+    QString devStatusFilter() const { return m_devStatusFilter; }
+    bool favoriteOnly() const { return m_favoriteOnly; }
+    bool updatesOnly() const { return m_updatesOnly; }
+    QString sortBy() const { return m_sortBy; }
+    int activeFilterCount() const;
+    int installedCount() const { return m_installedCount; }
+    int archivedCount() const { return m_archivedCount; }
+    int updatesAvailableCount() const { return m_updatesAvailableCount; }
+    bool catalogSearchBusy() const { return m_catalogSearchBusy; }
+    QVariantList catalogSearchResults() const { return m_catalogSearchResults; }
+    QString catalogSearchError() const { return m_catalogSearchError; }
+    bool catalogLocalBusy() const { return m_catalogLocalBusy; }
+    bool catalogUpdatesBusy() const { return m_catalogUpdatesBusy; }
+    bool f95CookieConfigured() const { return m_f95CookieConfigured; }
+    bool f95TestBusy() const { return m_f95TestBusy; }
+    QString f95TestStatus() const { return m_f95TestStatus; }
+    QString f95TestError() const { return m_f95TestError; }
     bool doctorRunning() const { return m_doctorProc != nullptr; }
     QVariantList doctorRows() const { return m_doctorRows; }
     QVariantList liveThreads() const { return m_liveThreads; }
@@ -150,6 +188,35 @@ public:
 
     void setSearchQuery(const QString &query);
     void setPreviewActive(bool active);
+    void setAvailabilityFilter(const QString &filter);
+    void setUserStatusFilter(const QString &status);
+    void setDevStatusFilter(const QString &status);
+    void setFavoriteOnly(bool enabled);
+    void setUpdatesOnly(bool enabled);
+    void setSortBy(const QString &sort);
+    Q_INVOKABLE void clearCatalogFilters();
+
+    Q_INVOKABLE bool updateCatalogField(const QString &field, const QVariant &value);
+    Q_INVOKABLE bool updateCatalogFields(const QVariantMap &fields);
+    Q_INVOKABLE bool archiveSelectedGame(bool archived = true, bool clearPath = false);
+    Q_INVOKABLE void linkFolderToSelected();
+    Q_INVOKABLE bool markInstalledVersionCurrent();
+    Q_INVOKABLE bool addCatalogSource(const QString &provider, const QString &idOrUrl,
+                                        const QString &title = {}, const QString &version = {},
+                                        const QString &devStatus = {});
+    Q_INVOKABLE bool removeCatalogSource(int index);
+    Q_INVOKABLE void detectLocalCatalog();
+    Q_INVOKABLE void browseCatalogCover();
+    Q_INVOKABLE void promoteCoverToIcon(const QString &coverPath = {});
+    Q_INVOKABLE void searchCatalogMetadata(const QString &query, const QStringList &providers);
+    Q_INVOKABLE void lookupCatalogMetadata(const QString &ref, const QString &provider = {});
+    Q_INVOKABLE void cancelCatalogSearch();
+    Q_INVOKABLE void applyCatalogMetadata(const QVariantMap &candidate, const QVariantMap &options);
+    Q_INVOKABLE void checkCatalogUpdates(const QString &gid = {});
+    Q_INVOKABLE void refreshProviderAuthStatus();
+    Q_INVOKABLE void saveF95Cookie(const QString &cookie);
+    Q_INVOKABLE void clearF95Cookie();
+    Q_INVOKABLE void testF95Connection();
 
     Q_INVOKABLE void selectGame(const QString &gid);
     Q_INVOKABLE void selectIndex(int row);
@@ -270,6 +337,10 @@ signals:
     void previewChanged();
     void previewActiveChanged();
     void searchChanged();
+    void catalogFilterChanged();
+    void catalogSearchChanged();
+    void catalogStateChanged();
+    void providerAuthChanged();
     void doctorChanged();
     void threadsChanged();
     void promptChanged();
@@ -339,6 +410,7 @@ private:
     void onCoreWorkerReadyRead();
     void failPendingCoreReqs(const QString &reason);
     void runCoreJson(const QStringList &args, JsonCallback cb);
+    void runCoreJsonWithStdin(const QStringList &args, const QString &stdinData, JsonCallback cb);
     void probeSystemAsync();
     void fetchMissingIcons();
     void scheduleSelectionRefresh();
@@ -353,6 +425,7 @@ private:
     QString m_repoRoot;
     QString m_configDir;
     QString m_iconCacheDir;
+    QString m_coversDir;
     FilePicker *m_picker = nullptr;
     GameListModel *m_gamesModel = nullptr;
     bool m_demoMode = false;
@@ -423,6 +496,25 @@ private:
     bool m_gamescopeInstalled = false;
 
     QString m_searchQuery;
+    QString m_availabilityFilter = "all";
+    QString m_userStatusFilter = "all";
+    QString m_devStatusFilter = "all";
+    bool m_favoriteOnly = false;
+    bool m_updatesOnly = false;
+    QString m_sortBy = "name";
+    int m_installedCount = 0;
+    int m_archivedCount = 0;
+    int m_updatesAvailableCount = 0;
+    bool m_catalogSearchBusy = false;
+    QVariantList m_catalogSearchResults;
+    QString m_catalogSearchError;
+    int m_catalogSearchReqId = 0;
+    bool m_catalogLocalBusy = false;
+    bool m_catalogUpdatesBusy = false;
+    bool m_f95CookieConfigured = false;
+    bool m_f95TestBusy = false;
+    QString m_f95TestStatus;
+    QString m_f95TestError;
     QString m_statusText;
     mutable QString m_logText;
     mutable bool m_logDirty = false;
