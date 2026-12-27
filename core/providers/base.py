@@ -18,10 +18,18 @@ _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 class ProviderError(RuntimeError):
     """Raised when a metadata provider request or parse fails."""
 
-    def __init__(self, message: str, *, provider: str = "", status_code: int = 0):
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider: str = "",
+        status_code: int = 0,
+        retry_after: float | None = None,
+    ):
         super().__init__(message)
         self.provider = provider
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -234,10 +242,21 @@ def safe_http_request(
                     err_data = b""
                 if status in allowed_statuses:
                     return status, resp_headers, err_data, cur_url
+                retry_after = None
+                if status == 429:
+                    raw_ra = resp_headers.get("retry-after", "").strip()
+                    if raw_ra:
+                        try:
+                            parsed_ra = float(raw_ra)
+                            if parsed_ra > 0:
+                                retry_after = parsed_ra
+                        except ValueError:
+                            retry_after = None
                 raise ProviderError(
                     f"HTTP {status}",
                     provider=provider,
                     status_code=status,
+                    retry_after=retry_after,
                 ) from exc
             finally:
                 try:

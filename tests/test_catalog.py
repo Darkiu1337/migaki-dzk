@@ -588,7 +588,7 @@ class CatalogAutoEnrichTests(unittest.TestCase):
                     "synced_at": "2026-12-27T00:00:00Z", "extra": {},
                 }
                 ryuu_called = []
-                def _f95_search(self, q, limit=8):
+                def _f95_search(self, q, limit=8, **_kw):
                     if "crimson" in q.lower():
                         return [f95_search_hit]
                     return []
@@ -695,7 +695,8 @@ class CatalogAutoEnrichTests(unittest.TestCase):
                     return {"status": "ok", "msg": {"data": [{"thread_id": 1, "title": "Hit"}]}}
                 return {"status": "ok", "msg": {"data": []}}
 
-            with mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+            with mock.patch.object(f95zone, "F95_MIN_INTERVAL", 0.0), \
+                 mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
                  mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_json):
                 res = f95zone.F95zoneProvider().search(query, limit=30)
             return res, calls
@@ -728,11 +729,65 @@ class CatalogAutoEnrichTests(unittest.TestCase):
             err_calls.append(url)
             raise base.ProviderError("HTTP 403", provider="f95zone", status_code=403)
 
-        with mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+        with mock.patch.object(f95zone, "F95_MIN_INTERVAL", 0.0), \
+             mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
              mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_403):
             with self.assertRaises(base.ProviderError):
                 f95zone.F95zoneProvider().search("summertimesaga")
         self.assertEqual(len(err_calls), 1)
+
+        # allow_fallback=False performs exactly 1 request.
+        no_fb_calls = []
+
+        def _fake_empty(url, **_kw):
+            no_fb_calls.append(url)
+            return {"status": "ok", "msg": {"data": []}}
+
+        with mock.patch.object(f95zone, "F95_MIN_INTERVAL", 0.0), \
+             mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+             mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_empty):
+            self.assertEqual(f95zone.F95zoneProvider().search("summertimesaga", allow_fallback=False), [])
+        self.assertEqual(len(no_fb_calls), 1)
+
+        # HTTP 429 raises helpful message without fallback retries (and respects retry_after field).
+        rl_calls = []
+
+        def _fake_429(url, **_kw):
+            rl_calls.append(url)
+            raise base.ProviderError("HTTP 429", provider="f95zone", status_code=429, retry_after=12.0)
+
+        with mock.patch.object(f95zone, "F95_MIN_INTERVAL", 0.0), \
+             mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+             mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_429):
+            with self.assertRaises(base.ProviderError) as ctx:
+                f95zone.F95zoneProvider().search("summertimesaga")
+            self.assertEqual(ctx.exception.status_code, 429)
+            self.assertEqual(ctx.exception.retry_after, 12.0)
+            self.assertIn("rate limit", str(ctx.exception).lower())
+        self.assertEqual(len(rl_calls), 1)
+
+    def test_summary_keeps_errors_when_detected_version_present(self):
+        from core import catalog_enrich
+        with tempfile.TemporaryDirectory() as tmp:
+            games_file = os.path.join(tmp, "games.json")
+            auth_file = os.path.join(tmp, "provider_auth.json")
+            with mock.patch.dict(os.environ, {"MIGAKI_PROVIDER_AUTH_JSON": auth_file}), \
+                 mock.patch.object(paths, "GAMES_JSON", games_file):
+                auth.set_provider_cookie("f95zone", "xf_session=tok")
+                store.save_games({
+                    "rl-game": {"name": "Cool Game v1.0", "runner": "proton", "path": ""},
+                })
+                with mock.patch.object(f95zone, "F95_MIN_INTERVAL", 0.0), \
+                     mock.patch.object(
+                         f95zone.F95zoneProvider,
+                         "search",
+                         side_effect=base.ProviderError("F95zone rate limit reached (HTTP 429).", provider="f95zone", status_code=429),
+                     ), \
+                     mock.patch.object(ryuugames.RyuugamesProvider, "search", return_value=[]):
+                    rep = catalog_enrich.enrich_games(dry_run=True, rate_delay=0.0)
+                item = rep["items"][0]
+                self.assertFalse(item["matched"])
+                self.assertIn("429", item.get("errors", {}).get("f95zone", ""))
 
     def test_clean_title_fixes_and_renpy_log_title(self):
         self.assertEqual(catalog_local._clean_title("Maji-iki_0.530"), "Maji-iki")

@@ -10,6 +10,8 @@ never fetched or bypassed.
 from __future__ import annotations
 
 import re
+import threading
+import time
 import urllib.parse
 
 from . import auth
@@ -25,6 +27,10 @@ F95_CHECKER_URL = "https://f95zone.to/sam/checker.php"
 F95_LATEST_URL = "https://f95zone.to/sam/latest_alpha/latest_data.php"
 F95_LATEST_REFERER = "https://f95zone.to/sam/latest_alpha/"
 CHECKER_CHUNK_SIZE = 50
+F95_MIN_INTERVAL = 0.75
+
+_F95_RATE_LOCK = threading.Lock()
+_F95_LAST_REQ = 0.0
 
 _THREAD_URL_RE = re.compile(r"f95zone\.to/threads/(?:[^/?#]*\.)?(\d+)", re.IGNORECASE)
 
@@ -260,23 +266,46 @@ class F95zoneProvider(MetadataProvider):
             merged.update(parse_checker_payload(data))
         return merged
 
+    def _pace_request(self) -> None:
+        global _F95_LAST_REQ
+        if F95_MIN_INTERVAL <= 0:
+            return
+        with _F95_RATE_LOCK:
+            now = time.monotonic()
+            wait = F95_MIN_INTERVAL - (now - _F95_LAST_REQ)
+            if wait > 0:
+                time.sleep(wait)
+            _F95_LAST_REQ = time.monotonic()
+
     def _latest_query(self, params: dict) -> list[dict]:
         headers = self._auth_headers()
         qs = urllib.parse.urlencode(params)
-        try:
-            payload = safe_http_json(
-                f"{F95_LATEST_URL}?{qs}",
-                headers=headers,
-                provider=self.id,
-            )
-        except ProviderError as exc:
-            if exc.status_code in (401, 403):
-                raise ProviderError(
-                    "F95zone session expired. Update the cookie in Settings.",
-                    provider=self.id,
-                    status_code=exc.status_code,
-                ) from exc
-            raise
+        url = f"{F95_LATEST_URL}?{qs}"
+        payload = None
+        for attempt in range(2):
+            self._pace_request()
+            try:
+                payload = safe_http_json(url, headers=headers, provider=self.id)
+                break
+            except ProviderError as exc:
+                if exc.status_code in (401, 403):
+                    raise ProviderError(
+                        "F95zone session expired. Update the cookie in Settings.",
+                        provider=self.id,
+                        status_code=exc.status_code,
+                    ) from exc
+                if exc.status_code == 429:
+                    if attempt == 0 and F95_MIN_INTERVAL > 0:
+                        wait = min(max(exc.retry_after or 5.0, 2.0), 30.0)
+                        time.sleep(wait)
+                        continue
+                    raise ProviderError(
+                        "F95zone rate limit reached (HTTP 429). Try again in a minute.",
+                        provider=self.id,
+                        status_code=429,
+                        retry_after=exc.retry_after,
+                    ) from exc
+                raise
         if not isinstance(payload, dict):
             return []
         if payload.get("status") != "ok":
@@ -294,7 +323,7 @@ class F95zoneProvider(MetadataProvider):
             return []
         return [parse_f95_latest_item(item) for item in rows if isinstance(item, dict)]
 
-    def search(self, query: str, limit: int = 8) -> list[dict]:
+    def search(self, query: str, limit: int = 8, *, allow_fallback: bool = True) -> list[dict]:
         q = str(query or "").strip()
         if not q:
             return []
@@ -308,7 +337,7 @@ class F95zoneProvider(MetadataProvider):
             "rows": 30,
             "sort": "likes",
         })
-        if not rows and tokens:
+        if allow_fallback and not rows and tokens:
             for fb in _f95_fallback_queries(tokens, primary):
                 rows = self._latest_query({
                     "cmd": "list",

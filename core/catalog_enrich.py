@@ -268,8 +268,20 @@ def resolve_best_metadata(
                 if not f95_has_cookie:
                     notes.append("f95zone_no_cookie")
                     continue
-                for q in search_queries[:3]:
-                    hits = prov.search(q, limit=30)
+                f95_queries: list[str] = []
+                seen_sanitized: set[tuple[str, ...]] = set()
+                for q in search_queries:
+                    toks = f95zone.sanitize_f95_query(q)
+                    if not toks:
+                        continue
+                    key = tuple(t.lower() for t in toks)
+                    if key not in seen_sanitized:
+                        seen_sanitized.add(key)
+                        f95_queries.append(q)
+                    if len(f95_queries) >= 2:
+                        break
+                for qi, q in enumerate(f95_queries):
+                    hits = prov.search(q, limit=30, allow_fallback=(qi == 0))
                     best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
                     if best:
                         return {"match": best, "score": sc, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": best.get("version", "")}
@@ -572,6 +584,8 @@ def enrich_games(
         )
         summary["matched"] = match is not None
         summary["score"] = res.get("score", 0.0)
+        if res.get("errors"):
+            summary["errors"] = res["errors"]
         if match is not None:
             matched += 1
             prov = summary["provider"]
@@ -604,6 +618,10 @@ def enrich_games(
                 summary["save_error"] = save_err[0]
 
         items.append(summary)
+        if rate_delay > 0 and idx + 1 < len(targets):
+            f95_err = str((res.get("errors") or {}).get("f95zone") or "")
+            if "429" in f95_err:
+                time.sleep(max(rate_delay, 5.0))
 
     return {
         "ok": True,
