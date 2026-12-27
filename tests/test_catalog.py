@@ -265,6 +265,8 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
             with mock.patch.object(base._NO_REDIRECT_OPENER, "open", side_effect=_bad_redir):
                 with self.assertRaises(base.ProviderError):
                     base.safe_http_request("https://93.184.216.34/start.png")
+            # Release mock HTTPError refs cleanly so unittest reports no ResourceWarning.
+            del _fake_open, _bad_redir
 
             # Reject SVG MIME and PNG MIME with bogus magic bytes
             with mock.patch.object(covers, "safe_http_request", return_value=(200, {"content-type": "image/svg+xml"}, b"<svg/>", "https://example.com/x.svg")):

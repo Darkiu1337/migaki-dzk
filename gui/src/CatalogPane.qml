@@ -72,9 +72,17 @@ Item {
         return false
     }
 
+    function flushNotes() {
+        notesTimer.stop()
+        if (!pane.loadingFields && pane.notesGid) {
+            backend.updateCatalogFieldForGid(pane.notesGid, "notes", pane.notesDraft)
+        }
+    }
+
     onCurGameChanged: {
         if ((curGame.gid || "") !== notesGid) {
-            notesTimer.stop()
+            if (notesTimer.running)
+                flushNotes()
             syncDrafts()
         } else if (!notesArea.activeFocus && !synopsisArea.activeFocus) {
             syncDrafts()
@@ -87,8 +95,8 @@ Item {
         interval: 600
         repeat: false
         onTriggered: {
-            if (!pane.loadingFields && pane.notesGid && pane.notesGid === (backend.selectedGid || ""))
-                backend.updateCatalogField("notes", pane.notesDraft)
+            if (!pane.loadingFields && pane.notesGid)
+                backend.updateCatalogFieldForGid(pane.notesGid, "notes", pane.notesDraft)
         }
     }
 
@@ -425,8 +433,7 @@ Item {
                                         }
                                         onActiveFocusChanged: {
                                             if (!activeFocus && notesTimer.running) {
-                                                notesTimer.stop()
-                                                backend.updateCatalogField("notes", pane.notesDraft)
+                                                pane.flushNotes()
                                             }
                                         }
                                     }
@@ -590,7 +597,11 @@ Item {
                                 placeholderText: "v1.0"
                                 text: pane.instVerDraft
                                 onTextEdited: pane.instVerDraft = text
-                                onEditingFinished: backend.updateCatalogField("installed_version", pane.instVerDraft.trim())
+                                onEditingFinished: {
+                                    const v = pane.instVerDraft.trim()
+                                    if (v !== (pane.cat.installed_version || ""))
+                                        backend.updateCatalogField("installed_version", v)
+                                }
                             }
                             AppTextField {
                                 Layout.fillWidth: true
@@ -599,7 +610,11 @@ Item {
                                 placeholderText: "v1.1"
                                 text: pane.latVerDraft
                                 onTextEdited: pane.latVerDraft = text
-                                onEditingFinished: backend.updateCatalogField("latest_version", pane.latVerDraft.trim())
+                                onEditingFinished: {
+                                    const v = pane.latVerDraft.trim()
+                                    if (v !== (pane.cat.latest_version || ""))
+                                        backend.updateCatalogField("latest_version", v)
+                                }
                             }
                         }
 
@@ -646,7 +661,11 @@ Item {
                                 accessibleLabel: qsTr("Developer")
                                 text: pane.devDraft
                                 onTextEdited: pane.devDraft = text
-                                onEditingFinished: backend.updateCatalogField("developer", pane.devDraft.trim())
+                                onEditingFinished: {
+                                    const v = pane.devDraft.trim()
+                                    if (v !== (pane.cat.developer || ""))
+                                        backend.updateCatalogField("developer", v)
+                                }
                             }
 
                             Label { text: qsTr("Release Date"); font.pixelSize: theme.textSize - 2; color: theme.muted }
@@ -658,7 +677,11 @@ Item {
                                 placeholderText: "YYYY-MM-DD"
                                 text: pane.relDateDraft
                                 onTextEdited: pane.relDateDraft = text
-                                onEditingFinished: backend.updateCatalogField("release_date", pane.relDateDraft.trim())
+                                onEditingFinished: {
+                                    const v = pane.relDateDraft.trim()
+                                    if (v !== (pane.cat.release_date || ""))
+                                        backend.updateCatalogField("release_date", v)
+                                }
                             }
                             AppTextField {
                                 Layout.fillWidth: true
@@ -667,7 +690,11 @@ Item {
                                 placeholderText: "YYYY-MM-DD"
                                 text: pane.updDateDraft
                                 onTextEdited: pane.updDateDraft = text
-                                onEditingFinished: backend.updateCatalogField("updated_date", pane.updDateDraft.trim())
+                                onEditingFinished: {
+                                    const v = pane.updDateDraft.trim()
+                                    if (v !== (pane.cat.updated_date || ""))
+                                        backend.updateCatalogField("updated_date", v)
+                                }
                             }
                         }
 
@@ -702,7 +729,12 @@ Item {
                                         background: null
                                         text: pane.synopsisDraft
                                         onTextChanged: if (!pane.loadingFields) pane.synopsisDraft = text
-                                        onActiveFocusChanged: if (!activeFocus) backend.updateCatalogField("synopsis", pane.synopsisDraft)
+                                        onActiveFocusChanged: {
+                                            if (!activeFocus && !pane.loadingFields && pane.notesGid
+                                                && pane.synopsisDraft !== (pane.cat.synopsis || "")) {
+                                                backend.updateCatalogFieldForGid(pane.notesGid, "synopsis", pane.synopsisDraft)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -796,10 +828,14 @@ Item {
 
                                 AppButton {
                                     compact: true
-                                    visible: Boolean(modelData.url && modelData.url.length > 0)
+                                    visible: /^https?:\/\//i.test(String(modelData.url || ""))
                                     iconName: "external-link"
                                     text: qsTr("Open")
-                                    onClicked: Qt.openUrlExternally(modelData.url)
+                                    onClicked: {
+                                        const u = String(modelData.url || "")
+                                        if (/^https?:\/\//i.test(u))
+                                            Qt.openUrlExternally(u)
+                                    }
                                 }
                                 AppButton {
                                     compact: true

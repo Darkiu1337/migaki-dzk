@@ -308,7 +308,7 @@ QString runnerBadge(const QString &runner) {
 
 } // namespace
 
-Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *picker, QObject *parent)
+Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *picker, QObject *parent, bool demoMode)
     : QObject(parent),
       m_repoRoot(repoRoot.isEmpty() ? resolveRepoRoot() : repoRoot),
       m_configDir(configDir.isEmpty() ? QDir::homePath() + "/.config/migaki" : configDir),
@@ -320,6 +320,9 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
                       : (QDir::homePath() + "/.cache/migaki/covers")),
       m_picker(picker),
       m_gamesModel(new GameListModel(this)),
+      m_demoMode(demoMode || (qEnvironmentVariableIsSet("MIGAKI_DEMO")
+                              && !qEnvironmentVariable("MIGAKI_DEMO").trimmed().isEmpty()
+                              && qEnvironmentVariable("MIGAKI_DEMO").trimmed() != "0")),
       m_statusText(tr("Idle")) {
     m_gpus = QStringList{"auto (discrete GPU preferred)"};
     m_protons = QVariantList{
@@ -417,9 +420,10 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     loadCatalogDefaults();
     resetAddDraft();
     resetFolderScan();
-    loadStores();
+    if (!m_demoMode)
+        loadStores();
     setupWatcher();
-    if (!m_demoMode && !qEnvironmentVariableIsSet("MIGAKI_DEMO") && m_corruptPaths.isEmpty())
+    if (!m_demoMode && m_corruptPaths.isEmpty())
         pruneRemovedGameFolders(false);
     setupGameDirWatcher();
     refreshTranslateConfig();
@@ -1385,9 +1389,16 @@ QVariantMap Backend::buildSelectedGameMap() const {
     const QString latVer = catMap.value("latest_version").toString();
     catMap.insert("update_available", catalogVersionsDiffer(instVer, latVer));
     const QString coverPath = catMap.value("cover").toString();
-    catMap.insert("coverUrl", (!coverPath.isEmpty() && QFileInfo::exists(coverPath))
-                                  ? QUrl::fromLocalFile(coverPath).toString()
-                                  : QString());
+    QString coverUrl;
+    if (!coverPath.isEmpty()) {
+        const QFileInfo cfi(coverPath);
+        if (cfi.exists()) {
+            coverUrl = QUrl::fromLocalFile(coverPath).toString()
+                       + QStringLiteral("?t=")
+                       + QString::number(cfi.lastModified().toMSecsSinceEpoch());
+        }
+    }
+    catMap.insert("coverUrl", coverUrl);
     m.insert("catalog", catMap);
 
     QVariantMap trMap = g.value("translate").toObject().toVariantMap();
@@ -1787,7 +1798,8 @@ bool Backend::updateFields(const QVariantMap &fields) {
         const QString &field = it.key();
         g.insert(field, QJsonValue::fromVariant(it.value()));
         if (field == "name" || field == "runner" || field == "path"
-            || field == "variant" || field == "shaders" || field == "upscale") {
+            || field == "variant" || field == "shaders" || field == "upscale"
+            || field == "catalog") {
             sidebarChanged = true;
         }
         if (field == "path" || field == "runner")
@@ -5087,17 +5099,24 @@ void Backend::clearCatalogFilters() {
 }
 
 bool Backend::updateCatalogField(const QString &field, const QVariant &value) {
+    return updateCatalogFieldForGid(m_selectedGid, field, value);
+}
+
+bool Backend::updateCatalogFieldForGid(const QString &gid, const QString &field, const QVariant &value) {
     QVariantMap m;
     m.insert(field, value);
-    return updateCatalogFields(m);
+    return updateCatalogFieldsForGid(gid, m);
 }
 
 bool Backend::updateCatalogFields(const QVariantMap &fields) {
+    return updateCatalogFieldsForGid(m_selectedGid, fields);
+}
+
+bool Backend::updateCatalogFieldsForGid(const QString &gid, const QVariantMap &fields) {
     if (fields.isEmpty())
         return true;
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
+    if (gid.isEmpty() || !m_games.contains(gid))
         return false;
-    const QString gid = m_selectedGid;
     StateFileLock gamesLock;
     QString lockErr;
     if (!m_demoMode) {
@@ -5367,12 +5386,17 @@ void Backend::browseCatalogCover() {
         rememberBrowseDir(picked);
         QDir().mkpath(m_coversDir);
         const QString dst = m_coversDir + "/" + gid + "-cover." + ext;
-        QFile::remove(dst);
+        for (const QString &oldExt : {QStringLiteral("png"), QStringLiteral("jpg"),
+                                      QStringLiteral("jpeg"), QStringLiteral("webp")}) {
+            const QString oldPath = m_coversDir + "/" + gid + "-cover." + oldExt;
+            if (QFileInfo::exists(oldPath))
+                QFile::remove(oldPath);
+        }
         if (!QFile::copy(picked, dst)) {
             showToast(tr("Could not copy cover image."), true);
             return;
         }
-        updateCatalogField("cover", dst);
+        updateCatalogFieldForGid(gid, "cover", dst);
         showToast(tr("Cover updated."));
     });
 }
@@ -5535,9 +5559,9 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
         catUpdates.insert("latest_version", version);
     if (applyDev && !developer.isEmpty())
         catUpdates.insert("developer", developer);
-    if (!relDate.isEmpty())
+    if ((applyDevStatus || applyVersion) && !relDate.isEmpty())
         catUpdates.insert("release_date", relDate);
-    if (!updDate.isEmpty())
+    if ((applyDevStatus || applyVersion) && !updDate.isEmpty())
         catUpdates.insert("updated_date", updDate);
     if (applySynopsis && !synopsis.isEmpty())
         catUpdates.insert("synopsis", synopsis);
@@ -5555,7 +5579,7 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
     if (applyTitle && !title.isEmpty())
         updateField("name", title);
     if (!catUpdates.isEmpty())
-        updateCatalogFields(catUpdates);
+        updateCatalogFieldsForGid(gid, catUpdates);
     if (!srcId.isEmpty() || !srcUrl.isEmpty())
         addCatalogSource(prov, !srcUrl.isEmpty() ? srcUrl : srcId, title, version, devStatus);
 
@@ -5568,10 +5592,11 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
             const QString localCover = obj.value("cover").toString().trimmed();
             if (localCover.isEmpty())
                 return;
-            if (m_selectedGid == gid) {
-                updateCatalogField("cover", localCover);
-                if (promoteIcon)
+            if (m_games.contains(gid)) {
+                updateCatalogFieldForGid(gid, "cover", localCover);
+                if (promoteIcon && m_selectedGid == gid)
                     promoteCoverToIcon(localCover);
+                showToast(tr("Metadata applied."));
             }
         });
     } else {

@@ -734,7 +734,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     text: backend.f95CookieConfigured
-                          ? qsTr("F95zone session cookie saved (mode 0600).")
+                          ? qsTr("F95zone session cookie saved.")
                           : qsTr("Optional F95zone session cookie for search and full metadata.")
                     wrapMode: Text.Wrap
                     font.pixelSize: theme.textSize - 2

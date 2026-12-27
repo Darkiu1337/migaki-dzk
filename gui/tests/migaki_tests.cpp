@@ -2631,6 +2631,24 @@ private slots:
         QCOMPARE(cat.value("rating").toInt(), 5);
         QCOMPARE(cat.value("notes").toString(), QString("Route 1 done."));
         QCOMPARE(cat.value("sources").toList().size(), 1);
+
+        // Archiving an installed game with clearPath=false must sync sidebar counts and filter immediately.
+        QTemporaryDir gameDir;
+        QVERIFY(gameDir.isValid());
+        const QString installedFolder = gameDir.path() + "/InstalledRPG";
+        QVERIFY(QDir().mkpath(installedFolder));
+        reloaded.resetAddDraft();
+        reloaded.setAddDraftField("name", "Installed Game");
+        reloaded.setAddDraftField("runner", "rpgmaker");
+        reloaded.setAddDraftField("path", installedFolder);
+        QVERIFY(reloaded.commitAddGame());
+        QCOMPARE(reloaded.archivedCount(), 1);
+        QVERIFY(reloaded.archiveSelectedGame(true, false));
+        QCOMPARE(reloaded.archivedCount(), 2);
+        reloaded.setAvailabilityFilter("installed");
+        QCOMPARE(reloaded.gamesModel()->rowCount(), 0);
+        reloaded.setAvailabilityFilter("archived");
+        QCOMPARE(reloaded.gamesModel()->rowCount(), 2);
     }
 
     void catalogPrunePreservesDataAndUpscale() {

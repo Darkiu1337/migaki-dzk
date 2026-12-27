@@ -300,7 +300,7 @@
   "Extract .rpa archives, decompile .rpyc scripts, and toggle dev console, quick save, skip, and rollback.": "Extract .rpa archives, decompile .rpyc scripts, and toggle dev console, quick save, skip, and rollback.",
   "F95zone (no cookie)": "F95zone (no cookie)",
   "F95zone session cookie": "F95zone session cookie",
-  "F95zone session cookie saved (mode 0600).": "F95zone session cookie saved (mode 0600).",
+  "F95zone session cookie saved.": "F95zone session cookie saved.",
   "F95zone session expired. Update the cookie in Settings.": "F95zone session expired. Update the cookie in Settings.",
   "F95zone session is valid.": "F95zone session is valid.",
   "FPS": "FPS",

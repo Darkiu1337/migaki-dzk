@@ -57,7 +57,7 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     PortalFilePicker picker;
-    Backend backend({}, {}, &picker);
+    Backend backend({}, {}, &picker, nullptr, demoMode);
     backend.setTranslator(&translator);
     backend.setTheme(&theme);
 
@@ -110,6 +110,18 @@ int main(int argc, char *argv[]) {
         const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS")
                               ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS")
                               : 1200;
+        if (qEnvironmentVariableIsSet("OMARCHY_LOOK_SCROLL_BOTTOM")) {
+            QTimer::singleShot(800 + keys.size() * 300 + 250, &app, [&engine] {
+                for (QObject *obj : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
+                    if (qstrcmp(obj->metaObject()->className(), "QQuickFlickable") == 0
+                        && obj->objectName() == QStringLiteral("settingsFlick")) {
+                        const qreal maxY = qMax<qreal>(0, obj->property("contentHeight").toReal() - obj->property("height").toReal());
+                        obj->setProperty("contentY", maxY);
+                        break;
+                    }
+                }
+            });
+        }
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);

@@ -102,7 +102,8 @@ class Backend : public QObject {
 
 public:
     explicit Backend(const QString &repoRoot = {}, const QString &configDir = {},
-                     FilePicker *picker = nullptr, QObject *parent = nullptr);
+                     FilePicker *picker = nullptr, QObject *parent = nullptr,
+                     bool demoMode = false);
     ~Backend() override;
 
     QString repoRoot() const { return m_repoRoot; }
@@ -197,7 +198,9 @@ public:
     Q_INVOKABLE void clearCatalogFilters();
 
     Q_INVOKABLE bool updateCatalogField(const QString &field, const QVariant &value);
+    Q_INVOKABLE bool updateCatalogFieldForGid(const QString &gid, const QString &field, const QVariant &value);
     Q_INVOKABLE bool updateCatalogFields(const QVariantMap &fields);
+    bool updateCatalogFieldsForGid(const QString &gid, const QVariantMap &fields);
     Q_INVOKABLE bool archiveSelectedGame(bool archived = true, bool clearPath = false);
     Q_INVOKABLE void linkFolderToSelected();
     Q_INVOKABLE bool markInstalledVersionCurrent();

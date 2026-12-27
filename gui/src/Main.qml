@@ -71,6 +71,23 @@ ApplicationWindow {
             backend.refreshTranslateConfig()
             backend.refreshGlossary()
         }
+        Qt.callLater(function() {
+            if (!tabStripFlick || !tabRow || tabStripFlick.contentWidth <= tabStripFlick.width)
+                return
+            const items = tabRow.children
+            for (let i = 0; i < items.length; ++i) {
+                const it = items[i]
+                if (it && it.objectName === "detailTab_" + win.activeTab) {
+                    const left = it.x
+                    const right = it.x + it.width + 6
+                    if (left < tabStripFlick.contentX)
+                        tabStripFlick.contentX = Math.max(0, left - 4)
+                    else if (right > tabStripFlick.contentX + tabStripFlick.width)
+                        tabStripFlick.contentX = Math.min(tabStripFlick.contentWidth - tabStripFlick.width, right - tabStripFlick.width)
+                    break
+                }
+            }
+        })
     }
     Component.onCompleted: {
         backend.previewActive = (activeTab === 3)
