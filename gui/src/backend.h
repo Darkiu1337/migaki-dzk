@@ -89,6 +89,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString toastMessage READ toastMessage NOTIFY toastChanged)
     Q_PROPERTY(bool toastIsError READ toastIsError NOTIFY toastChanged)
     Q_PROPERTY(QVariantMap addDraft READ addDraft NOTIFY addDraftChanged)
+    Q_PROPERTY(bool addBusy READ addBusy NOTIFY addDraftChanged)
     Q_PROPERTY(QVariantMap folderScan READ folderScan NOTIFY folderScanChanged)
 
 public:
@@ -169,6 +170,7 @@ public:
     QString toastMessage() const { return m_toastMessage; }
     bool toastIsError() const { return m_toastIsError; }
     QVariantMap addDraft() const { return m_addDraft; }
+    bool addBusy() const { return m_addBusy; }
     QVariantMap folderScan() const { return m_folderScan; }
 
     void setSearchQuery(const QString &query);
@@ -242,6 +244,7 @@ public:
     Q_INVOKABLE void browseAddFolder();
     Q_INVOKABLE void browseSelectedPath();
     Q_INVOKABLE bool commitAddGame();
+    Q_INVOKABLE void submitAddGame();
     Q_INVOKABLE bool removeSelectedGame();
 
     Q_INVOKABLE void resetFolderScan();
@@ -253,8 +256,10 @@ public:
     Q_INVOKABLE void editScanSelection(int index);
     Q_INVOKABLE void skipRemainingScanCandidates();
     Q_INVOKABLE void setScanItemChecked(const QString &section, int index, bool checked);
+    Q_INVOKABLE void setScanItemOption(const QString &section, int index, const QString &key, const QVariant &value);
     Q_INVOKABLE void setScanOption(const QString &key, const QVariant &value);
     Q_INVOKABLE bool commitFolderScan();
+    Q_INVOKABLE void submitFolderScan();
     Q_INVOKABLE int pruneRemovedGameFolders(bool silent = false);
 
     Q_INVOKABLE void launchSelected(const QString &mode = "normal");
@@ -321,8 +326,10 @@ signals:
     void promptChanged();
     void toastChanged();
     void addDraftChanged();
+    void addCompleted();
     void folderScanChanged();
     void folderScanOpened();
+    void folderScanCompleted();
     void storesChanged();
     void gameAdded(const QString &gid);
 
@@ -515,13 +522,21 @@ private:
     QTimer m_iconNotifyTimer;
     QTimer m_logFlushTimer;
 
+    void refreshUpgradeMatchForDraft(const QString &target, const QString &runner);
+    void runNextScanUpgradeTask(const QList<QStringList> &tasks, int idx, int upgradedCount,
+                                int savesCopied, int trashedCount, const QStringList &warnings,
+                                const QString &lastGid);
+
     QVariantMap m_addDraft;
+    bool m_addBusy = false;
     QVariantMap m_folderScan;
     QString m_scanParent;
+    QVariantList m_scanUpgrades;
     QVariantList m_scanReady;
     QVariantList m_scanNeedsSel;
     QVariantList m_scanRemoved;
     QVariantList m_scanDuplicates;
+    bool m_scanBusy = false;
     int m_scanAlreadyCount = 0;
     QStringList m_scanSkipped;
     int m_scanCurrentIndex = 0;

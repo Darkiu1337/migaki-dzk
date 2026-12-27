@@ -2562,6 +2562,120 @@ private slots:
         QVERIFY(backend.clearIgnoredUpdate());
         QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), true);
     }
+
+    void upgradeFlowInAddDialogAndFolderScan() {
+        QTemporaryDir cfgDir;
+        QTemporaryDir parentDir;
+        QVERIFY(cfgDir.isValid());
+        QVERIFY(parentDir.isValid());
+
+        auto makeRpgMv = [&](const QString &folderName, const QString &title, bool withSave) {
+            const QString root = parentDir.path() + "/" + folderName;
+            QDir().mkpath(root + "/www/js");
+            QDir().mkpath(root + "/www/data");
+            writeTextFile(root + "/www/index.html", "<html></html>");
+            writeTextFile(root + "/www/js/rpg_core.js", "// core");
+            QJsonObject sys;
+            sys.insert("gameTitle", title);
+            writeTextFile(root + "/www/data/System.json", QJsonDocument(sys).toJson());
+            if (withSave) {
+                QDir().mkpath(root + "/www/save");
+                writeTextFile(root + "/www/save/file1.rpgsave", "SAVE_V03");
+            }
+            return root;
+        };
+
+        const QString oldDir = makeRpgMv("Village Tale v0.3", "Village Tale", true);
+        const QString newDir = makeRpgMv("Village Tale v0.4", "Village Tale", false);
+
+        FakeFilePicker picker;
+        Backend backend("", cfgDir.path(), &picker);
+        backend.setAutoEnrichNewGames(false);
+        backend.resetAddDraft();
+        backend.setAddDraftField("name", "Village Tale");
+        backend.setAddDraftField("runner", "rpgmaker");
+        backend.setAddDraftField("path", oldDir);
+        QVERIFY(backend.commitAddGame());
+        const QString gid = backend.selectedGid();
+        QVERIFY(backend.updateCatalogFields({
+            {"user_status", "playing"},
+            {"rating", 5},
+            {"notes", "keep me"},
+            {"installed_version", "0.3"},
+        }));
+
+        // 1. Add Game dialog detects v0.4 as upgrade of v0.3 and migrates save.
+        backend.resetAddDraft();
+        backend.inspectAddPath(newDir);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            backend.addDraft().value("upgrade_match").toMap().value("matched").toBool(),
+            5000);
+        const QVariantMap upMatch = backend.addDraft().value("upgrade_match").toMap();
+        QCOMPARE(upMatch.value("gid").toString(), gid);
+        QCOMPARE(upMatch.value("relation").toString(), QString("upgrade"));
+        QCOMPARE(upMatch.value("saves").toMap().value("total_files").toInt(), 1);
+        QCOMPARE(backend.addDraft().value("apply_upgrade").toBool(), true);
+        QCOMPARE(backend.addDraft().value("migrate_saves").toBool(), true);
+        backend.setAddDraftField("remove_old_folder", false);
+
+        QSignalSpy doneSpy(&backend, &Backend::addCompleted);
+        backend.submitAddGame();
+        QTRY_COMPARE_WITH_TIMEOUT(doneSpy.count(), 1, 6000);
+        QCOMPARE(backend.totalGameCount(), 1);
+        QCOMPARE(backend.selectedGid(), gid);
+        QCOMPARE(backend.selectedGame().value("path").toString(), newDir);
+        const QVariantMap catAfter = backend.selectedGame().value("catalog").toMap();
+        QCOMPARE(catAfter.value("installed_version").toString(), QString("v0.4"));
+        QCOMPARE(catAfter.value("user_status").toString(), QString("playing"));
+        QCOMPARE(catAfter.value("rating").toInt(), 5);
+        QCOMPARE(catAfter.value("notes").toString(), QString("keep me"));
+        QCOMPARE(readTextFile(newDir + "/www/save/file1.rpgsave"), QByteArray("SAVE_V03"));
+
+        // 2. Folder Scan detects an archived game's new version folder in upgrades.
+        const QString v05Dir = makeRpgMv("Village Tale v0.5", "Village Tale", false);
+        QVERIFY(backend.archiveSelectedGame(true, false));
+        backend.scanParentFolder(parentDir.path());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.folderScan().value("phase").toString(), QString("review"), 5000);
+        const QVariantList upgrades = backend.folderScan().value("upgrades").toList();
+        QVERIFY(!upgrades.isEmpty());
+        bool foundV05 = false;
+        for (const QVariant &uv : upgrades) {
+            const QVariantMap um = uv.toMap();
+            if (um.value("gid").toString() == gid && um.value("new_version").toString() == "v0.5") {
+                foundV05 = true;
+                break;
+            }
+        }
+        QVERIFY2(foundV05, "scanParentFolder did not detect v0.5 upgrade for archived Village Tale");
+
+        // Ensure QML loads cleanly with the new upgrade cards in Dialogs.qml and FolderScanDialog.qml.
+        const QString langFile = cfgDir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        Theme theme(cfgDir.path());
+        Translator translator(langFile);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "showFolderScan"));
+        QObject *scanDlg = win->findChild<QObject *>("folderScanDialog");
+        QVERIFY(scanDlg != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openAdd"));
+        QObject *addDlg = win->findChild<QObject *>("addDialog");
+        QVERIFY(addDlg != nullptr);
+        QSignalSpy scanDoneSpy(&backend, &Backend::folderScanCompleted);
+        backend.submitFolderScan();
+        QTRY_COMPARE_WITH_TIMEOUT(scanDoneSpy.count(), 1, 6000);
+        QCOMPARE(backend.selectedGame().value("path").toString(), v05Dir);
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("archived").toString(), QString("0"));
+    }
 };
 
 QTEST_MAIN(MigakiTests)

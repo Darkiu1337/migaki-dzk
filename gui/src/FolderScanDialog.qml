@@ -18,12 +18,14 @@ Dialog {
     readonly property int currentIndex: scan.currentIndex || 0
     readonly property var currentItem: scan.currentItem || ({})
     readonly property var candidates: (currentItem && currentItem.candidates) ? currentItem.candidates : []
+    readonly property var upgradeItems: scan.upgrades || []
     readonly property var resolvedItems: scan.resolvedItems || []
     readonly property var removedItems: scan.removedItems || []
     readonly property var duplicateItems: scan.duplicateItems || []
     readonly property var skippedFolders: scan.skippedFolders || []
     readonly property int alreadyCount: scan.alreadyInLibraryCount || 0
     readonly property int checkedTotal: scan.checkedTotal || 0
+    readonly property bool scanBusy: Boolean(scan.busy)
 
     function formatBytes(bytes) {
         const n = Number(bytes || 0)
@@ -75,6 +77,14 @@ Dialog {
     onClosed: {
         if (root.phase !== "idle")
             backend.resetFolderScan()
+    }
+
+    Connections {
+        target: backend
+        function onFolderScanCompleted() {
+            if (root.opened)
+                root.close()
+        }
     }
 
     ColumnLayout {
@@ -485,6 +495,114 @@ Dialog {
                     width: Math.max(0, parent.width - revSb.gutter)
                     spacing: 10
 
+                    // --- Version Upgrades ---
+                    ColumnLayout {
+                        objectName: "scanUpgradesSection"
+                        Layout.fillWidth: true
+                        visible: root.upgradeItems.length > 0
+                        spacing: 5
+                        Label {
+                            text: qsTr("Version Upgrades (%1)").arg(root.upgradeItems.length)
+                            font.pixelSize: theme.textSize - 1
+                            font.weight: Font.DemiBold
+                            color: theme.success
+                        }
+                        Repeater {
+                            model: root.upgradeItems
+                            Rectangle {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                implicitHeight: upRow.implicitHeight + 10
+                                radius: theme.controlRadius
+                                color: Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.08)
+                                border.width: 1
+                                border.color: Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.35)
+                                ColumnLayout {
+                                    id: upRow
+                                    anchors.fill: parent
+                                    anchors.margins: 5
+                                    spacing: 4
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        CheckBox {
+                                            checked: Boolean(modelData.checked)
+                                            onToggled: backend.setScanItemChecked("upgrades", index, checked)
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Label {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                font.pixelSize: theme.textSize - 1
+                                                font.weight: Font.Medium
+                                                color: theme.foreground
+                                                text: {
+                                                    const nm = modelData.existing_name || modelData.gid || ""
+                                                    const ov = modelData.old_version || (modelData.existing_archived ? qsTr("Archived") : "")
+                                                    const nv = modelData.new_version || ""
+                                                    if (ov && nv)
+                                                        return nm + " (" + ov + " → " + nv + ")"
+                                                    if (nv)
+                                                        return nm + " (" + nv + ")"
+                                                    return nm
+                                                }
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideMiddle
+                                                font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                color: theme.muted
+                                                text: modelData.merge_remove_gid
+                                                      ? qsTr("Merge duplicate entry into existing catalog record")
+                                                      : (modelData.target || "")
+                                            }
+                                        }
+                                        Rectangle {
+                                            implicitWidth: upRLbl.implicitWidth + 10
+                                            implicitHeight: 20
+                                            radius: 10
+                                            color: Qt.rgba(root.runnerColor(modelData.runner).r,
+                                                           root.runnerColor(modelData.runner).g,
+                                                           root.runnerColor(modelData.runner).b, 0.14)
+                                            Label {
+                                                id: upRLbl
+                                                anchors.centerIn: parent
+                                                text: root.runnerLabel(modelData.runner)
+                                                font.pixelSize: Math.max(10, theme.textSize - 3)
+                                                font.weight: Font.DemiBold
+                                                color: root.runnerColor(modelData.runner)
+                                            }
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 32
+                                        visible: Boolean(modelData.checked) && Boolean(modelData.old_folder_exists)
+                                        spacing: 12
+                                        CheckBox {
+                                            readonly property int sc: modelData.saves ? Number(modelData.saves.total_files || 0) : 0
+                                            visible: sc > 0
+                                            text: qsTr("Copy %1 save file(s)").arg(sc)
+                                            font.pixelSize: Math.max(10, theme.textSize - 3)
+                                            checked: Boolean(modelData.migrateSaves)
+                                            onToggled: backend.setScanItemOption("upgrades", index, "migrateSaves", checked)
+                                        }
+                                        CheckBox {
+                                            text: qsTr("Move old folder to Trash")
+                                            font.pixelSize: Math.max(10, theme.textSize - 3)
+                                            checked: Boolean(modelData.removeOldFolder)
+                                            onToggled: backend.setScanItemOption("upgrades", index, "removeOldFolder", checked)
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // --- Games to Add ---
                     ColumnLayout {
                         Layout.fillWidth: true
@@ -507,10 +625,13 @@ Dialog {
                                 color: theme.surfaceRecessed
                                 border.width: 1
                                 border.color: theme.borderSubtle
-                                RowLayout {
+                                ColumnLayout {
                                     id: addRow
                                     anchors.fill: parent
                                     anchors.margins: 5
+                                    spacing: 4
+                                RowLayout {
+                                    Layout.fillWidth: true
                                     spacing: 8
                                     CheckBox {
                                         checked: Boolean(modelData.checked)
@@ -557,6 +678,25 @@ Dialog {
                                         text: qsTr("Change")
                                         onClicked: backend.editScanSelection(modelData.pickerIndex)
                                     }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 32
+                                    visible: Boolean(modelData.checked) && Boolean(modelData.older_folders && modelData.older_folders.length > 0)
+                                    spacing: 12
+                                    Label {
+                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                        color: theme.warning
+                                        text: qsTr("%1 older folder(s) skipped").arg(modelData.older_folders ? modelData.older_folders.length : 0)
+                                    }
+                                    CheckBox {
+                                        text: qsTr("Copy saves & move older to Trash")
+                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                        checked: Boolean(modelData.removeOldFolders)
+                                        onToggled: backend.setScanItemOption("add", index, "removeOldFolders", checked)
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
                                 }
                             }
                         }
@@ -764,11 +904,13 @@ Dialog {
                 AppButton {
                     objectName: "scanApplyButton"
                     primary: true
-                    enabled: root.checkedTotal > 0
-                    text: root.checkedTotal > 0
-                          ? qsTr("Apply (%1)").arg(root.checkedTotal)
-                          : qsTr("Apply")
-                    onClicked: if (backend.commitFolderScan()) root.close()
+                    enabled: root.checkedTotal > 0 && !root.scanBusy
+                    text: root.scanBusy
+                          ? qsTr("Applying…")
+                          : (root.checkedTotal > 0
+                             ? qsTr("Apply (%1)").arg(root.checkedTotal)
+                             : qsTr("Apply"))
+                    onClicked: backend.submitFolderScan()
                 }
             }
         }

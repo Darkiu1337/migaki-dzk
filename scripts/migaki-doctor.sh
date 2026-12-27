@@ -476,7 +476,12 @@ try:
     games = doc.get("games") if isinstance(doc, dict) else {}
     if isinstance(games, dict):
         for gid, entry in games.items():
-            p = (entry or {}).get("path", "") if isinstance(entry, dict) else ""
+            if not isinstance(entry, dict):
+                continue
+            cat = entry.get("catalog") if isinstance(entry.get("catalog"), dict) else {}
+            if str(cat.get("archived", "0")) == "1":
+                continue
+            p = entry.get("path", "")
             if p and not os.path.exists(p):
                 issues.append(f"game '{gid}' path missing: {p}")
 except Exception as exc:

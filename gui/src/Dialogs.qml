@@ -128,6 +128,10 @@ Item {
         function onFolderScanOpened() {
             dialogs.showFolderScan()
         }
+        function onAddCompleted() {
+            if (dialogs.addDialog && dialogs.addDialog.opened)
+                dialogs.addDialog.close()
+        }
         function onPromptChanged() {
             if (backend.activePrompt && backend.activePrompt.title) {
                 const d = dialogs.ensureInlineDialog("promptDialog", promptComponent)
@@ -282,6 +286,94 @@ Item {
                 }
             }
 
+            Rectangle {
+                id: addUpgradeCard
+                objectName: "addUpgradeCard"
+                Layout.fillWidth: true
+                visible: !Boolean(backend.addDraft.catalog_only)
+                         && Boolean(backend.addDraft.upgrade_match && backend.addDraft.upgrade_match.matched)
+                implicitHeight: addUpgradeCol.implicitHeight + 16
+                radius: theme.controlRadius
+                color: Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.40)
+
+                ColumnLayout {
+                    id: addUpgradeCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 6
+                    readonly property var upMatch: backend.addDraft.upgrade_match || ({})
+                    readonly property var upSaves: upMatch.saves || ({})
+                    readonly property int saveCount: Number(upSaves.total_files || 0)
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            font.weight: Font.DemiBold
+                            font.pixelSize: theme.textSize - 1
+                            color: theme.success
+                            text: {
+                                const name = addUpgradeCol.upMatch.existing_name || ""
+                                const ov = addUpgradeCol.upMatch.old_version || (addUpgradeCol.upMatch.existing_archived ? qsTr("Archived") : "")
+                                const nv = addUpgradeCol.upMatch.new_version || ""
+                                if (ov && nv)
+                                    return qsTr("Existing game detected: %1 (%2 → %3)").arg(name).arg(ov).arg(nv)
+                                if (nv)
+                                    return qsTr("Existing game detected: %1 (%2)").arg(name).arg(nv)
+                                return qsTr("Existing game detected: %1").arg(name)
+                            }
+                        }
+                    }
+
+                    CheckBox {
+                        objectName: "addApplyUpgradeCheck"
+                        Layout.fillWidth: true
+                        text: qsTr("Update existing entry instead of adding a duplicate")
+                        font.pixelSize: theme.textSize - 2
+                        checked: Boolean(backend.addDraft.apply_upgrade)
+                        onToggled: backend.setAddDraftField("apply_upgrade", checked)
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 24
+                        visible: Boolean(backend.addDraft.apply_upgrade) && Boolean(addUpgradeCol.upMatch.old_folder_exists)
+                        spacing: 4
+
+                        Label {
+                            Layout.fillWidth: true
+                            elide: Text.ElideMiddle
+                            font.pixelSize: Math.max(10, theme.textSize - 3)
+                            color: theme.muted
+                            text: qsTr("Old folder: %1").arg(addUpgradeCol.upMatch.old_folder || "")
+                        }
+                        CheckBox {
+                            objectName: "addMigrateSavesCheck"
+                            visible: addUpgradeCol.saveCount > 0
+                            Layout.fillWidth: true
+                            text: qsTr("Copy %1 save file(s) to new version (%2)")
+                                      .arg(addUpgradeCol.saveCount)
+                                      .arg(addUpgradeCol.upSaves.summary || "")
+                            font.pixelSize: theme.textSize - 2
+                            checked: Boolean(backend.addDraft.migrate_saves)
+                            onToggled: backend.setAddDraftField("migrate_saves", checked)
+                        }
+                        CheckBox {
+                            objectName: "addRemoveOldCheck"
+                            Layout.fillWidth: true
+                            text: qsTr("Move old version folder to Trash")
+                            font.pixelSize: theme.textSize - 2
+                            checked: Boolean(backend.addDraft.remove_old_folder)
+                            onToggled: backend.setAddDraftField("remove_old_folder", checked)
+                        }
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 visible: Boolean(backend.addDraft.candidates && backend.addDraft.candidates.length > 1)
@@ -328,7 +420,7 @@ Item {
                 placeholderText: qsTr("Game name")
                 text: backend.addDraft.name || ""
                 onTextEdited: backend.setAddDraftField("name", text)
-                onAccepted: if (backend.commitAddGame()) addDialog.close()
+                onAccepted: backend.submitAddGame()
             }
 
             RowLayout {
@@ -411,8 +503,13 @@ Item {
                 AppButton {
                     objectName: "addSubmitButton"
                     primary: true
-                    text: qsTr("Add to Library")
-                    onClicked: if (backend.commitAddGame()) addDialog.close()
+                    enabled: !backend.addBusy
+                    text: backend.addBusy
+                          ? qsTr("Updating…")
+                          : (Boolean(backend.addDraft.apply_upgrade) && !Boolean(backend.addDraft.catalog_only)
+                             ? qsTr("Update Game")
+                             : qsTr("Add to Library"))
+                    onClicked: backend.submitAddGame()
                 }
             }
             }

@@ -334,6 +334,21 @@ class DoctorJsonTests(unittest.TestCase):
             for c in data2["checks"]
         ), data2)
 
+        # Archived games whose old local path is gone must not fail doctor.
+        (cfg / "games.json").write_text(json.dumps({
+            "games": {
+                "arch-game": {
+                    "name": "Archived Game",
+                    "runner": "proton",
+                    "path": str(self.tmp / "gone" / "Game.exe"),
+                    "catalog": {"archived": "1"},
+                }
+            }
+        }), encoding="utf-8")
+        proc3, data3 = self.run_doctor(home)
+        self.assertEqual(proc3.returncode, 0, proc3.stdout + proc3.stderr)
+        self.assertIs(data3["ok"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

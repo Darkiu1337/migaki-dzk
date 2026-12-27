@@ -191,6 +191,62 @@ def _scan_folder(args):
     return 0 if res.get("ok") else 1
 
 
+def _match_upgrade(args):
+    from . import upgrade
+    res = upgrade.match_existing_game(args.path, runner=args.runner or "", name=args.name or "")
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _apply_upgrade(args):
+    from . import upgrade
+    res = upgrade.apply_upgrade(
+        args.gid,
+        args.path,
+        new_runner=args.runner or "",
+        new_version=args.version or "",
+        migrate_saves_flag=bool(args.migrate_saves),
+        remove_old_folder_flag=bool(args.remove_old),
+        merge_remove_gid=args.merge_remove_gid or "",
+        protected_dirs=args.protected_dir or None,
+    )
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _trash_folder(args):
+    from . import store, upgrade
+    saves_copied = 0
+    saves_backup_dir = ""
+    if args.migrate_saves_to:
+        mres = upgrade.migrate_saves(
+            args.old_folder,
+            args.migrate_saves_to,
+            old_runner=args.old_runner or "",
+            new_runner=args.new_runner or "",
+            gid=args.gid or "game",
+        )
+        if not mres.get("ok"):
+            _jprint({
+                "ok": False,
+                "error": mres.get("error") or "Save migration failed.",
+                "saves_copied": mres.get("copied", 0),
+            })
+            return 1
+        saves_copied = int(mres.get("copied") or 0)
+        saves_backup_dir = str(mres.get("backup_dir") or "")
+    res = upgrade.trash_old_folder(
+        args.old_folder,
+        new_folder=args.new_folder or args.migrate_saves_to or "",
+        games=store.load_games(),
+        protected_dirs=args.protected_dir or None,
+    )
+    res["saves_copied"] = saves_copied
+    res["saves_backup_dir"] = saves_backup_dir
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
 def _reconcile(args):
     from . import detect
     res = detect.reconcile(args.path, args.runner)
@@ -868,6 +924,36 @@ def build_parser():
     p.add_argument("path")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_scan_folder)
+
+    p = sub.add_parser("match-upgrade")
+    p.add_argument("path")
+    p.add_argument("--runner", default="")
+    p.add_argument("--name", default="")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_match_upgrade)
+
+    p = sub.add_parser("apply-upgrade")
+    p.add_argument("gid")
+    p.add_argument("--path", required=True)
+    p.add_argument("--runner", default="")
+    p.add_argument("--version", default="")
+    p.add_argument("--migrate-saves", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--remove-old", action=argparse.BooleanOptionalAction, default=False)
+    p.add_argument("--merge-remove-gid", default="")
+    p.add_argument("--protected-dir", action="append", default=[])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_apply_upgrade)
+
+    p = sub.add_parser("trash-folder")
+    p.add_argument("old_folder")
+    p.add_argument("--new-folder", default="")
+    p.add_argument("--migrate-saves-to", default="")
+    p.add_argument("--old-runner", default="")
+    p.add_argument("--new-runner", default="")
+    p.add_argument("--gid", default="game")
+    p.add_argument("--protected-dir", action="append", default=[])
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=_trash_folder)
 
     p = sub.add_parser("reconcile")
     p.add_argument("path")

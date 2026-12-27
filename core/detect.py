@@ -999,11 +999,295 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
             "candidates": cands,
         })
 
+    # 3. Collapse sibling un-cataloged folders & detect version upgrades against library entries.
+    from . import catalog_local as _cat_local
+    from . import upgrade as _upgrade
+
+    def _item_sort_key(it: dict):
+        ver = str(it.get("version") or "")
+        folder = str(it.get("folder") or "")
+        try:
+            mtime = os.path.getmtime(folder) if folder and os.path.isdir(folder) else 0.0
+        except OSError:
+            mtime = 0.0
+        return ver, mtime
+
+    def _pick_newer_item(items: list[dict]) -> dict:
+        best = items[0]
+        for cand in items[1:]:
+            bv, bm = _item_sort_key(best)
+            cv, cm = _item_sort_key(cand)
+            vcmp = _upgrade.compare_versions(bv, cv)
+            if vcmp == 1 or (vcmp in (0, None) and cm > bm):
+                best = cand
+        return best
+
+    def _item_group_key(it: dict) -> str:
+        folder = str(it.get("folder") or "")
+        runner = str(it.get("runner") or "proton")
+        name = str(it.get("name") or "")
+        meta = _cat_local.detect_local_metadata(it.get("target") or folder, runner, name)
+        it["version"] = str(meta.get("detected_version") or "").strip()
+        if meta.get("dlsite_code"):
+            return "dlsite:" + str(meta["dlsite_code"]).upper()
+        keys = _upgrade.title_keys(meta.get("engine_title") or meta.get("clean_title") or name)
+        if not keys:
+            return ""
+        return "title:" + sorted(keys, key=lambda k: (-len(k), k))[0]
+
+    # Attach detected versions and collapse duplicate sibling folders in ready.
+    ready_groups: dict[str, list[dict]] = {}
+    ungrouped_ready: list[dict] = []
+    for it in ready:
+        gk = _item_group_key(it)
+        if gk:
+            ready_groups.setdefault(gk, []).append(it)
+        else:
+            ungrouped_ready.append(it)
+
+    collapsed_ready: list[dict] = list(ungrouped_ready)
+    for _gk, group in ready_groups.items():
+        if len(group) == 1:
+            collapsed_ready.append(group[0])
+            continue
+        winner = _pick_newer_item(group)
+        older_folders = []
+        for other in group:
+            if other is winner:
+                continue
+            of = str(other.get("folder") or "")
+            if not of or of == winner.get("folder"):
+                continue
+            sv = _upgrade.detect_folder_saves(
+                of, str(other.get("runner") or ""), str(winner.get("folder") or ""), str(winner.get("runner") or "")
+            )
+            older_folders.append({
+                "folder": of,
+                "folder_name": str(other.get("folder_name") or os.path.basename(of)),
+                "runner": str(other.get("runner") or "proton"),
+                "version": str(other.get("version") or ""),
+                "saves": sv,
+            })
+        if older_folders:
+            winner["older_folders"] = older_folders
+        collapsed_ready.append(winner)
+
+    ready = collapsed_ready
+
+    # Match discovered items against existing library entries (including archived and removed).
+    upgrades: list[dict] = []
+    upgraded_gids: set[str] = set()
+    final_ready: list[dict] = []
+
+    for it in ready:
+        target = str(it.get("target") or it.get("folder") or "")
+        runner = str(it.get("runner") or "proton")
+        name = str(it.get("name") or "")
+        m = _upgrade.match_existing_game(target, runner=runner, name=name, games=games, skip_gids=upgraded_gids)
+        if m.get("matched") and (
+            m.get("relation") in ("upgrade", "relink", "possible_upgrade")
+            or m.get("existing_archived")
+            or m.get("gid") in removed_gids
+        ):
+            mgid = str(m["gid"])
+            upgraded_gids.add(mgid)
+            upgrades.append({
+                "gid": mgid,
+                "existing_name": m["existing_name"],
+                "existing_runner": m["existing_runner"],
+                "existing_path": m["existing_path"],
+                "existing_archived": bool(m["existing_archived"]),
+                "old_folder": m["old_folder"],
+                "old_folder_exists": bool(m["old_folder_exists"]),
+                "old_version": m["old_version"],
+                "new_folder": m["new_folder"],
+                "target": target,
+                "runner": runner,
+                "engine": str(it.get("engine") or ""),
+                "detail": str(it.get("detail") or ""),
+                "new_version": m["new_version"],
+                "relation": m["relation"],
+                "match_reason": m["match_reason"],
+                "saves": m["saves"],
+                "merge_remove_gid": "",
+                "older_folders": it.get("older_folders") or [],
+            })
+        else:
+            final_ready.append(it)
+
+    ready = final_ready
+
+    # Also check needs_selection items (using their recommended candidate target).
+    final_needs_sel: list[dict] = []
+    for it in needs_selection:
+        cands = it.get("candidates") or []
+        rec_path = cands[0]["path"] if cands else str(it.get("folder") or "")
+        rec_runner = cands[0].get("runner", "proton") if cands else str(it.get("runner") or "proton")
+        name = str(it.get("name") or "")
+        m = _upgrade.match_existing_game(rec_path, runner=rec_runner, name=name, games=games, skip_gids=upgraded_gids)
+        if m.get("matched") and (
+            m.get("relation") in ("upgrade", "relink", "possible_upgrade")
+            or m.get("existing_archived")
+            or m.get("gid") in removed_gids
+        ):
+            mgid = str(m["gid"])
+            upgraded_gids.add(mgid)
+            upgrades.append({
+                "gid": mgid,
+                "existing_name": m["existing_name"],
+                "existing_runner": m["existing_runner"],
+                "existing_path": m["existing_path"],
+                "existing_archived": bool(m["existing_archived"]),
+                "old_folder": m["old_folder"],
+                "old_folder_exists": bool(m["old_folder_exists"]),
+                "old_version": m["old_version"],
+                "new_folder": m["new_folder"],
+                "target": rec_path,
+                "runner": rec_runner,
+                "engine": str(it.get("engine") or ""),
+                "detail": str(it.get("detail") or ""),
+                "new_version": m["new_version"],
+                "relation": m["relation"],
+                "match_reason": m["match_reason"],
+                "saves": m["saves"],
+                "merge_remove_gid": "",
+                "older_folders": [],
+            })
+        else:
+            final_needs_sel.append(it)
+
+    needs_selection = final_needs_sel
+
+    # Detect existing duplicate-version pairs already in the library (e.g. archived v0.6b + installed v0.7).
+    lib_items = []
+    for gid, g in sorted(((k, v) for k, v in games.items() if isinstance(v, dict)), key=lambda kv: kv[0]):
+        if gid in upgraded_gids or gid in dup_gids:
+            continue
+        ef = _entry_key_folder(g)
+        ep = _entry_key_path(g)
+        cat = g.get("catalog") if isinstance(g.get("catalog"), dict) else {}
+        archived = str(cat.get("archived") or "0") == "1"
+        exists = bool(ep) and os.path.exists(ep)
+        under = bool(ef) and _is_under_dir(ef, norm_parent)
+        ident = _upgrade.entry_identity(gid, g)
+        lib_items.append((gid, g, ef, ep, archived, exists, under, ident))
+
+    paired_gids: set[str] = set()
+    for i in range(len(lib_items)):
+        gid_a, ga, ef_a, ep_a, arch_a, ex_a, under_a, id_a = lib_items[i]
+        if gid_a in paired_gids:
+            continue
+        for j in range(i + 1, len(lib_items)):
+            gid_b, gb, ef_b, ep_b, arch_b, ex_b, under_b, id_b = lib_items[j]
+            if gid_b in paired_gids:
+                continue
+            if not (under_a or under_b):
+                continue
+            if ef_a and ef_b and ef_a == ef_b:
+                continue
+            reason = ""
+            if id_a["dlsite_codes"] and (id_a["dlsite_codes"] & id_b["dlsite_codes"]):
+                reason = "dlsite_code"
+            elif id_a["provider_ids"] and (id_a["provider_ids"] & id_b["provider_ids"]):
+                reason = "provider_id"
+            elif id_a["title_keys"] and (id_a["title_keys"] & id_b["title_keys"]):
+                reason = "title_match"
+            if not reason:
+                continue
+
+            ver_a = _upgrade._entry_version(ga)
+            ver_b = _upgrade._entry_version(gb)
+            vcmp = _upgrade.compare_versions(ver_a, ver_b)
+            # Only pair when one is missing/archived while the other exists, or versions strictly differ.
+            if not ((ex_a != ex_b) or (arch_a != arch_b) or (vcmp in (1, -1))):
+                continue
+
+            # Determine which entry holds the NEWER installed path on disk.
+            if ex_a and not ex_b:
+                new_item, old_item = lib_items[i], lib_items[j]
+                new_ver, old_ver = ver_a, ver_b
+            elif ex_b and not ex_a:
+                new_item, old_item = lib_items[j], lib_items[i]
+                new_ver, old_ver = ver_b, ver_a
+            elif arch_a and not arch_b and ex_b:
+                new_item, old_item = lib_items[j], lib_items[i]
+                new_ver, old_ver = ver_b, ver_a
+            elif arch_b and not arch_a and ex_a:
+                new_item, old_item = lib_items[i], lib_items[j]
+                new_ver, old_ver = ver_a, ver_b
+            elif vcmp == 1:
+                new_item, old_item = lib_items[j], lib_items[i]
+                new_ver, old_ver = ver_b, ver_a
+            elif vcmp == -1:
+                new_item, old_item = lib_items[i], lib_items[j]
+                new_ver, old_ver = ver_a, ver_b
+            else:
+                continue
+
+            new_gid, new_g, new_ef, _new_ep, _new_arch, new_ex, _new_under, _ = new_item
+            old_gid, old_g, old_ef, _old_ep, old_arch, _old_ex, _old_under, _ = old_item
+            if not new_ex:
+                continue
+
+            # Keep the richer-catalog gid (e.g. archived game with F95zone metadata) and remove the redundant one.
+            rich_new = _upgrade._entry_catalog_richness(new_g)
+            rich_old = _upgrade._entry_catalog_richness(old_g)
+            if rich_old > rich_new:
+                keep_gid, keep_g, merge_remove = old_gid, old_g, new_gid
+            else:
+                keep_gid, keep_g, merge_remove = new_gid, new_g, old_gid
+
+            old_exists = bool(old_ef) and os.path.isdir(old_ef) and not _upgrade._is_same_or_nested(old_ef, new_ef)
+            saves = (
+                _upgrade.detect_folder_saves(
+                    old_ef, str(old_g.get("runner") or ""), new_ef, str(new_g.get("runner") or "")
+                )
+                if old_exists
+                else {"total_files": 0, "total_bytes": 0, "locations": [], "summary": ""}
+            )
+            vcmp_eff = _upgrade.compare_versions(old_ver, new_ver)
+            relation = "upgrade" if vcmp_eff == 1 else ("relink" if (old_arch or not old_exists) else "possible_upgrade")
+
+            paired_gids.add(gid_a)
+            paired_gids.add(gid_b)
+            upgraded_gids.add(old_gid)
+            upgraded_gids.add(new_gid)
+            upgrades.append({
+                "gid": keep_gid,
+                "existing_name": str(keep_g.get("name") or keep_gid),
+                "existing_runner": str(old_g.get("runner") or "proton"),
+                "existing_path": str(old_g.get("path") or ""),
+                "existing_archived": bool(old_arch),
+                "old_folder": old_ef,
+                "old_folder_exists": old_exists,
+                "old_version": old_ver,
+                "new_folder": new_ef,
+                "target": str(new_g.get("path") or ""),
+                "runner": str(new_g.get("runner") or "proton"),
+                "engine": "",
+                "detail": str(new_g.get("name") or new_gid),
+                "new_version": new_ver,
+                "relation": relation,
+                "match_reason": reason,
+                "saves": saves,
+                "merge_remove_gid": merge_remove,
+                "older_folders": [],
+            })
+            break
+
+    if upgraded_gids:
+        removed = [r for r in removed if r.get("gid") not in upgraded_gids]
+        duplicate_entries = [
+            d for d in duplicate_entries
+            if d.get("gid") not in upgraded_gids and d.get("kept_gid") not in upgraded_gids
+        ]
+
     return {
         "ok": True,
         "parent": norm_parent,
         "ready": ready,
         "needs_selection": needs_selection,
+        "upgrades": upgrades,
         "removed": removed,
         "duplicate_entries": duplicate_entries,
         "already_in_library": already_in_library,

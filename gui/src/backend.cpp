@@ -2702,6 +2702,7 @@ void Backend::redetectSelected() {
 }
 
 void Backend::resetAddDraft() {
+    m_addBusy = false;
     m_addDraft = QVariantMap{
         {"name", ""},
         {"path", ""},
@@ -2712,8 +2713,13 @@ void Backend::resetAddDraft() {
         {"engine", ""},
         {"detail", ""},
         {"confidence", ""},
+        {"detected_version", ""},
         {"candidates", QVariantList{}},
         {"catalog_only", false},
+        {"upgrade_match", QVariantMap{}},
+        {"apply_upgrade", false},
+        {"migrate_saves", true},
+        {"remove_old_folder", false},
         {"error", ""},
     };
     emit addDraftChanged();
@@ -2743,11 +2749,45 @@ void Backend::setAddDraftField(const QString &field, const QVariant &value) {
 }
 
 void Backend::selectAddCandidate(const QString &path, const QString &runner) {
-    m_addDraft.insert("path", path.trimmed());
+    const QString clean = path.trimmed();
+    m_addDraft.insert("path", clean);
     if (runner == "proton" || runner == "rpgmaker" || runner == "native")
         m_addDraft.insert("runner", runner);
     m_addDraft.insert("error", "");
     emit addDraftChanged();
+    if (!clean.isEmpty())
+        refreshUpgradeMatchForDraft(clean, m_addDraft.value("runner", "proton").toString());
+}
+
+void Backend::refreshUpgradeMatchForDraft(const QString &target, const QString &runner) {
+    if (target.isEmpty() || m_demoMode)
+        return;
+    QStringList args{"match-upgrade", "--json", target};
+    if (!runner.isEmpty())
+        args << "--runner" << runner;
+    runCoreJson(args, [this, target](const QJsonObject &obj, bool ok, const QString &) {
+        if (!ok || m_addDraft.value("path").toString() != target)
+            return;
+        const QVariantMap match = obj.toVariantMap();
+        const QString detVer = obj.value("new_version").toString();
+        if (!detVer.isEmpty())
+            m_addDraft.insert("detected_version", detVer);
+        m_addDraft.insert("upgrade_match", match);
+        if (obj.value("matched").toBool()) {
+            const QString rel = obj.value("relation").toString();
+            const bool archived = obj.value("existing_archived").toBool();
+            const bool shouldUpgrade = (rel == "upgrade" || rel == "relink" || rel == "possible_upgrade" || archived);
+            const int saveFiles = obj.value("saves").toObject().value("total_files").toInt(0);
+            m_addDraft.insert("apply_upgrade", shouldUpgrade);
+            m_addDraft.insert("migrate_saves", saveFiles > 0);
+            m_addDraft.insert("remove_old_folder", false);
+        } else {
+            m_addDraft.insert("apply_upgrade", false);
+            m_addDraft.insert("migrate_saves", true);
+            m_addDraft.insert("remove_old_folder", false);
+        }
+        emit addDraftChanged();
+    });
 }
 
 void Backend::inspectAddPath(const QString &rawPath) {
@@ -2755,6 +2795,9 @@ void Backend::inspectAddPath(const QString &rawPath) {
     m_addDraft.insert("path", path);
     m_addDraft.insert("error", "");
     m_addDraft.insert("candidates", QVariantList{});
+    m_addDraft.insert("upgrade_match", QVariantMap{});
+    m_addDraft.insert("apply_upgrade", false);
+    m_addDraft.insert("detected_version", "");
     if (path.isEmpty()) {
         emit addDraftChanged();
         return;
@@ -2774,6 +2817,7 @@ void Backend::inspectAddPath(const QString &rawPath) {
         const QString target = obj.value("target").toString();
         if (runner == "proton" || runner == "rpgmaker" || runner == "native")
             m_addDraft.insert("runner", runner);
+        const QString effTarget = target.isEmpty() ? path : target;
         if (!target.isEmpty())
             m_addDraft.insert("path", target);
         m_addDraft.insert("engine", obj.value("engine").toString());
@@ -2781,6 +2825,7 @@ void Backend::inspectAddPath(const QString &rawPath) {
         m_addDraft.insert("confidence", obj.value("confidence").toString());
         m_addDraft.insert("candidates", obj.value("candidates").toArray().toVariantList());
         emit addDraftChanged();
+        refreshUpgradeMatchForDraft(effTarget, m_addDraft.value("runner", "proton").toString());
     });
 }
 
@@ -2921,6 +2966,9 @@ bool Backend::commitAddGame() {
     QJsonObject catObj = defaultCatalogObj();
     catObj.insert("archived", catalogOnly ? "1" : "0");
     catObj.insert("added_at", utcNowIso());
+    const QString detVer = m_addDraft.value("detected_version").toString().trimmed();
+    if (!detVer.isEmpty())
+        catObj.insert("installed_version", detVer);
     entry.insert("catalog", catObj);
 
     m_games.insert(gid, entry);
@@ -2945,6 +2993,83 @@ bool Backend::commitAddGame() {
     if (willAutoEnrich)
         enqueueAutoEnrichGids({gid}, false);
     return true;
+}
+
+void Backend::submitAddGame() {
+    if (m_addBusy)
+        return;
+    const bool catalogOnly = m_addDraft.value("catalog_only", false).toBool();
+    const bool applyUp = !catalogOnly && m_addDraft.value("apply_upgrade", false).toBool();
+    const QVariantMap match = m_addDraft.value("upgrade_match").toMap();
+    const QString gid = match.value("gid").toString().trimmed();
+
+    if (!applyUp || !match.value("matched").toBool() || gid.isEmpty()) {
+        if (commitAddGame())
+            emit addCompleted();
+        return;
+    }
+
+    const QString path = m_addDraft.value("path").toString().trimmed();
+    const QString runner = m_addDraft.value("runner", "proton").toString();
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        m_addDraft.insert("error", tr("That path does not exist."));
+        emit addDraftChanged();
+        return;
+    }
+    const bool migrateSaves = m_addDraft.value("migrate_saves", true).toBool();
+    const bool removeOld = m_addDraft.value("remove_old_folder", false).toBool();
+    const QString ver = m_addDraft.value("detected_version", match.value("new_version")).toString().trimmed();
+    const QString oldParent = QFileInfo(match.value("old_folder").toString()).dir().absolutePath();
+
+    QStringList args{"apply-upgrade", gid, "--path", path, "--runner", runner, "--json"};
+    if (!ver.isEmpty())
+        args << "--version" << ver;
+    args << (migrateSaves ? "--migrate-saves" : "--no-migrate-saves");
+    args << (removeOld ? "--remove-old" : "--no-remove-old");
+    if (!oldParent.isEmpty())
+        args << "--protected-dir" << oldParent;
+
+    m_addBusy = true;
+    m_addDraft.insert("error", "");
+    emit addDraftChanged();
+    runCoreJson(args, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        m_addBusy = false;
+        if (!ok || !obj.value("ok").toBool(true)) {
+            const QString msg = obj.value("error").toString(err.isEmpty() ? tr("Could not update game.") : err);
+            m_addDraft.insert("error", msg);
+            emit addDraftChanged();
+            showToast(msg, true);
+            return;
+        }
+        refetchGamesFromDisk();
+        refetchUpscaleFromDisk();
+        m_missingCache.remove(gid);
+        m_iconAttempted.remove(gid);
+        syncGamesModel();
+        ensureGameDirWatcherPaths();
+        if (m_selectedGid == gid)
+            rebuildSelectedGameCache(true);
+        else
+            selectGame(gid);
+        fetchMissingIcons();
+
+        const QString gname = m_games.value(gid).toObject().value("name").toString(gid);
+        QStringList notes;
+        const int copied = obj.value("saves_copied").toInt(0);
+        if (copied > 0)
+            notes.append(tr("%1 save file(s) copied").arg(copied));
+        if (obj.value("old_folder_removed").toBool())
+            notes.append(tr("old folder moved to Trash"));
+        const QString warn = obj.value("old_folder_warning").toString();
+        if (!warn.isEmpty())
+            showToast(tr("Updated %1 (%2).").arg(gname, warn), true);
+        else if (!notes.isEmpty())
+            showToast(tr("Updated %1 (%2).").arg(gname, notes.join(", ")));
+        else
+            showToast(tr("Updated %1.").arg(gname));
+        emit addDraftChanged();
+        emit addCompleted();
+    });
 }
 
 bool Backend::removeSelectedGame() {
@@ -3214,10 +3339,12 @@ int Backend::pruneRemovedGameFolders(bool silent) {
 void Backend::resetFolderScan() {
     ++m_scanRequestId;
     m_scanParent.clear();
+    m_scanUpgrades.clear();
     m_scanReady.clear();
     m_scanNeedsSel.clear();
     m_scanRemoved.clear();
     m_scanDuplicates.clear();
+    m_scanBusy = false;
     m_scanAlreadyCount = 0;
     m_scanSkipped.clear();
     m_scanCurrentIndex = 0;
@@ -3230,9 +3357,15 @@ void Backend::resetFolderScan() {
 
 void Backend::rebuildFolderScanState() {
     QVariantList resolvedItems;
+    int checkedUpgrade = 0;
     int checkedAdd = 0;
     int checkedRemove = 0;
     int checkedDup = 0;
+
+    for (const QVariant &v : std::as_const(m_scanUpgrades)) {
+        if (v.toMap().value("checked").toBool())
+            ++checkedUpgrade;
+    }
 
     for (int i = 0; i < m_scanReady.size(); ++i) {
         QVariantMap item = m_scanReady[i].toMap();
@@ -3288,15 +3421,18 @@ void Backend::rebuildFolderScanState() {
         {"pendingCount", m_scanNeedsSel.size()},
         {"currentIndex", m_scanCurrentIndex},
         {"currentItem", currentItem},
+        {"upgrades", m_scanUpgrades},
         {"resolvedItems", resolvedItems},
         {"removedItems", m_scanRemoved},
         {"duplicateItems", m_scanDuplicates},
         {"alreadyInLibraryCount", m_scanAlreadyCount},
         {"skippedFolders", m_scanSkipped},
+        {"checkedUpgradeCount", checkedUpgrade},
         {"checkedAddCount", checkedAdd},
         {"checkedRemoveCount", checkedRemove},
         {"checkedDuplicateCount", checkedDup},
-        {"checkedTotal", checkedAdd + checkedRemove + checkedDup},
+        {"checkedTotal", checkedUpgrade + checkedAdd + checkedRemove + checkedDup},
+        {"busy", m_scanBusy},
         {"shaders", m_scanShaders},
         {"upscale", m_scanUpscale},
     };
@@ -3320,10 +3456,12 @@ void Backend::scanParentFolder(const QString &rawPath) {
     rememberBrowseDir(path);
     const int reqId = ++m_scanRequestId;
     m_scanParent = path;
+    m_scanUpgrades.clear();
     m_scanReady.clear();
     m_scanNeedsSel.clear();
     m_scanRemoved.clear();
     m_scanDuplicates.clear();
+    m_scanBusy = false;
     m_scanAlreadyCount = 0;
     m_scanSkipped.clear();
     m_scanCurrentIndex = 0;
@@ -3342,10 +3480,25 @@ void Backend::scanParentFolder(const QString &rawPath) {
             return;
         }
         m_scanParent = obj.value("parent").toString(m_scanParent);
+        const QJsonArray upArr = obj.value("upgrades").toArray();
+        for (const QJsonValue &v : upArr) {
+            QVariantMap m = v.toObject().toVariantMap();
+            const int saveFiles = v.toObject().value("saves").toObject().value("total_files").toInt(0);
+            m.insert("checked", true);
+            m.insert("migrateSaves", saveFiles > 0);
+            m.insert("removeOldFolder", false);
+            m_scanUpgrades.append(m);
+        }
         const QJsonArray readyArr = obj.value("ready").toArray();
         for (const QJsonValue &v : readyArr) {
             QVariantMap m = v.toObject().toVariantMap();
             m.insert("checked", true);
+            int olderSaves = 0;
+            const QJsonArray olderArr = v.toObject().value("older_folders").toArray();
+            for (const QJsonValue &ov : olderArr)
+                olderSaves += ov.toObject().value("saves").toObject().value("total_files").toInt(0);
+            m.insert("migrateSaves", olderSaves > 0);
+            m.insert("removeOldFolders", false);
             m_scanReady.append(m);
         }
         const QJsonArray selArr = obj.value("needs_selection").toArray();
@@ -3377,7 +3530,7 @@ void Backend::scanParentFolder(const QString &rawPath) {
         m_scanCurrentIndex = 0;
         if (!m_scanNeedsSel.isEmpty())
             m_scanPhase = "selecting";
-        else if (!m_scanReady.isEmpty() || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
+        else if (!m_scanUpgrades.isEmpty() || !m_scanReady.isEmpty() || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
             m_scanPhase = "review";
         else
             m_scanPhase = "empty";
@@ -3431,7 +3584,7 @@ void Backend::skipScanCandidate() {
                 break;
             }
         }
-        m_scanPhase = (!m_scanReady.isEmpty() || anyPicked || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
+        m_scanPhase = (!m_scanUpgrades.isEmpty() || !m_scanReady.isEmpty() || anyPicked || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
                           ? "review"
                           : "empty";
     }
@@ -3456,7 +3609,7 @@ void Backend::skipRemainingScanCandidates() {
             break;
         }
     }
-    m_scanPhase = (!m_scanReady.isEmpty() || anyPicked || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
+    m_scanPhase = (!m_scanUpgrades.isEmpty() || !m_scanReady.isEmpty() || anyPicked || !m_scanRemoved.isEmpty() || !m_scanDuplicates.isEmpty())
                       ? "review"
                       : "empty";
     rebuildFolderScanState();
@@ -3482,7 +3635,12 @@ void Backend::editScanSelection(int index) {
 }
 
 void Backend::setScanItemChecked(const QString &section, int index, bool checked) {
-    if (section == "add") {
+    if (section == "upgrades" && index >= 0 && index < m_scanUpgrades.size()) {
+        QVariantMap m = m_scanUpgrades[index].toMap();
+        m.insert("checked", checked);
+        m_scanUpgrades[index] = m;
+        rebuildFolderScanState();
+    } else if (section == "add") {
         // index matches the flattened resolvedItems list
         int cursor = 0;
         for (int i = 0; i < m_scanReady.size(); ++i) {
@@ -3518,6 +3676,27 @@ void Backend::setScanItemChecked(const QString &section, int index, bool checked
         m.insert("checked", checked);
         m_scanDuplicates[index] = m;
         rebuildFolderScanState();
+    }
+}
+
+void Backend::setScanItemOption(const QString &section, int index, const QString &key, const QVariant &value) {
+    if (section == "upgrades" && index >= 0 && index < m_scanUpgrades.size()) {
+        QVariantMap m = m_scanUpgrades[index].toMap();
+        m.insert(key, value);
+        m_scanUpgrades[index] = m;
+        rebuildFolderScanState();
+    } else if (section == "add") {
+        int cursor = 0;
+        for (int i = 0; i < m_scanReady.size(); ++i) {
+            if (cursor == index) {
+                QVariantMap m = m_scanReady[i].toMap();
+                m.insert(key, value);
+                m_scanReady[i] = m;
+                rebuildFolderScanState();
+                return;
+            }
+            ++cursor;
+        }
     }
 }
 
@@ -3666,6 +3845,13 @@ bool Backend::commitFolderScan() {
         entry.insert("upscale", m_scanUpscale);
         entry.insert("renpy_renderer", "auto");
         entry.insert("gl_mode", "zink");
+        const QString detVer = m.value("version").toString().trimmed();
+        if (!detVer.isEmpty()) {
+            QJsonObject catObj = defaultCatalogObj();
+            catObj.insert("installed_version", detVer);
+            catObj.insert("added_at", utcNowIso());
+            entry.insert("catalog", catObj);
+        }
 
         m_games.insert(gid, entry);
         existingPaths.insert(norm);
@@ -3728,6 +3914,144 @@ bool Backend::commitFolderScan() {
     if (willAutoEnrich)
         enqueueAutoEnrichGids(addedGids, false);
     return true;
+}
+
+void Backend::submitFolderScan() {
+    if (m_scanBusy)
+        return;
+    QList<QStringList> tasks;
+    for (const QVariant &v : std::as_const(m_scanUpgrades)) {
+        const QVariantMap m = v.toMap();
+        if (!m.value("checked").toBool())
+            continue;
+        const QString gid = m.value("gid").toString().trimmed();
+        const QString target = m.value("target").toString().trimmed();
+        if (gid.isEmpty() || target.isEmpty())
+            continue;
+        QStringList args{"apply-upgrade", gid, "--path", target, "--json"};
+        const QString runner = m.value("runner").toString().trimmed();
+        if (!runner.isEmpty())
+            args << "--runner" << runner;
+        const QString ver = m.value("new_version").toString().trimmed();
+        if (!ver.isEmpty())
+            args << "--version" << ver;
+        args << (m.value("migrateSaves", true).toBool() ? "--migrate-saves" : "--no-migrate-saves");
+        args << (m.value("removeOldFolder", false).toBool() ? "--remove-old" : "--no-remove-old");
+        const QString mergeGid = m.value("merge_remove_gid").toString().trimmed();
+        if (!mergeGid.isEmpty())
+            args << "--merge-remove-gid" << mergeGid;
+        if (!m_scanParent.isEmpty())
+            args << "--protected-dir" << m_scanParent;
+        tasks.append(args);
+    }
+
+    // Queue older sibling folder trash/migration tasks for newly added ready items.
+    for (const QVariant &v : std::as_const(m_scanReady)) {
+        const QVariantMap m = v.toMap();
+        if (!m.value("checked").toBool())
+            continue;
+        const bool migrate = m.value("migrateSaves", false).toBool();
+        const bool removeOld = m.value("removeOldFolders", false).toBool();
+        if (!removeOld)
+            continue;
+        const QString newFolder = m.value("folder").toString().trimmed();
+        const QString newRunner = m.value("runner").toString().trimmed();
+        const QVariantList olders = m.value("older_folders").toList();
+        for (const QVariant &ov : olders) {
+            const QVariantMap om = ov.toMap();
+            const QString of = om.value("folder").toString().trimmed();
+            if (of.isEmpty() || newFolder.isEmpty())
+                continue;
+            QStringList args{"trash-folder", of, "--new-folder", newFolder, "--json"};
+            if (migrate) {
+                args << "--migrate-saves-to" << newFolder
+                     << "--old-runner" << om.value("runner").toString()
+                     << "--new-runner" << newRunner;
+            }
+            if (!m_scanParent.isEmpty())
+                args << "--protected-dir" << m_scanParent;
+            tasks.append(args);
+        }
+    }
+
+    if (tasks.isEmpty()) {
+        if (commitFolderScan())
+            emit folderScanCompleted();
+        return;
+    }
+
+    m_scanBusy = true;
+    m_scanError.clear();
+    rebuildFolderScanState();
+    runNextScanUpgradeTask(tasks, 0, 0, 0, 0, {}, {});
+}
+
+void Backend::runNextScanUpgradeTask(const QList<QStringList> &tasks, int idx, int upgradedCount,
+                                     int savesCopied, int trashedCount, const QStringList &warnings,
+                                     const QString &lastGid) {
+    if (idx >= tasks.size()) {
+        // Now commit any remaining adds/removals/duplicates.
+        const bool ok = commitFolderScan();
+        m_scanBusy = false;
+        if (!ok) {
+            rebuildFolderScanState();
+            return;
+        }
+        refetchGamesFromDisk();
+        refetchUpscaleFromDisk();
+        syncGamesModel();
+        ensureGameDirWatcherPaths();
+        if (!lastGid.isEmpty() && m_games.contains(lastGid)) {
+            if (m_selectedGid == lastGid)
+                rebuildSelectedGameCache(true);
+            else
+                selectGame(lastGid);
+        }
+        fetchMissingIcons();
+
+        QStringList parts;
+        if (upgradedCount > 0)
+            parts.append(tr("%1 updated").arg(upgradedCount));
+        if (savesCopied > 0)
+            parts.append(tr("%1 save file(s) copied").arg(savesCopied));
+        if (trashedCount > 0)
+            parts.append(tr("%1 old folder(s) moved to Trash").arg(trashedCount));
+        if (!warnings.isEmpty())
+            showToast(tr("Upgrades finished with warning: %1").arg(warnings.constFirst()), true);
+        else if (!parts.isEmpty())
+            showToast(tr("Library updated: %1.").arg(parts.join(", ")));
+        emit folderScanCompleted();
+        return;
+    }
+
+    const QStringList args = tasks.at(idx);
+    const bool isUpgrade = (args.value(0) == "apply-upgrade");
+    runCoreJson(args, [this, tasks, idx, upgradedCount, savesCopied, trashedCount, warnings, lastGid, isUpgrade, args](
+                          const QJsonObject &obj, bool ok, const QString &err) {
+        int nextUp = upgradedCount;
+        int nextSaves = savesCopied;
+        int nextTrash = trashedCount;
+        QStringList nextWarn = warnings;
+        QString nextGid = lastGid;
+        if (!ok || !obj.value("ok").toBool(true)) {
+            const QString msg = obj.value("error").toString(err.isEmpty() ? tr("Upgrade failed.") : err);
+            nextWarn.append(msg);
+        } else {
+            if (isUpgrade) {
+                ++nextUp;
+                nextGid = obj.value("gid").toString(args.value(1));
+                if (obj.value("old_folder_removed").toBool())
+                    ++nextTrash;
+                const QString w = obj.value("old_folder_warning").toString();
+                if (!w.isEmpty())
+                    nextWarn.append(w);
+            } else {
+                ++nextTrash;
+            }
+            nextSaves += obj.value("saves_copied").toInt(0);
+        }
+        runNextScanUpgradeTask(tasks, idx + 1, nextUp, nextSaves, nextTrash, nextWarn, nextGid);
+    });
 }
 
 void Backend::launchSelected(const QString &mode) {
@@ -4813,6 +5137,13 @@ void Backend::linkFolderToSelected() {
             if (updateFields(updates)) {
                 m_missingCache.remove(gid);
                 fetchMissingIcons();
+                runCoreJson({"catalog-detect-local", gid}, [this, gid](const QJsonObject &, bool ok, const QString &) {
+                    if (ok) {
+                        refetchGamesFromDisk();
+                        syncGamesModel();
+                        rebuildSelectedGameCache(true);
+                    }
+                });
                 showToast(tr("Linked folder and restored game."));
             }
         });
