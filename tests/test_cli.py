@@ -50,7 +50,7 @@ class CliValidationTests(unittest.TestCase):
             self.fail(f"core {args} failed: {proc.stdout}\n{proc.stderr}")
         return proc
 
-    def test_add_set_tset_validation_and_duplicate_path(self):
+    def test_add_set_validation_and_duplicate_path(self):
         bad = self.core("add", "--name", "Bad", "--runner", "native", "--path", str(self.exe),
                         check=False)
         self.assertNotEqual(bad.returncode, 0)
@@ -59,14 +59,10 @@ class CliValidationTests(unittest.TestCase):
         self.core("add", "--name", "Good Game", "--runner", "proton", "--path", str(self.exe))
         gid = json.loads(self.lib.read_text())["games"].keys().__iter__().__next__()
         self.core("set", gid, "fps", "60")
-        self.core("tset", gid, "thread", "TextOutA")
         self.core("set", gid, "hud", "true")
-        self.core("tset", gid, "enabled", "true")
         games = json.loads(self.lib.read_text())["games"]
         self.assertEqual(games[gid]["fps"], "60")
-        self.assertEqual(games[gid]["translate"]["thread"], "TextOutA")
         self.assertEqual(games[gid]["hud"], "1")
-        self.assertEqual(games[gid]["translate"]["enabled"], "1")
 
         before = self.lib.read_bytes()
         for args in (
@@ -79,8 +75,6 @@ class CliValidationTests(unittest.TestCase):
             ("set", gid, "hud_bg_alpha", "NaN"),
             ("set", gid, "path", str(self.tmp / "missing.exe")),
             ("set", gid, "runner", "bogus"),
-            ("tset", gid, "bogus_field", "x"),
-            ("tset", gid, "enabled", "maybe"),
         ):
             proc = self.core(*args, check=False)
             self.assertNotEqual(proc.returncode, 0, args)

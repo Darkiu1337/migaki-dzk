@@ -1,10 +1,9 @@
 #!/bin/bash
-# migaki-doctor — self-test the Anime4K Restore filter chain + translation
+# migaki-doctor — self-test the Anime4K Restore filter chain and runtime
 # readiness, without any game.
 # Checks, in order: layer manifest, library resolution, shaders, GPUs,
 # runner backends, 32-bit/WoW64 posture, (with a display) a live
-# vkcube+vkBasalt run, and the translation deps (bridge client, requests,
-# textbox, QML modules, browser, GUI self-test).
+# vkcube+vkBasalt run, Qt Quick GUI self-test, and local state integrity.
 # Exit 0 = chain ready, 1 = problems found. Never touches user config.
 # Usage: migaki-doctor [--live/--no-live]  (also: migaki doctor)
 _SRC="${BASH_SOURCE[0]}"
@@ -428,130 +427,7 @@ else
 fi
 unset _GS
 
-# 7. Translation readiness (read-only: presence only, no launches).
-_TDIR="$SCRIPT_DIR/../translate"
-if python3 -c "import websocket, requests" 2>/dev/null; then
-  ok "python bridge deps (websocket, requests)"
-else
-  bad "python websocket/requests missing (translation pipeline needs them; see requirements.md)"
-fi
-if [ -x "$_TDIR/textbox.py" ]; then
-  ok "translation textbox entry point"
-else
-  bad "translate/textbox.py missing or not executable"
-fi
-# The bridge only starts if Textractor is told to load it, and the extension
-# set MUST be bridge-only: Textractor otherwise loads its six stock extensions
-# on a missing SavedExtensions.txt, stalling the pipeline (docs/translate.md).
-_TX="$(ak_config_get prefix "")"
-[ -n "$_TX" ] || _TX="$MIGAKI_RUNTIME_DIR/prefixes/default"
-_TANY=0
-for _ARCH in x86 x64; do
-  _TD="$_TX/drive_c/Textractor/$_ARCH"
-  _CD="$(ak_textractor_dir "$_ARCH")"
-  if [ -f "$_TD/Textractor.exe" ]; then
-    _TANY=1
-    ok "Textractor ($_ARCH) installed (prefix: $_TD)"
-    _SE="$_TD/SavedExtensions.txt"
-    if [ -f "$_SE" ]; then
-      if [ "$(tr -d '[:space:]' < "$_SE")" = "textractor_websocket_${_ARCH}>" ]; then
-        ok "Textractor ($_ARCH) extensions: bridge-only"
-      else
-        bad "Textractor ($_ARCH) SavedExtensions.txt is not bridge-only — re-run ./install.sh (docs/translate.md)"
-      fi
-    else
-      bad "Textractor ($_ARCH) SavedExtensions.txt missing — re-run ./install.sh"
-    fi
-    _BX="$_TD/textractor_websocket_${_ARCH}.xdll"
-    _FIXED=""
-    for _cand in "$_TDIR/vendor/textractor_websocket_${_ARCH}.fixed.dll" \
-                 "$_TDIR/vendor/bridge-fixed/textractor_websocket_${_ARCH}.dll" \
-                 "$MIGAKI_ROOT/translate/bridge-fixed/textractor_websocket_${_ARCH}.dll"; do
-      [ -f "$_cand" ] && { _FIXED="$_cand"; break; }
-    done
-    if [ -n "$_FIXED" ] && [ -f "$_BX" ] && cmp -s "$_FIXED" "$_BX"; then
-      ok "v2 (tagged) bridge installed ($_ARCH)"
-    else
-      echo "note: stock $_ARCH bridge installed — the in-app Text Hooker picker needs the v2 build (docs/translate.md)"
-    fi
-    unset _FIXED _cand
-  elif [ -f "$_CD/Textractor.exe" ]; then
-    ok "Textractor ($_ARCH) canonical install present ($_CD) but not linked into $_TX"
-    _TANY=1
-  fi
-done
-[ "$_TANY" = "0" ] && skip "Textractor not installed (run install.sh translation step)"
-[ -L "$_TX/drive_c/Textractor" ] \
-  && ok "Textractor dir is a symlink -> $(readlink "$_TX/drive_c/Textractor")"
-unset _TX _TD _CD _SE _BX _ARCH _TANY _FIXED _cand
-if [ -f "$_TDIR/tyrano_hook.py" ]; then
-  ok "Tyrano/Electron CDP hook (tyrano_hook.py)"
-else
-  bad "translate/tyrano_hook.py missing"
-fi
-if [ -f "$_TDIR/rpgmaker_hook.js" ] && [ -f "$_TDIR/rpgmaker_bridge.py" ]; then
-  ok "RPGMaker MV/MZ injected hook (rpgmaker_hook.js + relay)"
-else
-  bad "translate/rpgmaker_hook.js or rpgmaker_bridge.py missing"
-fi
-_QD="$(python3 -c "from PySide6.QtCore import QLibraryInfo; print(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))" 2>/dev/null || true)"
-_QMISSING=""
-if [ -z "$_QD" ]; then
-  _QMISSING="QtQuick Controls Layouts Dialogs Effects (no QML import path)"
-else
-  for _m in QtQuick QtQuick/Controls QtQuick/Layouts QtQuick/Dialogs QtQuick/Effects; do
-    if [ -d "$_QD/$_m" ] && find "$_QD/$_m" -maxdepth 1 \( -name 'qmldir' -o -name '*.so' \) -print -quit 2>/dev/null | grep -q .; then
-      :
-    else
-      _QMISSING="$_QMISSING ${_m##*/}"
-    fi
-  done
-fi
-if [ -z "$_QMISSING" ]; then
-  ok "QtQuick QML modules (Controls/Layouts/Dialogs/Effects)"
-else
-  bad "QML modules missing:$_QMISSING (the textbox needs qt6-declarative)"
-fi
-if [ -n "$_QD" ] && [ -d "$_QD/org/kde/desktop" ]; then
-  ok "KDE Quick Controls style (follows desktop colour scheme)"
-else
-  echo "note: org.kde.desktop QML style absent — the textbox uses the Fusion fallback (install qqc2-desktop-style)"
-fi
-unset _QD _QMISSING _m
-# Textbox always-on-top support for this session (stacking-only backends).
-_ak_wl=0
-case "${XDG_SESSION_TYPE:-}" in wayland) _ak_wl=1 ;; esac
-[ -n "${WAYLAND_DISPLAY:-}" ] && _ak_wl=1
-_ak_desk="$(printf '%s' "${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-}}" | tr '[:lower:]' '[:upper:]')"
-if [ "$_ak_wl" = "0" ]; then
-  ok "textbox Top: X11 keep-above hint (native)"
-else
-  case "$_ak_desk" in
-    *HYPRLAND*)
-      if command -v hyprctl >/dev/null 2>&1; then
-        ok "textbox Top: Hyprland (hyprctl pin/bring-to-top)"
-      else
-        bad "textbox Top: Hyprland session but hyprctl not found"
-      fi ;;
-    *KDE*)
-      if command -v qdbus6 >/dev/null 2>&1 || command -v qdbus >/dev/null 2>&1; then
-        ok "textbox Top: KDE KWin keep-above (qdbus present)"
-      else
-        bad "textbox Top: KDE session but qdbus/qdbus6 not found"
-      fi ;;
-    *GNOME*)
-      if command -v gnome-extensions >/dev/null 2>&1 \
-         && gnome-extensions list --enabled 2>/dev/null | grep -q 'vn-textbox-top@migaki'; then
-        ok "textbox Top: GNOME Shell extension enabled"
-      else
-        skip "textbox Top: GNOME Wayland needs the Shell extension (re-run install.sh)"
-      fi ;;
-    *)
-      skip "textbox Top: unsupported on this Wayland compositor (Float still applies)" ;;
-  esac
-fi
-unset _ak_wl _ak_desk
-# Qt Quick GUI + core smoke test (skip spawning a nested GUI when already inside it).
+# 7. Qt Quick GUI + core smoke test (skip spawning a nested GUI when already inside it).
 if [ "$FROM_GUI" = "1" ]; then
   ok "GUI (Qt Quick session active)"
 else
@@ -571,18 +447,6 @@ else
   fi
   unset _GUI _cand
 fi
-_BR=""
-for _b in brave brave-browser brave-origin chromium chromium-browser google-chrome google-chrome-stable chrome microsoft-edge microsoft-edge-stable vivaldi opera; do
-  _p="$(command -v "$_b" 2>/dev/null)" || continue
-  _BR="$_p"; break
-done
-# (default-browser resolution lives in install.sh; doctor only needs any pick.)
-if [ -n "$_BR" ]; then
-  ok "Chromium browser for DeepL automation: $_BR"
-else
-  bad "no Chromium browser found (translation needs one; run install.sh)"
-fi
-unset _BR _b _p _TDIR
 
 # 8. Local state integrity (read-only): invalid JSON, corrupt backups, missing
 # game paths. Never rewrites or resets user files.
@@ -629,23 +493,6 @@ else
   ok "local state files valid (games/config/upscale/tools_state)"
 fi
 unset _STATE_ISSUES _issue
-
-# Local service ports: occupied ports are informational (another session may be
-# running) but reported so stuck sessions are visible.
-_PORT_BUSY=""
-for _port in 6677 6678 9222; do
-  if command -v ss >/dev/null 2>&1; then
-    if ss -ltn 2>/dev/null | grep -qE "[:.]${_port}[[:space:]]"; then
-      _PORT_BUSY="${_PORT_BUSY:+$_PORT_BUSY }$_port"
-    fi
-  fi
-done
-if [ -n "$_PORT_BUSY" ]; then
-  ok "local service port(s) in use: $_PORT_BUSY"
-else
-  skip "local service ports 6677/6678/9222 free"
-fi
-unset _PORT_BUSY _port
 
 echo "doctor: $pass passed, $fail failed."
 if [ "$JSON_MODE" = "1" ]; then

@@ -14,28 +14,24 @@ Item {
     property var folderScanDialog: null
     property var settingsDialog: null
     property var doctorDialog: null
-    property var threadDialog: null
     property var promptDialog: null
     property var deleteDialog: null
     property var helpDialog: null
     property var unrenDialog: null
     property var rpgLiveEditorDialog: null
     property var rpgDecrypterDialog: null
-    property var glossaryDialog: null
     property var catalogSearchDialog: null
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
                                     || Boolean(folderScanDialog && folderScanDialog.visible)
                                     || Boolean(settingsDialog && settingsDialog.visible)
                                     || Boolean(doctorDialog && doctorDialog.visible)
-                                    || Boolean(threadDialog && threadDialog.visible)
                                     || Boolean(helpDialog && helpDialog.visible)
                                     || Boolean(promptDialog && promptDialog.visible)
                                     || Boolean(deleteDialog && deleteDialog.visible)
                                     || Boolean(unrenDialog && unrenDialog.visible)
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
-                                    || Boolean(glossaryDialog && glossaryDialog.visible)
                                     || Boolean(catalogSearchDialog && catalogSearchDialog.visible)
 
     function ensureInlineDialog(propName, comp) {
@@ -79,7 +75,6 @@ Item {
         if (d) d.open()
     }
     function openSettings() {
-        backend.refreshTranslateConfig()
         backend.refreshProviderAuthStatus()
         const d = ensureInlineDialog("settingsDialog", settingsComponent)
         if (d) d.open()
@@ -88,20 +83,10 @@ Item {
         const d = ensureDialog("catalogSearchDialog", catalogSearchComponent)
         if (d) d.openWithQuery(initialQuery || "")
     }
-    function openGlossary() {
-        backend.refreshGlossary()
-        const d = ensureInlineDialog("glossaryDialog", glossaryComponent)
-        if (d) d.open()
-    }
     function openDoctor() {
         const d = ensureInlineDialog("doctorDialog", doctorComponent)
         if (d) d.open()
         backend.runDoctor(false)
-    }
-    function openThreads() {
-        const d = ensureInlineDialog("threadDialog", threadComponent)
-        if (d) d.open()
-        backend.startThreadPicker()
     }
     function toggleHelp() {
         const d = ensureInlineDialog("helpDialog", helpComponent)
@@ -131,9 +116,7 @@ Item {
         if (rpgLiveEditorDialog && rpgLiveEditorDialog.visible) { rpgLiveEditorDialog.close(); return }
         if (rpgDecrypterDialog && rpgDecrypterDialog.visible) { rpgDecrypterDialog.close(); return }
         if (unrenDialog && unrenDialog.visible) { unrenDialog.close(); return }
-        if (threadDialog && threadDialog.visible) { threadDialog.close(); return }
         if (doctorDialog && doctorDialog.visible) { doctorDialog.close(); return }
-        if (glossaryDialog && glossaryDialog.visible) { glossaryDialog.close(); return }
         if (settingsDialog && settingsDialog.visible) { settingsDialog.close(); return }
         if (folderScanDialog && folderScanDialog.visible) { folderScanDialog.close(); return }
         if (addDialog && addDialog.visible) { addDialog.close(); return }
@@ -676,57 +659,6 @@ Item {
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
-            Label { text: qsTr("Translation"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 10
-                rowSpacing: 8
-                Label { text: qsTr("Target language"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                AppTextField {
-                    Layout.fillWidth: true; implicitHeight: 32
-                    accessibleLabel: qsTr("Target language")
-                    text: backend.translateConfig.tgtlang || ""
-                    onEditingFinished: backend.updateTranslateConfig("tgtlang", text.trim())
-                }
-                Label { text: qsTr("Source language"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                AppTextField {
-                    objectName: "translateSrcLangField"
-                    Layout.fillWidth: true; implicitHeight: 32
-                    accessibleLabel: qsTr("Source language")
-                    text: backend.translateConfig.srclang || ""
-                    onEditingFinished: backend.updateTranslateConfig("srclang", text.trim())
-                }
-                Label { text: qsTr("Context lines"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                AppTextField {
-                    Layout.fillWidth: true; implicitHeight: 32
-                    accessibleLabel: qsTr("Context lines")
-                    text: backend.translateConfig.context_lines !== undefined ? String(backend.translateConfig.context_lines) : ""
-                    onEditingFinished: backend.updateTranslateConfig("context_lines", text.trim())
-                }
-                Label { text: qsTr("Default DeepL browser"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                AppTextField {
-                    Layout.fillWidth: true; implicitHeight: 32
-                    accessibleLabel: qsTr("Default DeepL browser")
-                    placeholderText: qsTr("Auto-detect")
-                    text: backend.translateConfig.brave_bin || ""
-                    onEditingFinished: backend.updateTranslateConfig("brave_bin", text.trim())
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                CheckBox {
-                    text: qsTr("Show DeepL browser by default")
-                    font.pixelSize: theme.textSize - 2
-                    checked: backend.translateConfig.browser_hidden === false
-                    onToggled: backend.updateTranslateConfig("browser_hidden", checked ? "0" : "1")
-                }
-                Item { Layout.fillWidth: true }
-            }
-
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
-
             Label { text: qsTr("Catalog & Providers"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
             ColumnLayout {
                 Layout.fillWidth: true
@@ -947,292 +879,6 @@ Item {
         }
     }
 
-    // --- Name Glossary ---
-    Component {
-        id: glossaryComponent
-        Dialog {
-        id: glossaryDialog
-        objectName: "glossaryDialog"
-        width: Math.min(520, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 22
-        implicitWidth: width
-        implicitHeight: Math.min(glossCol.implicitHeight + topPadding + bottomPadding,
-                                    Math.max(200, (Overlay.overlay ? Overlay.overlay.height : 500) - 24))
-        height: implicitHeight
-        Material.roundedScale: theme.panelRadius
-        Overlay.modal: Rectangle { color: theme.scrim }
-        background: Rectangle { color: theme.surface; border.width: 1; border.color: theme.borderStrong; radius: theme.panelRadius; clip: true }
-        property var draft: []
-        property string newJa: ""
-        property string newEn: ""
-        property string boundGid: ""
-        property string draftGid: ""
-        property bool loading: true
-        property bool saving: false
-        property string saveError: ""
-        property string loadError: ""
-
-        function rebuildJson() {
-            return JSON.stringify(glossaryDialog.draft)
-        }
-
-        function syncFromBackend(force) {
-            if (!glossaryDialog.opened)
-                return
-            const gid = backend.selectedGid || ""
-            if (gid !== glossaryDialog.boundGid) {
-                glossaryDialog.boundGid = gid
-                glossaryDialog.draft = []
-                glossaryDialog.draftGid = ""
-                glossaryDialog.loading = true
-                glossaryDialog.saveError = ""
-                glossaryDialog.loadError = ""
-                backend.refreshGlossary()
-                return
-            }
-            if (gid.length === 0) {
-                glossaryDialog.draft = []
-                glossaryDialog.draftGid = ""
-                glossaryDialog.loading = false
-                return
-            }
-            if (backend.glossaryLoading) {
-                glossaryDialog.loading = true
-                return
-            }
-            if (backend.glossaryGid === gid) {
-                if (glossaryDialog.loading || glossaryDialog.draftGid !== gid || force) {
-                    glossaryDialog.draft = JSON.parse(JSON.stringify(backend.glossaryEntries || []))
-                    glossaryDialog.draftGid = gid
-                    glossaryDialog.loading = false
-                }
-                if (!glossaryDialog.saving)
-                    glossaryDialog.loadError = backend.glossaryError || ""
-            } else {
-                glossaryDialog.loading = true
-            }
-        }
-
-        function saveDraft() {
-            if (glossaryDialog.loading || glossaryDialog.saving)
-                return
-            const gid = backend.selectedGid || ""
-            if (!gid || glossaryDialog.boundGid !== gid || glossaryDialog.draftGid !== gid) {
-                glossaryDialog.saveError = qsTr("Selection changed; reopen the glossary.")
-                return
-            }
-            for (let i = 0; i < glossaryDialog.draft.length; ++i) {
-                const entry = glossaryDialog.draft[i] || ({})
-                if (String(entry.ja || "").trim().length > 200
-                    || String(entry.en || "").trim().length > 200) {
-                    glossaryDialog.saveError = qsTr("Glossary entries are limited to 200 characters.")
-                    return
-                }
-            }
-            glossaryDialog.saveError = ""
-            glossaryDialog.saving = true
-            backend.saveGlossary(glossaryDialog.rebuildJson())
-        }
-
-        onOpened: {
-            glossaryDialog.boundGid = backend.selectedGid || ""
-            glossaryDialog.draft = []
-            glossaryDialog.draftGid = ""
-            glossaryDialog.loading = true
-            glossaryDialog.saving = false
-            glossaryDialog.saveError = ""
-            glossaryDialog.loadError = ""
-            glossaryDialog.newJa = ""
-            glossaryDialog.newEn = ""
-            glossaryDialog.syncFromBackend()
-            Qt.callLater(function() {
-                newJaField.forceActiveFocus()
-                glossaryDialog.syncFromBackend()
-            })
-        }
-        onClosed: {
-            glossaryDialog.saving = false
-        }
-
-        Connections {
-            target: backend
-            function onGlossaryChanged() { glossaryDialog.syncFromBackend() }
-            function onSelectionChanged() { glossaryDialog.syncFromBackend() }
-            function onGlossarySaveFinished(ok, error, gid) {
-                if (!glossaryDialog.opened || gid !== glossaryDialog.boundGid)
-                    return
-                glossaryDialog.saving = false
-                if (ok) {
-                    glossaryDialog.saveError = ""
-                    glossaryDialog.close()
-                } else {
-                    glossaryDialog.saveError = error
-                }
-            }
-        }
-
-        ColumnLayout {
-            id: glossCol
-            width: glossaryDialog.availableWidth
-            spacing: 12
-            Label { text: qsTr("Name glossary"); font.pixelSize: theme.textSize + 4; font.weight: Font.DemiBold; color: theme.foreground }
-            Label {
-                visible: glossaryDialog.loading
-                text: qsTr("Loading glossary…")
-                font.pixelSize: theme.textSize - 2
-                color: theme.muted
-            }
-            Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 200; Layout.minimumHeight: 140
-                radius: theme.controlRadius; color: theme.surfaceRecessed; border.width: 1; border.color: theme.borderSubtle
-                ListView {
-                    id: glossList
-                    objectName: "glossaryList"
-                    anchors.fill: parent; anchors.margins: 6; clip: true; spacing: 4
-                    activeFocusOnTab: true
-                    focus: true
-                    Accessible.role: Accessible.List
-                    Accessible.name: qsTr("Name glossary")
-                    Keys.onUpPressed: function(event) {
-                        if (currentIndex > 0) currentIndex -= 1
-                        positionViewAtIndex(currentIndex, ListView.Contain)
-                        event.accepted = true
-                    }
-                    Keys.onDownPressed: function(event) {
-                        if (currentIndex < count - 1) currentIndex += 1
-                        positionViewAtIndex(currentIndex, ListView.Contain)
-                        event.accepted = true
-                    }
-                    Keys.onPressed: function(event) {
-                        if (event.key === Qt.Key_Home && count > 0) {
-                            currentIndex = 0; positionViewAtIndex(0, ListView.Beginning); event.accepted = true
-                        } else if (event.key === Qt.Key_End && count > 0) {
-                            currentIndex = count - 1; positionViewAtIndex(count - 1, ListView.End); event.accepted = true
-                        }
-                    }
-                    model: glossaryDialog.draft
-                    delegate: RowLayout {
-                        required property int index
-                        required property var modelData
-                        width: glossList.width - glossList.ScrollBar.vertical.gutter
-                        spacing: 6
-                        Label { Layout.preferredWidth: 130; text: modelData.ja || ""; elide: Text.ElideRight; font.pixelSize: theme.textSize - 1; color: theme.foreground }
-                        AppTextField {
-                            Layout.fillWidth: true; implicitHeight: 30
-                            accessibleLabel: qsTr("English rendering") + " — " + (modelData.ja || "")
-                            text: modelData.en || ""
-                            onEditingFinished: {
-                                const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
-                                next[index].en = text.trim()
-                                glossaryDialog.draft = next
-                            }
-                        }
-                        AppButton {
-                            text: qsTr("Delete")
-                            accessibleName: qsTr("Delete")
-                            onClicked: {
-                                const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
-                                next.splice(index, 1)
-                                glossaryDialog.draft = next
-                            }
-                        }
-                    }
-                    ScrollBar.vertical: AppScrollBar {}
-                }
-                Label {
-                    anchors.centerIn: parent
-                    visible: !glossaryDialog.loading && glossaryDialog.draft.length === 0
-                    text: qsTr("No names learned yet.")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.muted
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 6
-                AppTextField {
-                    id: newJaField
-                    objectName: "glossaryNewJaField"
-                    Layout.preferredWidth: 150; implicitHeight: 32
-                    accessibleLabel: qsTr("Japanese name")
-                    placeholderText: qsTr("Japanese name")
-                    text: glossaryDialog.newJa
-                    onTextEdited: {
-                        glossaryDialog.newJa = text
-                        glossaryDialog.saveError = ""
-                    }
-                }
-                AppTextField {
-                    id: newEnField
-                    objectName: "glossaryNewEnField"
-                    Layout.fillWidth: true; implicitHeight: 32
-                    accessibleLabel: qsTr("English rendering")
-                    placeholderText: qsTr("English rendering")
-                    text: glossaryDialog.newEn
-                    onTextEdited: {
-                        glossaryDialog.newEn = text
-                        glossaryDialog.saveError = ""
-                    }
-                }
-                AppButton {
-                    id: addGlossaryButton
-                    text: qsTr("Add entry")
-                    enabled: !glossaryDialog.loading && !glossaryDialog.saving
-                             && glossaryDialog.newJa.trim().length > 0
-                             && glossaryDialog.newJa.trim().length <= 200
-                             && glossaryDialog.newEn.trim().length <= 200
-                    onClicked: {
-                        const next = JSON.parse(JSON.stringify(glossaryDialog.draft))
-                        next.push({ ja: glossaryDialog.newJa.trim(), en: glossaryDialog.newEn.trim(), source: "user" })
-                        glossaryDialog.draft = next
-                        glossaryDialog.newJa = ""
-                        glossaryDialog.newEn = ""
-                    }
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: !glossaryDialog.loading && glossaryDialog.loadError.length > 0
-                         && glossaryDialog.saveError.length === 0
-                text: glossaryDialog.loadError
-                wrapMode: Text.Wrap
-                color: theme.warning
-                font.pixelSize: theme.textSize - 2
-            }
-            Label {
-                objectName: "glossaryErrorLabel"
-                Layout.fillWidth: true
-                visible: glossaryDialog.saveError.length > 0
-                text: glossaryDialog.saveError
-                wrapMode: Text.Wrap
-                color: theme.danger
-                font.pixelSize: theme.textSize - 2
-            }
-            RowLayout {
-                Layout.fillWidth: true; spacing: 6
-                Item { Layout.fillWidth: true }
-                AppButton {
-                    objectName: "glossaryCloseButton"
-                    text: qsTr("Close")
-                    onClicked: glossaryDialog.close()
-                }
-                AppButton {
-                    objectName: "glossarySaveButton"
-                    primary: true
-                    text: glossaryDialog.saving ? qsTr("Saving…") : qsTr("Save")
-                    enabled: !glossaryDialog.loading && !glossaryDialog.saving
-                             && glossaryDialog.loadError.length === 0
-                             && glossaryDialog.draftGid === glossaryDialog.boundGid
-                             && glossaryDialog.boundGid === (backend.selectedGid || "")
-                    onClicked: glossaryDialog.saveDraft()
-                }
-            }
-        }
-        }
-    }
-
     // --- System Doctor ---
     Component {
         id: doctorComponent
@@ -1352,180 +998,6 @@ Item {
                 AppButton {
                     text: qsTr("Close")
                     onClicked: doctorDialog.close()
-                }
-            }
-        }
-        }
-    }
-
-    // --- Thread Picker ---
-    Component {
-        id: threadComponent
-        Dialog {
-        id: threadDialog
-        objectName: "threadDialog"
-        width: Math.min(520, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
-        padding: 22
-        implicitHeight: Math.min(threadCol.implicitHeight + topPadding + bottomPadding,
-                                    Math.max(200, (Overlay.overlay ? Overlay.overlay.height : 500) - 24))
-        height: implicitHeight
-        Material.roundedScale: theme.panelRadius
-        Overlay.modal: Rectangle { color: theme.scrim }
-        enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
-        exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
-        background: Rectangle {
-            color: theme.surface
-            border.width: 1
-            border.color: theme.borderStrong
-            radius: theme.panelRadius
-            clip: true
-        }
-        onOpened: Qt.callLater(function() { threadCancelButton.forceActiveFocus() })
-        onClosed: backend.stopThreadPicker()
-
-        ColumnLayout {
-            id: threadCol
-            width: threadDialog.availableWidth
-            spacing: 12
-            LayoutMirroring.enabled: dialogs.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                text: qsTr("Pick Dialogue Thread")
-                font.pixelSize: theme.textSize + 4
-                font.weight: Font.DemiBold
-                color: theme.foreground
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                BusyIndicator {
-                    visible: backend.threadsLoading
-                    running: backend.threadsLoading
-                    Layout.preferredWidth: 18
-                    Layout.preferredHeight: 18
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: Boolean(backend.threadsError)
-                    text: backend.threadsError
-                    wrapMode: Text.Wrap
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.warning
-                }
-                AppButton {
-                    visible: Boolean(backend.threadsError)
-                    text: qsTr("Retry")
-                    onClicked: backend.retryThreadPicker()
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 260
-                Layout.minimumHeight: 220
-                Layout.fillHeight: true
-                clip: true
-                radius: theme.controlRadius
-                color: theme.surfaceRecessed
-                border.width: 1
-                border.color: theme.borderSubtle
-
-                ListView {
-                    id: threadList
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    clip: true
-                    spacing: 4
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: AppScrollBar { id: threadSb }
-                    model: backend.liveThreads
-                    delegate: Rectangle {
-                        required property var modelData
-                        id: threadRow
-                        width: Math.max(0, ListView.view.width - threadSb.gutter)
-                        height: tCol.implicitHeight + 10
-                        radius: theme.controlRadius
-                        color: modelData.current
-                               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
-                               : theme.background
-                        border.width: threadRow.activeFocus ? 2 : 1
-                        border.color: threadRow.activeFocus
-                                      ? theme.accent
-                                      : (modelData.current ? theme.accent : theme.border)
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.ListItem
-                        Accessible.name: "#" + modelData.num + " " + (modelData.name || "")
-                                        + " (" + modelData.n + ")"
-                        Accessible.description: modelData.last || ""
-                        Accessible.focusable: true
-                        Keys.onReturnPressed: function(event) {
-                            if (backend.savePickedThread(modelData.name || String(modelData.num)))
-                                threadDialog.close()
-                            event.accepted = true
-                        }
-                        Keys.onEnterPressed: function(event) {
-                            if (backend.savePickedThread(modelData.name || String(modelData.num)))
-                                threadDialog.close()
-                            event.accepted = true
-                        }
-                        Keys.onSpacePressed: function(event) {
-                            if (backend.savePickedThread(modelData.name || String(modelData.num)))
-                                threadDialog.close()
-                            event.accepted = true
-                        }
-
-                        TapHandler {
-                            onTapped: {
-                                threadRow.forceActiveFocus()
-                                if (backend.savePickedThread(modelData.name || String(modelData.num)))
-                                    threadDialog.close()
-                            }
-                        }
-
-                        ColumnLayout {
-                            id: tCol
-                            anchors.fill: parent
-                            anchors.margins: 5
-                            spacing: 2
-                            Label {
-                                text: "#" + modelData.num + " " + (modelData.name || "") + " (" + modelData.n + ")"
-                                font.weight: Font.DemiBold
-                                font.pixelSize: theme.textSize - 2
-                                color: theme.accent
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.last || ""
-                                elide: Text.ElideRight
-                                font.pixelSize: theme.textSize - 2
-                                color: theme.foreground
-                            }
-                        }
-                    }
-                }
-
-                Label {
-                    anchors.centerIn: parent
-                    visible: backend.liveThreads.length === 0 && !backend.threadsError
-                    text: qsTr("Waiting for text from ws://127.0.0.1:6677…")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.muted
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                Item { Layout.fillWidth: true }
-                AppButton {
-                    id: threadCancelButton
-                    objectName: "threadCancelButton"
-                    text: qsTr("Cancel")
-                    onClicked: threadDialog.close()
                 }
             }
         }

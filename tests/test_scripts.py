@@ -120,7 +120,6 @@ class SafeExtractTests(unittest.TestCase):
     def test_shell_scripts_syntax(self):
         scripts = [ROOT / "install.sh", ROOT / "uninstall.sh"]
         scripts += list((ROOT / "scripts").glob("*.sh"))
-        scripts += list((ROOT / "translate").glob("*.sh"))
         for path in scripts:
             res = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"{path}: {res.stderr}")
@@ -171,7 +170,7 @@ class ScriptHardeningTests(unittest.TestCase):
         root.mkdir()
         shutil.copy2(ROOT / "uninstall.sh", root / "uninstall.sh")
         sentinels = []
-        for comp in ("gamescope", "proton", "rpgmaker-linux", "textractor"):
+        for comp in ("gamescope", "proton", "rpgmaker-linux"):
             d = root / "runtime" / comp
             d.mkdir(parents=True)
             f = d / "keep-sentinel"
@@ -272,36 +271,9 @@ class DoctorJsonTests(unittest.TestCase):
         self.scripts.mkdir()
         shutil.copy2(ROOT / "scripts" / "migaki-doctor.sh",
                      self.scripts / "migaki-doctor.sh")
-        translate = self.tmp / "translate"
-        translate.mkdir()
-        for name in ("textbox.py", "tyrano_hook.py", "rpgmaker_hook.js",
-                     "rpgmaker_bridge.py"):
-            p = translate / name
-            p.write_text("#!/bin/sh\n", encoding="utf-8")
-            if name.endswith(".py"):
-                p.chmod(0o755)
-        self.qml = self.tmp / "qml"
-        for mod in ("QtQuick", "QtQuick/Controls", "QtQuick/Layouts",
-                    "QtQuick/Dialogs", "QtQuick/Effects"):
-            d = self.qml / mod
-            d.mkdir(parents=True)
-            (d / "qmldir").write_text("# fake\n", encoding="utf-8")
         self.fakebin = self.tmp / "bin"
         self.fakebin.mkdir()
-        real_python = shutil.which("python3") or sys.executable
-        pywrap = self.fakebin / "python3"
-        pywrap.write_text(
-            "#!/bin/bash\n"
-            "for a in \"$@\"; do\n"
-            "  case \"$a\" in\n"
-            "    *'import websocket, requests'*) exit 0 ;;\n"
-            f"    *PySide6.QtCore*) echo {shlex.quote(str(self.qml))}; exit 0 ;;\n"
-            "  esac\n"
-            "done\n"
-            f"exec {shlex.quote(real_python)} \"$@\"\n",
-            encoding="utf-8")
-        pywrap.chmod(0o755)
-        for name in ("umu-run", "brave"):
+        for name in ("umu-run",):
             p = self.fakebin / name
             p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             p.chmod(0o755)
@@ -324,7 +296,6 @@ class DoctorJsonTests(unittest.TestCase):
             'ak_rpgmaker_bin() { return 1; }\n'
             'ak_display_gpu_vendor() { return 1; }\n'
             'ak_output_gpu_vendor() { return 1; }\n'
-            f'ak_textractor_dir() {{ printf \'%s\' {shlex.quote(str(self.tmp / "textractor"))}; }}\n'
         )
         (self.scripts / "migaki-lib.sh").write_text(stub, encoding="utf-8")
 

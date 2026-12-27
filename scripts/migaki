@@ -66,9 +66,7 @@ except Exception as exc:
     raise SystemExit(1)
 games = data.get("games", {})
 for gid, g in games.items():
-    tr = g.get("translate") or {}
-    extra = ", +translate" if tr.get("enabled") == "1" else ""
-    print("{}	{} ({}, {}{})".format(gid, g.get("name", gid), g.get("runner", ""), g.get("variant", ""), extra))
+    print("{}	{} ({}, {})".format(gid, g.get("name", gid), g.get("runner", ""), g.get("variant", "")))
 '
 }
 json_get() {
@@ -102,7 +100,7 @@ gpu_list() { core_cmd gpus; }
 cmd_add() {
   local n_name="" n_path="" n_runner="" n_variant="L" n_gpu="auto (discrete GPU preferred)"
   local n_fps="off" n_hud="0" n_prefix="shared" n_lang="" n_upscale="0" n_shaders="1"
-  local n_tr_enabled="0" n_tr_hook="" noninteractive=0
+  local noninteractive=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) n_name="$2"; noninteractive=1; shift 2 ;;
@@ -116,8 +114,6 @@ cmd_add() {
       --lang) n_lang="$2"; noninteractive=1; shift 2 ;;
       --upscale) n_upscale="$2"; noninteractive=1; shift 2 ;;
       --shaders) n_shaders="$2"; noninteractive=1; shift 2 ;;
-      --tr-enabled) n_tr_enabled="$2"; noninteractive=1; shift 2 ;;
-      --tr-hook) n_tr_hook="$2"; noninteractive=1; shift 2 ;;
       *) echo "error: unknown add option '$1'" >&2; exit 1 ;;
     esac
   done
@@ -145,7 +141,7 @@ cmd_add() {
     new_id="$(core_cmd add --name "$n_name" --runner "$n_runner" --path "$n_path" \
       --variant "$n_variant" --gpu "$n_gpu" --fps "$n_fps" --hud "$n_hud" \
       --prefix-mode "$n_prefix" --lang "$n_lang" --upscale "$n_upscale" \
-      --shaders "$n_shaders" --tr-enabled "$n_tr_enabled" --tr-hook "$n_tr_hook")"
+      --shaders "$n_shaders")"
     if [ "$JSON_MODE" = "1" ]; then
       python3 -c 'import json,sys; print(json.dumps({"ok": True, "id": sys.argv[1]}))' "$new_id"
     else
@@ -256,11 +252,6 @@ cmd_add() {
   if [ "$runner" = "proton" ]; then
     gum confirm "Separate Wine prefix for this game? (default: shared)" && pmode="game"
   fi
-  tr_enabled="0"; tr_hook=""
-  if [ "$runner" = "proton" ] && gum confirm "Translate Japanese dialogue via DeepL?"; then
-    tr_enabled="1"
-    tr_hook="$(gum input --header "Hook code (optional — auto-detect at first setup)" --placeholder "HSX10@54DC0:game.exe")"
-  fi
   name="$(gum input --header "Display name" --placeholder "$(basename "$path")")"
   name="${name:-$(basename "$path")}"
   if [ "$runner" = "proton" ]; then
@@ -271,8 +262,7 @@ cmd_add() {
   local new_id
   new_id="$(core_cmd add --name "$name" --runner "$runner" --path "$path" \
     --variant "$variant" --gpu "$gpu" --fps "$fps" --hud "$hud" \
-    --prefix-mode "$pmode" --lang "$lang" \
-    --tr-enabled "$tr_enabled" --tr-hook "$tr_hook")"
+    --prefix-mode "$pmode" --lang "$lang")"
   echo "added '$name' as id '$new_id'."
 }
 
@@ -328,10 +318,7 @@ cmd_edit() {
   game_exists "$id" || { echo "error: unknown game id '$id'" >&2; exit 1; }
   if [ $# -ge 3 ]; then
     local nf="$2" nv="$3"
-    case "$nf" in
-      translate.*) core_cmd tset "$id" "${nf#translate.}" "$nv" ;;
-      *) core_cmd set "$id" "$nf" "$nv" ;;
-    esac
+    core_cmd set "$id" "$nf" "$nv"
     if [ "$JSON_MODE" = "1" ]; then
       python3 -c 'import json,sys; print(json.dumps({"ok": True}))'
     else
@@ -345,7 +332,7 @@ cmd_edit() {
   local _erunner
   _erunner="$(lib_get runner "$id")"
   if [ "$_erunner" = "proton" ]; then
-    fields="$fields prefix_mode wayland wow64 renpy_renderer gl_mode lang translate translate_hook translate_thread"
+    fields="$fields prefix_mode wayland wow64 renpy_renderer gl_mode lang"
   elif [ "$_erunner" = "native" ]; then
     fields="$fields gl_mode lang"
   fi
@@ -372,42 +359,6 @@ cmd_edit() {
         new="$(gum input --header "Locale" --placeholder "ja_JP.UTF-8")"
       fi
       [ "$new" = "System" ] && new=""
-      ;;
-    translate)
-      gum confirm "Translate Japanese dialogue via DeepL?" && new="1" || new="0"
-      core_cmd tset "$id" enabled "$new"
-      echo "updated '$id': translate.enabled = $new"
-      return 0
-      ;;
-    translate_hook)
-      new="$(gum input --header "Hook code (empty = auto-detect at setup)" --value "$(python3 - "$LIB" "$id" hook_code <<'PY'
-import json, sys
-try:
-    g = (json.load(open(sys.argv[1])).get("games") or {}).get(sys.argv[2]) or {}
-    print((g.get("translate") or {}).get(sys.argv[3], ""))
-except Exception:
-    pass
-PY
-)")"
-      core_cmd tset "$id" hook_code "$new"
-      echo "updated '$id': translate.hook_code = ${new:-<auto-detect>}"
-      return 0
-      ;;
-    translate_thread)
-      cur="$(python3 - "$LIB" "$id" thread <<'PY'
-import json, sys
-try:
-    g = (json.load(open(sys.argv[1])).get("games") or {}).get(sys.argv[2]) or {}
-    print((g.get("translate") or {}).get(sys.argv[3], "*"))
-except Exception:
-    print("*")
-PY
-)"
-      new="$(gum input --header "Thread name/number for the textbox (empty or * = follow Textractor's selection)" --value "$cur")"
-      new="${new:-*}"
-      core_cmd tset "$id" thread "$new"
-      echo "updated '$id': translate.thread = $new"
-      return 0
       ;;
   esac
   if [ "$field" != "lang" ] && [ -z "$new" ]; then
@@ -528,11 +479,10 @@ Usage: migaki [--json] <command> [options]
       --name NAME --path PATH [--runner proton|rpgmaker|native]
       [--variant V] [--gpu GPU] [--fps off|vsync|N] [--hud 0|1]
       [--prefix-mode shared|game] [--lang LOCALE] [--upscale 0|1]
-      [--shaders 0|1] [--tr-enabled 0|1] [--tr-hook CODE]
+      [--shaders 0|1]
   detect <path> [--json]         detect engine/runner/root/launch target
   list [--json]                  list library entries (JSON with --json)
-  edit [id] <field> <value>      edit non-interactively; translate.<key> for
-                                 translate fields (interactive without args)
+  edit [id] <field> <value>      edit non-interactively (interactive without args)
   remove [id]                    remove a game from the library
   upscale [id]                   inspect/change the per-game upscaler
   doctor [--live|--no-live|--from-gui|--json]

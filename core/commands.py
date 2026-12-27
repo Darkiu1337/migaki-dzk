@@ -32,10 +32,6 @@ def gpu_icd(name):
     return "auto"
 
 
-def _vn_engine(engine):
-    return "tyrano" if engine == "tyrano" else "textractor"
-
-
 # Per-game overlay toggles: game field -> MangoHud config keys (default on/off).
 HUD_TOGGLES = (
     ("hud_fps", ("fps",), True),
@@ -235,45 +231,3 @@ def build_unfiltered_command(game, gid=None):
     baseline["hud"] = "0"
     baseline["upscale"] = "0"
     return build_command(baseline, gid)
-
-
-def build_translate_command(game, gid, setup=False):
-    """Argv for a translation session (filter + text hook in one launch)."""
-    tr = game.get("translate") or {}
-    if game.get("runner") == "rpgmaker":
-        argv = [
-            os.path.join(paths.SCRIPTS_DIR, "rpgmaker-migaki.sh"),
-            "--variant", game.get("variant", "L"),
-            "--gpu", gpu_icd(game.get("gpu", "auto (discrete GPU preferred)")),
-            "--fps", game.get("fps", "off"),
-            "--translate", "--gameid", gid,
-            "--gamepath", game["path"],
-        ]
-        argv += hud_args(game)
-        return argv
-
-    argv = [
-        os.path.join(paths.TRANSLATE_DIR, "vn-launch.sh"),
-        "--exe", game["path"],
-        "--gameid", gid,
-        "--filter", game.get("variant", "L"),
-        "--engine", _vn_engine(system.translate_engine(game.get("path", ""))),
-    ]
-    if game.get("wow64") == "0":
-        argv.append("--no-wow64")
-    elif game.get("wow64") == "1":
-        argv.append("--wow64")
-    if game.get("wayland", "1") == "1":
-        argv.append("--wayland")
-    elif game.get("wayland") == "0":
-        argv.append("--no-wayland")
-    if game.get("lang"):
-        argv += ["--lang", game["lang"]]
-    hook = (tr.get("hook_code") or "").strip()
-    if hook:
-        argv += ["--hook-code", hook]
-    if setup:
-        argv += ["--setup"]
-        if tr.get("show_hooker") == "1":
-            argv += ["--show-hooker"]
-    return argv

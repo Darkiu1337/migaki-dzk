@@ -67,9 +67,8 @@ only a manual `MIGAKI_FORCE_GPU=1` forces the GLX/display renderer. `migaki
 doctor` prints the connector→GPU map so a wrong pick is explainable.
 
 Run `migaki doctor` on a new machine to verify the whole chain (manifest,
-library, shaders, GPU, runner backends, 32-bit/WoW64 posture, translation
-deps, KDE QML style for the textbox, live vkcube run and a gpui GUI self-test)
-without any game.
+library, shaders, GPU, runner backends, 32-bit/WoW64 posture, live vkcube run,
+and GUI self-test) without any game.
 
 ## Display servers and compositors
 
@@ -106,8 +105,7 @@ The Restore CNN is trained on 2D line art, so 3D titles see little benefit.
 The **Clear** family targets what actually looks wrong there — soft/TAA-blurred
 output and washed-out color — using vkBasalt's built-in effects plus one small
 custom color shader. They are data in `shaders/presets.json` (an ordered
-`effects` chain + params), rendered per run by the same `ak_vkbasalt_env` path,
-so they compose with translation exactly like Restore variants.
+`effects` chain + params), rendered per run by the same `ak_vkbasalt_env` path.
 
 | Preset | Chain (applied left→right) | Fixes |
 |---|---|---|
@@ -140,13 +138,6 @@ anything else asks with the suggestion pre-selected.
 | `tyrano/` + `data/` + `index.html` | tyrano | rpgmaker (filter unlikely) |
 | `*.AppImage` | appimage | native |
 | lone `.exe` / ELF / nothing recognizable | exe / elf / unknown | proton / native / ask |
-
-`electron`/`tyrano` are the translation **CDP DOM hook** case and
-`rpgmaker-mv` (MV/MZ on the normal NW.js build) is the **injected page hook**
-case (`docs/translate.md`): Chromium never calls GDI, so Textractor cannot hook
-them. `vn-launch.sh` auto-selects `tyrano_hook.py`; the rpgmaker runner injects
-`rpgmaker_hook.js` + the `:6677` relay. Everything else hooks with Textractor,
-x86/x64 by the exe's PE bitness.
 
 Helper executables (`UnityCrashHandler*`, `nwjc*`, `payload*`,
 uninstallers, redist installers…) are never mistaken for the game.
@@ -225,10 +216,6 @@ The Restore/Clear presets never change resolution. A separate path does: with
   engine-config reading exists only for RPGMaker MV/MZ (SRD_GameUpgrade's
   "Game Resolution", else `package.json`). Ren'Py, Unity, KiriKiri and Godot
   keep their settings inside packed assets and fall back to the runtime layer.
-* **Translation sessions do not upscale.** `build_translate_command` keeps its
-  own argv (hook + filter in one launch); the upscale wrapper only wraps
-  `build_command`. With `shaders=0` the session keeps the text hook and drops
-  the filter (the layer is scrubbed like any unfiltered launch).
 * **2x only.** The profile records a verdict (`exact`, `downscale`, `upscale`,
   `disabled`) from what was observed; it does not change the network's scale.
 
@@ -254,13 +241,10 @@ The Restore/Clear presets never change resolution. A separate path does: with
   note, signin/push-messaging and Ozone "Binding to … version" warnings) so
   real errors stand out; the full stream still reaches the terminal when a
   launcher is run by hand.
-* **Local translation/editor sockets** — the Python bridges and Live Editor
-  bind loopback and require a per-user token stored under `~/.cache/migaki/`
-  (written mode 0600; clients read it automatically). The prebuilt Textractor
-  fork DLL is an exception (E5 partial/blocked): it still binds `0.0.0.0:6677`
-  without token verification until the Rust bridge is patched and both DLLs are
-  rebuilt; keep that port on trusted networks. `migaki doctor --json` reports
-  local service ports and validates state files without modifying them.
+* **Local editor sockets** — the Live Editor binds loopback and requires a
+  per-user token stored under `~/.cache/migaki/` (written mode 0600; clients
+  read it automatically). `migaki doctor --json` validates state files without
+  modifying them.
 * **Mouse in fullscreen**: fixed-resolution titles may mis-map clicks under
   compositor fullscreen (they keep stale input geometry when scaled).
   Prefer the game's own fullscreen option; a Wine virtual desktop at

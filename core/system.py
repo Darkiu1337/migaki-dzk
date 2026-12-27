@@ -456,14 +456,3 @@ def launch_target(path):
 def reconcile(path, runner):
     """Reconcile a chosen `(path, runner)` pair."""
     return detect_mod.reconcile(path, runner)
-
-
-def translate_engine(path):
-    """Hook transport for a game's translation session: tyrano | rpgmaker | textractor."""
-    det = detect(path) if path else None
-    if det:
-        if det[0] in ("electron", "tyrano"):
-            return "tyrano"
-        if det[0] == "rpgmaker-mv":
-            return "rpgmaker"
-    return "textractor"

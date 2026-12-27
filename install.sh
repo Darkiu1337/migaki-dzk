@@ -2,8 +2,8 @@
 # install.sh — unified installer for migaki-dzk.
 #
 # Idempotent setup: distro packages, native Qt Quick GUI, vkBasalt, gamescope
-# (CuNNy 2x upscaler), verified Proton, RPGMaker support, shaders, VN
-# translation (Textractor + DeepL), textbox Top, symlinks, and desktop entry.
+# (CuNNy 2x upscaler), verified Proton, RPGMaker support, shaders, symlinks,
+# and desktop entry.
 # Never overwrites your library (~/.config/migaki/games.json) or config.json.
 #
 # Usage: ./install.sh [--check-only] [--dry-run] [--ask] [--no-desktop] [--no-symlink]
@@ -12,17 +12,11 @@
 #   --ask          confirm each optional component (default: install all)
 #   --no-desktop   skip the .desktop entry and icons
 #   --no-symlink   do not create ~/.local/bin symlinks/wrappers
-#
-# Internal (used by runtime self-heal):
-#   --fetch-vendor [--bridge fixed|stock] [--all] [--dir DIR]
-#   --provision-textractor [--prefix DIR] [--bridge fixed|stock]
-#                          [--vendor-dir DIR] [--no-link]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SAFE_EXTRACT="$ROOT/scripts/safe_extract.py"
 RUNTIME_DIR="$ROOT/runtime"
-VENDOR_DIR_DEFAULT="$ROOT/translate/vendor"
 LOG_FILE="${MIGAKI_INSTALL_LOG:-$HOME/.cache/migaki/install.log}"
 
 # ===========================================================================
@@ -40,7 +34,7 @@ else
 fi
 
 STEP_CUR=0
-STEP_TOTAL=13
+STEP_TOTAL=11
 
 banner() {
   local mode_label="$1"
@@ -121,9 +115,6 @@ run_logged() { # <label> <cmd...>
 # ===========================================================================
 CHECK_ONLY=0; DRY_RUN=0; DESKTOP=1; SYMLINK=1; ASSUME_YES=1
 MODE="install"
-FETCH_DIR="$VENDOR_DIR_DEFAULT"; FETCH_ALL=0
-PROV_PREFIX=""; PROV_VDIR="$VENDOR_DIR_DEFAULT"; PROV_LINK=1
-HIDDEN_BRIDGE="stock"
 
 usage() {
   cat <<'EOF'
@@ -152,14 +143,6 @@ while [ $# -gt 0 ]; do
     --ask) ASSUME_YES=0; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     --help|-h) usage; exit 0 ;;
-    --fetch-vendor) MODE="fetch"; shift ;;
-    --provision-textractor) MODE="provision"; shift ;;
-    --dir) FETCH_DIR="${2:?--dir needs a path}"; shift 2 ;;
-    --all) FETCH_ALL=1; shift ;;
-    --prefix) PROV_PREFIX="${2:?--prefix needs a path}"; shift 2 ;;
-    --bridge) HIDDEN_BRIDGE="${2:?--bridge needs stock|fixed}"; shift 2 ;;
-    --vendor-dir) PROV_VDIR="${2:?--vendor-dir needs a path}"; shift 2 ;;
-    --no-link) PROV_LINK=0; shift ;;
     *) err "unknown option $1 (see --help)"; exit 1 ;;
   esac
 done
@@ -255,7 +238,6 @@ PY
 }
 
 config_set_key()    { json_set_key "$HOME/.config/migaki/config.json" "$1" "$2" 0; }
-translate_set_key() { json_set_key "$ROOT/translate/config.json" "$1" "$2" 0; }
 
 vkbasalt_layer_present() {
   local d
@@ -407,68 +389,7 @@ umu_deb_suffix() {
 fedora_major() { sed -n 's/^VERSION_ID=//p' "$OS_RELEASE" 2>/dev/null | head -n1 | tr -d '"' | cut -d. -f1; }
 
 # ===========================================================================
-# Chromium helpers (DeepL CDP automation)
-# ===========================================================================
-chromium_default_bin() {
-  command -v xdg-settings >/dev/null 2>&1 || return 0
-  local id desktop exe d
-  id="$(xdg-settings get default-web-browser 2>/dev/null)" || return 0
-  [ -n "$id" ] || return 0
-  for d in "$HOME/.local/share/applications" /usr/local/share/applications /usr/share/applications; do
-    [ -f "$d/$id" ] && { desktop="$d/$id"; break; }
-  done
-  [ -n "$desktop" ] || return 0
-  exe="$(grep -m1 '^Exec=' "$desktop" | cut -d= -f2- | awk '{print $1}')"
-  [ -n "$exe" ] || return 0
-  case "$exe" in
-    /*) [ -x "$exe" ] && printf '%s' "$exe" ;;
-    *) command -v "$exe" 2>/dev/null ;;
-  esac
-}
-chromium_is() {
-  [ -n "$1" ] && [ -x "$1" ] || return 1
-  "$1" --version 2>/dev/null | grep -qi "chromium\|chrome\|brave\|vivaldi\|opera\|edge"
-}
-chromium_any_present() {
-  local c; c="$(chromium_default_bin)" || true
-  chromium_is "$c" && return 0
-  for c in brave brave-browser brave-origin chromium chromium-browser google-chrome google-chrome-stable chrome microsoft-edge microsoft-edge-stable vivaldi opera; do
-    c="$(command -v "$c" 2>/dev/null)" || continue
-    chromium_is "$c" && return 0
-  done
-  return 1
-}
-chromium_smoke() {
-  local bin="$1" port tmpd pid i
-  command -v curl >/dev/null 2>&1 || return 1
-  port=$((20000 + RANDOM % 20000))
-  tmpd="$(mktemp -d)" || return 1
-  "$bin" --headless --no-first-run --remote-debugging-port="$port" \
-    --remote-allow-origins="http://127.0.0.1:$port" --user-data-dir="$tmpd" about:blank >/dev/null 2>&1 &
-  pid=$!
-  for i in $(seq 1 20); do
-    if curl -sf --max-time 2 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
-      kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$tmpd"; return 0
-    fi
-    sleep 0.3
-  done
-  kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$tmpd"
-  return 1
-}
-pick_chromium() {
-  local c
-  TRANSLATE_BROWSER_PICK=""
-  c="$(chromium_default_bin)" || true
-  if chromium_is "$c" && chromium_smoke "$c"; then TRANSLATE_BROWSER_PICK="$c"; return 0; fi
-  for c in brave brave-browser brave-origin chromium chromium-browser google-chrome google-chrome-stable chrome microsoft-edge microsoft-edge-stable vivaldi opera; do
-    c="$(command -v "$c" 2>/dev/null)" || continue
-    if chromium_is "$c" && chromium_smoke "$c"; then TRANSLATE_BROWSER_PICK="$c"; return 0; fi
-  done
-  return 1
-}
-
-# ===========================================================================
-# Textractor vendor fetch & provisioning (internal self-heal mode included)
+# Vendor download helper (checksum-verified)
 # ===========================================================================
 vendor_dl() {
   local url="$1" sha="$2" dest="$3" tmp="$3.dl-tmp.$$"
@@ -484,179 +405,6 @@ vendor_dl() {
   [ "$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)" = "$sha" ] \
     || { warn "checksum mismatch: $dest"; rm -f "$tmp"; return 1; }
   mv "$tmp" "$dest"
-}
-
-install__fetch_vendor() {
-  local vdir="$VENDOR_DIR_DEFAULT" bridge="stock" all=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --dir) vdir="${2:?--dir needs a path}"; shift 2 ;;
-      --bridge) bridge="${2:?--bridge needs stock|fixed}"; shift 2 ;;
-      --all) all=1; shift ;;
-      *) err "fetch-vendor: unknown option $1"; return 2 ;;
-    esac
-  done
-  mkdir -p "$vdir"
-
-  local TRX_TAG="${TRX_TAG:-dev}" TRX_ZIP="Textractor_260801.zip"
-  local TRX_URL="https://github.com/Chenx221/Textractor/releases/download/${TRX_TAG}/${TRX_ZIP}"
-  local TRX_SHA="86346c71ba961e993b8b40419d8720204ccaf8fe20606bbd267eb765ba2ff2ef"
-  local WS_TAG="${WS_TAG:-0.2.0}"
-  local WS86_URL="https://github.com/kuroahna/textractor_websocket/releases/download/${WS_TAG}/textractor_websocket_x86.zip"
-  local WS86_SHA="4e28ae0661433caa5d31904430650be1a81c47c80d63f5ddb0ba93470c150875"
-  local WS64_URL="https://github.com/kuroahna/textractor_websocket/releases/download/${WS_TAG}/textractor_websocket_x64.zip"
-  local WS64_SHA="16bbad511d0a43fa0e686144c4a507ec307745dba51f166fa822a094a26c75bf"
-
-  if ! vendor_dl "$TRX_URL" "$TRX_SHA" "$vdir/$TRX_ZIP"; then
-    err "pinned Textractor asset unavailable or failed checksum ($TRX_ZIP @ $TRX_TAG); install it manually into $vdir"
-    return 1
-  fi
-  vendor_dl "$WS86_URL" "$WS86_SHA" "$vdir/textractor_websocket_x86.zip" || return 1
-  vendor_dl "$WS64_URL" "$WS64_SHA" "$vdir/textractor_websocket_x64.zip" || return 1
-
-  if [ "$bridge" = "fixed" ]; then
-    # NOTE (E5 partial/blocked): these prebuilt fixed DLLs add host-safety and
-    # thread tagging only. They still bind 0.0.0.0:6677 without token
-    # verification; translate/bridge-fork.patch does not add loopback/token
-    # auth, so a rebuild would require extending the Rust patch first (see
-    # docs/translate.md). Do not claim full :6677 hardening until then.
-    local arch FIXED_SHA src dst
-    for arch in x86 x64; do
-      case "$arch" in
-        x86) FIXED_SHA="acc84db3227dc833a4895b6242c1e3fb0353bd87a43a730a39a15d853006b114" ;;
-        x64) FIXED_SHA="4e2f4e544b744ea8bb183f77074b876ce9f145ddeabf3d17ca305135f4b6727f" ;;
-      esac
-      src="$ROOT/translate/bridge-fixed/textractor_websocket_${arch}.dll"
-      dst="$vdir/bridge-fixed/textractor_websocket_${arch}.dll"
-      if [ ! -f "$src" ]; then
-        warn "missing $src"
-      elif [ "$(sha256sum "$src" | cut -d' ' -f1)" != "$FIXED_SHA" ]; then
-        warn "checksum mismatch: $src"
-      else
-        mkdir -p "$vdir/bridge-fixed"
-        cp -f "$src" "$dst"
-      fi
-    done
-  fi
-
-  local _zip _dest _done
-  for _zip in "$vdir"/Textractor*.zip; do
-    [ -f "$_zip" ] || continue
-    _dest="$vdir/textractor-full"
-    _done="$_dest.complete"
-    if [ ! -f "$_done" ]; then
-      if ! python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest"; then
-        rm -rf "$_dest" "$_done"
-        err "unsafe or corrupt Textractor archive"
-        return 1
-      fi
-      : > "$_done"
-    fi
-    break
-  done
-  for _zip in "$vdir/textractor_websocket_x86.zip" "$vdir/textractor_websocket_x64.zip"; do
-    [ -f "$_zip" ] || continue
-    _dest="$vdir/$(basename "${_zip%.zip}" | sed 's/^textractor_websocket_/ws-/')"
-    _done="$_dest.complete"
-    if [ ! -f "$_done" ]; then
-      if ! python3 "$SAFE_EXTRACT" zip "$_zip" "$_dest"; then
-        rm -rf "$_dest" "$_done"
-        err "unsafe or corrupt bridge archive"
-        return 1
-      fi
-      : > "$_done"
-    fi
-  done
-  unset _zip _dest _done
-}
-
-install__provision_textractor() {
-  local prefix="" bridge="stock" vdir="$VENDOR_DIR_DEFAULT" link=1
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --prefix) prefix="${2:-}"; shift 2 ;;
-      --bridge) bridge="${2:-stock}"; shift 2 ;;
-      --vendor-dir) vdir="${2:-$VENDOR_DIR_DEFAULT}"; shift 2 ;;
-      --no-link) link=0; shift ;;
-      *) err "provision-textractor: unknown option $1"; return 2 ;;
-    esac
-  done
-  if [ -z "$prefix" ]; then
-    prefix="$(json_get_key "$HOME/.config/migaki/config.json" prefix "")"
-    [ -n "$prefix" ] || prefix="$RUNTIME_DIR/prefixes/default"
-  fi
-
-  local HOME_DIR="${MIGAKI_TEXTTRACTOR_HOME:-$RUNTIME_DIR/textractor}"
-  local CFG="$ROOT/translate/textractor-config"
-  local ARCH SRC DST FIXED cand have_any=0
-  for ARCH in x86 x64; do
-    SRC="$vdir/textractor-full/$ARCH"
-    [ -d "$SRC" ] || { warn "missing $SRC (skipping $ARCH)"; continue; }
-    DST="$HOME_DIR/$ARCH"
-    mkdir -p "$DST"
-    cp -r "$SRC/." "$DST/"
-    cp -f "$SRC/Textractor.exe" "$SRC/TextractorCLI.exe" "$SRC/texthook.dll" "$DST/"
-
-    FIXED=""
-    for cand in "$vdir/textractor_websocket_${ARCH}.fixed.dll" \
-                "$vdir/bridge-fixed/textractor_websocket_${ARCH}.dll"; do
-      [ -f "$cand" ] && { FIXED="$cand"; break; }
-    done
-    if [ "$bridge" = "fixed" ] && [ -n "$FIXED" ]; then
-      cp -f "$FIXED" "$DST/textractor_websocket_${ARCH}.dll"
-      cp -f "$FIXED" "$DST/textractor_websocket_${ARCH}.xdll"
-    elif [ -f "$vdir/ws-${ARCH}/textractor_websocket_${ARCH}.dll" ]; then
-      cp -f "$vdir/ws-${ARCH}/textractor_websocket_${ARCH}.dll" "$DST/textractor_websocket_${ARCH}.dll"
-      cp -f "$vdir/ws-${ARCH}/textractor_websocket_${ARCH}.dll" "$DST/textractor_websocket_${ARCH}.xdll"
-    else
-      warn "no $ARCH bridge DLL in $vdir"
-    fi
-
-    if [ -f "$CFG/Textractor.ini" ] && [ ! -f "$DST/Textractor.ini" ]; then
-      cp -f "$CFG/Textractor.ini" "$DST/Textractor.ini"
-    fi
-    printf 'textractor_websocket_%s>' "$ARCH" > "$DST/SavedExtensions.txt"
-    have_any=1
-    ok "Textractor $ARCH provisioned"
-  done
-  [ "$have_any" = "1" ] || { err "no Textractor arch provisioned"; return 1; }
-
-  if [ "$link" = "1" ]; then
-    local LNK="$prefix/drive_c/Textractor" f
-    mkdir -p "$prefix/drive_c"
-    if [ -d "$LNK" ] && [ ! -L "$LNK" ]; then
-      for f in SavedHooks.txt SavedGames.txt SavedRegexFilters.txt Textractor.ini; do
-        [ -f "$LNK/x86/$f" ] || continue
-        [ "$f" = "Textractor.ini" ] && [ -f "$HOME_DIR/x86/$f" ] && continue
-        cp -f "$LNK/x86/$f" "$HOME_DIR/x86/$f"
-      done
-      rm -rf "$LNK"
-    fi
-    rm -rf "$LNK"
-    if ln -s "$HOME_DIR" "$LNK" 2>/dev/null; then
-      note "linked $LNK -> $HOME_DIR"
-    else
-      mkdir -p "$LNK"
-      cp -rn "$HOME_DIR/." "$LNK/"
-    fi
-  fi
-}
-
-run_hidden_mode() {
-  case "$MODE" in
-    fetch)
-      local a=(--dir "$FETCH_DIR" --bridge "$HIDDEN_BRIDGE")
-      [ "$FETCH_ALL" = "1" ] && a+=(--all)
-      install__fetch_vendor "${a[@]}"
-      ;;
-    provision)
-      [ -d "$PROV_VDIR/textractor-full/x86" ] || install__fetch_vendor --dir "$PROV_VDIR" --bridge "$HIDDEN_BRIDGE" || true
-      local p=(--prefix "$PROV_PREFIX" --bridge "$HIDDEN_BRIDGE" --vendor-dir "$PROV_VDIR")
-      [ "$PROV_LINK" = "0" ] && p+=(--no-link)
-      install__provision_textractor "${p[@]}"
-      ;;
-    *) err "internal mode '$MODE' unknown"; return 1 ;;
-  esac
 }
 
 # ===========================================================================
@@ -677,9 +425,7 @@ step_migrate() {
     "$HOME/.config/anime4k:$HOME/.config/migaki" \
     "$HOME/.cache/anime4k:$HOME/.cache/migaki" \
     "$HOME/.local/lib/migaki/gamescope:$RUNTIME_DIR/gamescope" \
-    "$HOME/.local/share/migaki/textractor:$RUNTIME_DIR/textractor" \
     "$HOME/.local/share/migaki/prefixes:$RUNTIME_DIR/prefixes" \
-    "$HOME/.local/share/anime4k/textractor:$RUNTIME_DIR/textractor" \
     "$HOME/.local/share/anime4k/prefixes:$RUNTIME_DIR/prefixes"; do
     old="${pair%%:*}"; new="${pair#*:}"
     if [ -d "$old" ] && [ ! -e "$new" ]; then
@@ -737,18 +483,6 @@ step_deps() {
   done <<< "$DEPS"
   [ "${#present_tools[@]}" -gt 0 ] && ok "tools: ${present_tools[*]}"
 
-  local mod label a
-  _pyimport() {
-    mod="$1"; label="$2"
-    if python3 -c "import $mod" 2>/dev/null; then ok "$label"; return 0; fi
-    miss "$label"; missing=1
-    [ "$CHECK_ONLY" = "1" ] && return 0
-    a="$(pm_col "$3" "$4" "$5")"; [ -n "$a" ] && add_pkg $a
-  }
-  _pyimport websocket "python-websocket-client" python-websocket-client python3-websocket python3-websocket-client
-  _pyimport requests  "python-requests"         python-requests python3-requests python-requests
-  unset -f _pyimport
-
   if ldconfig -p 2>/dev/null | grep -q 'libXmu\.so\.6'; then
     ok "libXmu (native Ren'Py GL)"
   elif [ "$CHECK_ONLY" = "0" ]; then
@@ -759,25 +493,10 @@ step_deps() {
       *)    add_note "libXmu (native Ren'Py GL)" ;;
     esac
   fi
-
-  if chromium_any_present; then
-    ok "Chromium browser (DeepL CDP)"
-  else
-    miss "Chromium browser (DeepL CDP)"; missing=1
-    if [ "$CHECK_ONLY" = "0" ]; then
-      case "$PM" in
-        arch|fed) add_pkg chromium ;;
-        deb) grep -qi ubuntu "$OS_RELEASE" 2>/dev/null \
-               && add_note "Chromium/Brave (.deb — Ubuntu snap lacks CDP)" \
-               || add_pkg chromium ;;
-        *) add_note "Chromium browser" ;;
-      esac
-    fi
-  fi
 }
 
 step_gui_deps() {
-  step "Qt Quick GUI & Textbox dependencies"
+  step "Qt Quick GUI dependencies"
   local gui_tool
   for gui_tool in cmake g++; do
     if command -v "$gui_tool" >/dev/null 2>&1; then
@@ -814,21 +533,6 @@ step_gui_deps() {
         fed)  add_pkg qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel qt6-qtwayland ;;
         *)    add_note "Qt6 base/declarative/svg/wayland dev packages" ;;
       esac
-    fi
-  fi
-
-  if [ -f "$ROOT/translate/qml/Textbox.qml" ]; then
-    if python3 -c "import PySide6" 2>/dev/null; then
-      ok "PySide6 (translation textbox)"
-    else
-      note "PySide6 absent — needed only for the live translation textbox"
-      if [ "$CHECK_ONLY" = "0" ]; then
-        case "$PM" in
-          arch) add_pkg pyside6 ;;
-          deb|fed) add_pip PySide6; add_pkg python3-pip ;;
-          *) add_note "PySide6 (pip install PySide6)" ;;
-        esac
-      fi
     fi
   fi
 
@@ -1183,75 +887,6 @@ step_shaders_and_config() {
   else
     ok "kept existing ~/.config/migaki/config.json"
   fi
-  [ -f "$ROOT/translate/textbox.py" ] && [ ! -x "$ROOT/translate/textbox.py" ] && chmod +x "$ROOT/translate/textbox.py" || true
-}
-
-step_translation() {
-  step "VN Translation (Textractor + DeepL)"
-  [ "$CHECK_ONLY" = "1" ] || [ "$DRY_RUN" = "1" ] && { note "translation setup ready"; return 0; }
-  [ ! -f "$ROOT/translate/config.json" ] && [ -f "$ROOT/translate/config.json.sample" ] \
-    && cp "$ROOT/translate/config.json.sample" "$ROOT/translate/config.json"
-  [ ! -f "$ROOT/translate/translate.json" ] && [ -f "$ROOT/translate/translate.json.sample" ] \
-    && cp "$ROOT/translate/translate.json.sample" "$ROOT/translate/translate.json"
-
-  local cfg_browser
-  cfg_browser="$(json_get_key "$ROOT/translate/config.json" brave_bin "")"
-  if chromium_is "$cfg_browser"; then
-    ok "CDP browser: $cfg_browser"
-  elif pick_chromium; then
-    translate_set_key brave_bin "$TRANSLATE_BROWSER_PICK"
-    ok "CDP browser: $TRANSLATE_BROWSER_PICK"
-  else
-    warn "no Chromium browser detected for DeepL automation"
-  fi
-
-  TRANSLATE_BRIDGE="${TRANSLATE_BRIDGE:-fixed}"
-  if confirm "Provision Textractor + websocket bridge?"; then
-    if run_logged "Provisioning Textractor ($TRANSLATE_BRIDGE bridge)" bash -c "
-      set -e
-      bash '$ROOT/install.sh' --fetch-vendor --bridge '$TRANSLATE_BRIDGE'
-      bash '$ROOT/install.sh' --provision-textractor --bridge '$TRANSLATE_BRIDGE'
-    "; then
-      :
-    else
-      warn "Textractor provisioning failed (re-run install.sh to retry)"
-    fi
-  else
-    note "skipped"
-  fi
-}
-
-step_top() {
-  step "Textbox always-on-top"
-  local wayland=0 desk
-  case "${XDG_SESSION_TYPE:-}" in wayland) wayland=1 ;; esac
-  [ -n "${WAYLAND_DISPLAY:-}" ] && wayland=1
-  desk="$(printf '%s' "${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-}}" | tr '[:lower:]' '[:upper:]')"
-  if [ "$wayland" = "0" ]; then
-    ok "X11 keep-above (native)"
-    return 0
-  fi
-  case "$desk" in
-    *HYPRLAND*)
-      command -v hyprctl >/dev/null 2>&1 && ok "Hyprland (hyprctl pin)" || warn "hyprctl not found" ;;
-    *KDE*)
-      { command -v qdbus6 >/dev/null 2>&1 || command -v qdbus >/dev/null 2>&1; } \
-        && ok "KDE KWin (qdbus)" || warn "qdbus not found" ;;
-    *GNOME*)
-      local src="$ROOT/translate/gnome-extension/vn-textbox-top@migaki"
-      local dst="$HOME/.local/share/gnome-shell/extensions/vn-textbox-top@migaki"
-      if [ "$CHECK_ONLY" = "0" ] && [ "$DRY_RUN" = "0" ] && [ -d "$src" ] && command -v gnome-extensions >/dev/null 2>&1; then
-        rm -rf "$HOME/.local/share/gnome-shell/extensions/vn-textbox-top@anime4k"
-        mkdir -p "$dst"
-        cp -f "$src/metadata.json" "$src/extension.js" "$dst/"
-        gnome-extensions enable vn-textbox-top@migaki 2>/dev/null || true
-        ok "GNOME Shell extension installed"
-      else
-        note "GNOME Wayland extension available in translate/gnome-extension/"
-      fi ;;
-    *)
-      note "compositor keep-above unavailable (Float still works)" ;;
-  esac
 }
 
 step_symlinks() {
@@ -1264,7 +899,8 @@ step_symlinks() {
   [ "$DRY_RUN" = "1" ] && { note "would link migaki + migaki-gui into ~/.local/bin"; return 0; }
 
   mkdir -p "$HOME/.local/bin"
-  rm -f "$HOME/.local/bin/anime4k" "$HOME/.local/bin/anime4k-gui" "$HOME/.local/bin/vn-textbox-qml"
+  rm -f "$HOME/.local/bin/anime4k" "$HOME/.local/bin/anime4k-gui" "$HOME/.local/bin/vn-textbox-qml" \
+        "$HOME/.local/bin/vn-launch" "$HOME/.local/bin/vn-textbox" "$HOME/.local/bin/vn-translate"
   ln -sf "$ROOT/scripts/migaki" "$HOME/.local/bin/migaki"
 
   GUI_BIN="$(gui_binary_path || true)"
@@ -1281,12 +917,6 @@ EOF2
     ok "migaki -> ~/.local/bin/ (GUI not built)"
   fi
 
-  if [ -d "$ROOT/translate" ]; then
-    ln -sf "$ROOT/translate/vn-launch.sh" "$HOME/.local/bin/vn-launch"
-    ln -sf "$ROOT/translate/textbox.py" "$HOME/.local/bin/vn-textbox"
-    ln -sf "$ROOT/translate/vn_translate.py" "$HOME/.local/bin/vn-translate"
-    ok "vn-launch, vn-textbox, vn-translate -> ~/.local/bin/"
-  fi
   if [ -x "$RUNTIME_DIR/rpgmaker-linux/nwjs/nwjs/packagefiles/nwjsstart-cicpoffs.sh" ]; then
     ln -sf "$RUNTIME_DIR/rpgmaker-linux/nwjs/nwjs/packagefiles/nwjsstart-cicpoffs.sh" "$HOME/.local/bin/rpgmaker-linux"
     ok "rpgmaker-linux -> ~/.local/bin/"
@@ -1380,8 +1010,6 @@ main() {
   step_proton
   step_rpgmaker
   step_shaders_and_config
-  step_translation
-  step_top
   step_symlinks
   step_desktop_entries
 
@@ -1422,9 +1050,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     printf '\n'
     ok "GUI rebuild and launcher refresh complete."
     exit 0
-  elif [ "$MODE" != "install" ]; then
-    run_hidden_mode
-    exit $?
   fi
   main
 fi

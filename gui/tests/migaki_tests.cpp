@@ -749,77 +749,6 @@ private slots:
         QVERIFY(backend.logText().endsWith("BBBB"));
     }
 
-    void backendTranslationStatusAndGlossaryPerGame() {
-        QTemporaryDir cfg;
-        QTemporaryDir gameDir;
-        const QString exeA = makeExe(gameDir.path(), "A.exe");
-        const QString exeB = makeExe(gameDir.path(), "B.exe");
-        FakeFilePicker picker;
-        Backend backend("", cfg.path(), &picker);
-        backend.setActiveTab(2);
-        QVERIFY(addGameViaBackend(backend, "Alpha", exeA));
-        const QString gidA = backend.selectedGid();
-        QVERIFY(addGameViaBackend(backend, "Beta", exeB));
-        const QString gidB = backend.selectedGid();
-
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading() && backend.glossaryGid() == gidB, 6000);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.translationStatus().value("gid").toString(), gidB, 6000);
-        QVERIFY(!backend.translationStatusLoading());
-        QVERIFY(!backend.translationStatusStale());
-
-        backend.selectGame(gidA);
-        QCOMPARE(backend.glossaryGid(), gidA);
-        QVERIFY(backend.glossaryEntries().isEmpty());
-        QVERIFY(backend.translationStatus().isEmpty());
-        QVERIFY(backend.translationStatusLoading());
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
-        QTRY_COMPARE_WITH_TIMEOUT(backend.translationStatus().value("gid").toString(), gidA, 6000);
-
-        QSignalSpy saveSpy(&backend, &Backend::glossarySaveFinished);
-        backend.saveGlossary(R"([{"ja":"凛","en":"Rin","source":"user"}])");
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
-        QCOMPARE(saveSpy.at(0).at(0).toBool(), true);
-        QCOMPARE(saveSpy.at(0).at(2).toString(), gidA);
-        QCOMPARE(backend.glossaryEntries().size(), 1);
-        QCOMPARE(backend.glossaryEntries().at(0).toMap().value("en").toString(), QString("Rin"));
-
-        // Too-long entry is rejected without changing entries.
-        saveSpy.clear();
-        QJsonArray longArr;
-        QJsonObject longObj;
-        longObj.insert("ja", "桜");
-        longObj.insert("en", QString(201, 'x'));
-        longArr.append(longObj);
-        backend.saveGlossary(QString::fromUtf8(QJsonDocument(longArr).toJson()));
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 2000);
-        QCOMPARE(saveSpy.at(0).at(0).toBool(), false);
-        QVERIFY(backend.toastIsError());
-        QCOMPARE(backend.glossaryEntries().size(), 1);
-        QVERIFY(backend.glossaryEntries().at(0).toMap().value("ja").toString() == QString("凛"));
-
-        // Second game starts with an empty glossary and independent entries.
-        backend.selectGame(gidB);
-        QCOMPARE(backend.glossaryGid(), gidB);
-        QVERIFY(backend.glossaryEntries().isEmpty());
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
-        QCOMPARE(backend.glossaryEntries().size(), 0);
-        saveSpy.clear();
-        backend.saveGlossary(R"([{"ja":"桜","en":"Sakura","source":"user"}])");
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
-        QCOMPARE(saveSpy.at(0).at(0).toBool(), true);
-
-        backend.selectGame(gidA);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
-        QCOMPARE(backend.glossaryEntries().size(), 1);
-        QCOMPARE(backend.glossaryEntries().at(0).toMap().value("ja").toString(), QString("凛"));
-
-        saveSpy.clear();
-        backend.saveGlossary("{not json");
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 2000);
-        QCOMPARE(saveSpy.at(0).at(0).toBool(), false);
-        QVERIFY(backend.glossaryError().length() > 0);
-    }
-
     void backendCorruptionRecoveryAndMissingPathEdits() {
         QTemporaryDir cfg;
         QTemporaryDir gameDir;
@@ -1006,67 +935,6 @@ private slots:
         QVERIFY2(msg.contains("games.json") || msg.contains("backup") || msg.contains("Invalid JSON"),
                  qPrintable(msg));
         QVERIFY(backend.corruptStores().contains("games"));
-    }
-
-    void backendLocalizedCoreErrorsSinglePunctuation() {
-        QTemporaryDir cfg;
-        QTemporaryDir gameDir;
-        const QString langFile = cfg.path() + "/language";
-        QVERIFY(writeTextFile(langFile, "en\n"));
-        Translator translator(langFile, ":/i18n");
-        QCoreApplication::installTranslator(&translator);
-        TranslatorRemover remover;
-        remover.translator = &translator;
-        {
-            FakeFilePicker picker;
-            Backend backend("", cfg.path(), &picker);
-            backend.setTranslator(&translator);
-            QVERIFY(backend.setLanguage("pt-BR"));
-            QCOMPARE(backend.language(), QString("pt-BR"));
-            backend.updateTranslateConfig("context_lines", "999");
-            QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError(), 5000);
-            const QString msg = backend.toastMessage();
-            QVERIFY2(msg.contains("Não foi possível salvar as configurações:"), qPrintable(msg));
-            QVERIFY2(msg.contains("context_lines"), qPrintable(msg));
-            QVERIFY2(!msg.contains(".: "), qPrintable(msg));
-            QVERIFY2(msg.contains("entre 0 e 50"), qPrintable(msg));
-
-            backend.updateTranslateConfig("srclang", "not a language");
-            QTRY_VERIFY_WITH_TIMEOUT(backend.toastIsError()
-                                         && backend.toastMessage().contains("código de idioma"),
-                                     5000);
-
-            // QML settings field restores its canonical value when core rejects it.
-            const QString originalSrc = backend.translateConfig().value("srclang").toString();
-            Theme theme(cfg.path());
-            QQmlApplicationEngine engine;
-            engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
-            engine.rootContext()->setContextProperty("translator", &translator);
-            engine.rootContext()->setContextProperty("theme", &theme);
-            engine.rootContext()->setContextProperty("backend", &backend);
-            engine.load(QUrl("qrc:/Main.qml"));
-            QVERIFY(!engine.rootObjects().isEmpty());
-            auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-            QVERIFY(win != nullptr);
-            win->resize(680, 500);
-            QTest::qWait(80);
-            auto *dialogs = win->findChild<QObject *>("dialogs");
-            QVERIFY(QMetaObject::invokeMethod(dialogs, "openSettings"));
-            QTest::qWait(350);
-            auto *srcField = win->findChild<QQuickItem *>("translateSrcLangField");
-            QVERIFY(srcField != nullptr);
-            srcField->forceActiveFocus();
-            QTRY_VERIFY_WITH_TIMEOUT(srcField->hasActiveFocus(), 1500);
-            typeIntoWindow(win, "-");
-            QTest::qWait(20);
-            QVERIFY2(srcField->property("text").toString() != originalSrc,
-                     qPrintable("field did not accept edit: " + srcField->property("text").toString()));
-            auto *themeCombo = win->findChild<QQuickItem *>("themeCombo");
-            QVERIFY(themeCombo != nullptr);
-            themeCombo->forceActiveFocus();
-            QTRY_VERIFY_WITH_TIMEOUT(srcField->property("text").toString() == originalSrc, 5000);
-            QVERIFY(QMetaObject::invokeMethod(win->findChild<QObject *>("settingsDialog"), "close"));
-        }
     }
 
     void mainWindowKeyboardFocusAndShortcuts() {
@@ -1379,16 +1247,6 @@ private slots:
                                         .arg(ptl.x(), 0, 'f', 1).arg(pbr.x(), 0, 'f', 1)));
             }
         };
-        checkNoHorizontalOverflow("status", "translationStatusCard");
-        auto *statusCard = win->findChild<QQuickItem *>("translationStatusCard");
-        QVERIFY(statusCard != nullptr);
-        QVERIFY(statusCard->isVisible());
-        QVERIFY(statusCard->height() >= 40.0);
-        translator.setLanguage("pt-BR");
-        QTest::qWait(80);
-        checkNoHorizontalOverflow("status-pt", "translationStatusCard");
-        translator.setLanguage("en");
-        QTest::qWait(80);
 
         win->setProperty("activeTab", 3);
         QTest::qWait(140);
@@ -1638,115 +1496,6 @@ private slots:
         checkInside(addBtn, "addGameButton");
         backend.stopGame();
         QTRY_VERIFY_WITH_TIMEOUT(!backend.running(), 8000);
-    }
-
-    void glossaryDialogBindsGidAndKeepsOpenOnError() {
-        QTemporaryDir cfg;
-        QTemporaryDir gameDir;
-        const QString exeA = makeExe(gameDir.path(), "A.exe");
-        const QString exeB = makeExe(gameDir.path(), "B.exe");
-        FakeFilePicker picker;
-        Backend backend("", cfg.path(), &picker);
-        backend.setActiveTab(2);
-        QVERIFY(addGameViaBackend(backend, "Glossary A", exeA));
-        const QString gidA = backend.selectedGid();
-        QVERIFY(addGameViaBackend(backend, "Glossary B", exeB));
-        const QString gidB = backend.selectedGid();
-        QSignalSpy saveSpy(&backend, &Backend::glossarySaveFinished);
-
-        backend.selectGame(gidA);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
-        saveSpy.clear();
-        backend.saveGlossary(R"([{"ja":"凛","en":"Rin","source":"user"}])");
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
-        QVERIFY(saveSpy.at(0).at(0).toBool());
-        backend.selectGame(gidB);
-        QTRY_VERIFY_WITH_TIMEOUT(!backend.glossaryLoading(), 6000);
-        saveSpy.clear();
-        backend.saveGlossary(R"([{"ja":"桜","en":"Sakura","source":"user"}])");
-        QTRY_COMPARE_WITH_TIMEOUT(saveSpy.count(), 1, 6000);
-        QVERIFY(saveSpy.at(0).at(0).toBool());
-
-        const QString langFile = cfg.path() + "/language";
-        QVERIFY(writeTextFile(langFile, "en\n"));
-        Theme theme(cfg.path());
-        Translator translator(langFile);
-        QQmlApplicationEngine engine;
-        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-        QVERIFY(win != nullptr);
-        win->resize(680, 500);
-        QTest::qWait(120);
-        auto *dialogs = win->findChild<QObject *>("dialogs");
-        QVERIFY(dialogs != nullptr);
-        QVERIFY(QMetaObject::invokeMethod(dialogs, "openGlossary"));
-        QObject *glossaryDlg = win->findChild<QObject *>("glossaryDialog");
-        QVERIFY(glossaryDlg != nullptr);
-        QTRY_VERIFY_WITH_TIMEOUT(glossaryDlg->property("visible").toBool(), 2000);
-        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("loading").toBool()
-                                     && glossaryDlg->property("draftGid").toString() == gidB,
-                                 6000);
-        QVariantList draft = glossaryDlg->property("draft").toList();
-        QCOMPARE(draft.size(), 1);
-        QCOMPARE(draft.at(0).toMap().value("ja").toString(), QString("桜"));
-
-        // Switching the selected game reloads the draft bound to the new gid.
-        backend.selectGame(gidA);
-        QTRY_VERIFY_WITH_TIMEOUT(glossaryDlg->property("boundGid").toString() == gidA
-                                     && glossaryDlg->property("draftGid").toString() == gidA
-                                     && !glossaryDlg->property("loading").toBool(),
-                                 6000);
-        draft = glossaryDlg->property("draft").toList();
-        QCOMPARE(draft.size(), 1);
-        QCOMPARE(draft.at(0).toMap().value("ja").toString(), QString("凛"));
-
-        // QML-side length validation keeps the dialog open with an error.
-        QVariantList longDraft;
-        QVariantMap longEntry;
-        longEntry.insert("ja", "新");
-        longEntry.insert("en", QString(201, 'z'));
-        longEntry.insert("source", "user");
-        longDraft.append(longEntry);
-        glossaryDlg->setProperty("draft", longDraft);
-        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
-        QTest::qWait(60);
-        QVERIFY(glossaryDlg->property("visible").toBool());
-        QVERIFY(glossaryDlg->property("saveError").toString().contains("200"));
-        QVERIFY(!glossaryDlg->property("saving").toBool());
-
-        // A real core save error also keeps the dialog open until fixed.
-        QVariantList validDraft;
-        QVariantMap validEntry;
-        validEntry.insert("ja", "新");
-        validEntry.insert("en", "New");
-        validEntry.insert("source", "user");
-        validDraft.append(validEntry);
-        glossaryDlg->setProperty("draft", validDraft);
-        const QString glossaryDir = cfg.path() + "/glossary";
-        QVERIFY(QDir(glossaryDir).exists());
-        const QString blockedLock = glossaryDir + "/" + gidA + ".json.lock";
-        QVERIFY(QFile::remove(blockedLock) || !QFileInfo::exists(blockedLock));
-        QVERIFY(QDir().mkpath(blockedLock));
-        saveSpy.clear();
-        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
-        QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() == 1 || !glossaryDlg->property("saving").toBool(),
-                                 6000);
-        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("saving").toBool(), 6000);
-        QVERIFY2(glossaryDlg->property("visible").toBool(), "dialog closed on save error");
-        QVERIFY(!glossaryDlg->property("saveError").toString().isEmpty());
-        QVERIFY(QDir(blockedLock).removeRecursively());
-
-        saveSpy.clear();
-        QVERIFY(QMetaObject::invokeMethod(glossaryDlg, "saveDraft"));
-        QTRY_VERIFY_WITH_TIMEOUT(!glossaryDlg->property("visible").toBool(), 6000);
-        QTRY_VERIFY_WITH_TIMEOUT(backend.glossaryEntries().size() == 1
-                                     && backend.glossaryEntries().at(0).toMap().value("ja").toString() == QString("新"),
-                                 5000);
     }
 
     void settingsShowsCorruptStoreRecoveryActions() {

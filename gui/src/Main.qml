@@ -21,7 +21,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0: Visuals, 1: Runner Tools, 2: System & Translation, 3: Logs, 4: Memory, 5: Catalog
+    // 0: Visuals, 1: Runner Tools, 2: System, 3: Logs, 4: Memory, 5: Catalog
     property int activeTab: 0
     property bool filtersExpanded: false
     property bool memoryPopoutOpen: false
@@ -67,11 +67,6 @@ ApplicationWindow {
         backend.previewActive = (activeTab === 3)
         if (backend.memoryScanner)
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
-        if (activeTab === 2) {
-            backend.refreshTranslationStatus()
-            backend.refreshTranslateConfig()
-            backend.refreshGlossary()
-        }
         Qt.callLater(function() {
             if (!tabStripFlick || !tabRow || tabStripFlick.contentWidth <= tabStripFlick.width)
                 return
@@ -95,15 +90,6 @@ ApplicationWindow {
         backend.previewActive = (activeTab === 3)
         if (backend.memoryScanner)
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
-    }
-
-    Timer {
-        interval: 5000
-        repeat: true
-        running: win.activeTab === 2 && !win.typing && win.visible
-                 && win.curGame.runner !== "native"
-                 && !!win.curGame.translate && win.curGame.translate.enabled === "1"
-        onTriggered: backend.refreshTranslationStatus()
     }
 
     // Preload secondary tabs asynchronously after first frame so tab switching
@@ -453,7 +439,6 @@ ApplicationWindow {
                                     required property bool shadersOn
                                     required property bool upscaleOn
                                     required property bool running
-                                    required property bool translateOn
                                     required property bool missing
                                     required property bool archived
                                     required property string userStatus
@@ -471,7 +456,6 @@ ApplicationWindow {
                                                     + (rowDelegate.favorite ? " · " + qsTr("Favorite") : "")
                                                     + (rowDelegate.updateAvailable ? " · " + qsTr("Update Available") : "")
                                                     + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
-                                                    + (rowDelegate.translateOn ? " · TR" : "")
                                     Accessible.description: rowDelegate.path
                                     Accessible.selected: rowDelegate.isSelected
                                     Accessible.focusable: true
@@ -639,7 +623,6 @@ ApplicationWindow {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     text: rowDelegate.modeTag
                                                           + (rowDelegate.missing ? " · " + qsTr("Missing") : "")
-                                                          + (rowDelegate.translateOn ? " · TR" : "")
                                                     elide: Text.ElideRight
                                                     font.pixelSize: Math.max(10, theme.textSize - 3)
                                                     font.weight: Font.Medium
@@ -1050,17 +1033,6 @@ ApplicationWindow {
                                         }
 
                                         AppButton {
-                                            visible: Boolean(win.curGame.translate && win.curGame.translate.enabled === "1")
-                                            enabled: !win.curArchived && !backend.running
-                                            iconName: "globe"
-                                            text: qsTr("Translate")
-                                            tooltip: win.curArchived
-                                                     ? qsTr("Archived — link a local folder first.")
-                                                     : (backend.running ? qsTr("Stop the running game first.") : "")
-                                            onClicked: backend.launchSelected("translate")
-                                        }
-
-                                        AppButton {
                                             objectName: "abButton"
                                             enabled: !win.curArchived && !backend.running
                                             iconName: "split"
@@ -1189,7 +1161,7 @@ ApplicationWindow {
                                                 model: [
                                                     { idx: 0, title: qsTr("Shaders & Upscale") },
                                                     { idx: 1, title: qsTr("Runner Tools") },
-                                                    { idx: 2, title: qsTr("System & Translation") },
+                                                    { idx: 2, title: qsTr("System") },
                                                     { idx: 3, title: qsTr("Logs & Command") },
                                                     { idx: 4, title: qsTr("Memory") },
                                                     { idx: 5, title: qsTr("Catalog") }
@@ -2456,7 +2428,7 @@ ApplicationWindow {
                             }
 
                             // =================================================
-                            // TAB 2: System & Translation (lazy-loaded & gated when hidden)
+                            // TAB 2: System (lazy-loaded & gated when hidden)
                             // =================================================
                             Loader {
                                 active: win.activeTab === 2 || win.preloadTabs
@@ -2646,209 +2618,6 @@ ApplicationWindow {
                                                                 onClicked: backend.refreshGpus()
                                                             }
                                                         }
-                                                    }
-                                                }
-                                            }
-
-                                            // Live VN Translation
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                visible: sysFlick.tabGame.runner !== "native"
-                                                implicitHeight: trCol.implicitHeight + 28
-                                                radius: theme.panelRadius
-                                                color: theme.surface
-                                                border.width: 1
-                                                border.color: theme.borderSubtle
-
-                                                ColumnLayout {
-                                                    id: trCol
-                                                    anchors.fill: parent
-                                                    anchors.margins: 14
-                                                    spacing: 10
-
-                                                    readonly property var trCfg: sysFlick.tabGame.translate || ({})
-                                                    readonly property bool trOn: trCfg.enabled === "1"
-
-                                                    RowLayout {
-                                                        Layout.fillWidth: true
-                                                        Label {
-                                                            Layout.fillWidth: true
-                                                            text: qsTr("Live VN Translation (DeepL + Textbox)")
-                                                            font.pixelSize: theme.textSize + 1
-                                                            font.weight: Font.DemiBold
-                                                            color: theme.foreground
-                                                        }
-                                                        AppSwitch {
-                                                            objectName: "translationSwitch"
-                                                            label: qsTr("Live VN Translation")
-                                                            checked: trCol.trOn
-                                                            onToggled: function(val) { backend.updateTranslateField("enabled", val ? "1" : "0") }
-                                                        }
-                                                    }
-
-                                                    GridLayout {
-                                                        Layout.fillWidth: true
-                                                        Layout.minimumWidth: 0
-                                                        visible: trCol.trOn
-                                                        columns: 2
-                                                        columnSpacing: 14
-                                                        rowSpacing: 10
-
-                                                        Label { text: qsTr("Hook Code"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                        AppTextField {
-                                                            Layout.fillWidth: true
-                                                            implicitHeight: 34
-                                                            font.family: theme.monoFont
-                                                            font.pixelSize: theme.textSize - 2
-                                                            placeholderText: qsTr("Optional (e.g. /HQN-4@...)")
-                                                            text: trCol.trCfg.hook_code || ""
-                                                            onEditingFinished: {
-                                                                if (!backend.updateTranslateField("hook_code", text.trim()))
-                                                                    text = trCol.trCfg.hook_code || ""
-                                                            }
-                                                        }
-
-                                                        Label {
-                                                            text: qsTr("Saved Thread")
-                                                            font.pixelSize: theme.textSize - 1
-                                                            color: theme.muted
-                                                        }
-                                                        ColumnLayout {
-                                                            Layout.fillWidth: true
-                                                            Layout.minimumWidth: 0
-                                                            spacing: 6
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                elide: Text.ElideRight
-                                                                font.pixelSize: theme.textSize - 1
-                                                                text: trCol.trCfg.thread ? trCol.trCfg.thread : qsTr("Auto-detect")
-                                                                color: trCol.trCfg.thread ? theme.foreground : theme.muted
-                                                            }
-                                                            Flow {
-                                                                Layout.fillWidth: true
-                                                                Layout.minimumWidth: 0
-                                                                spacing: 6
-                                                                AppButton {
-                                                                    text: qsTr("Pick Thread…")
-                                                                    onClicked: dialogs.openThreads()
-                                                                }
-                                                                AppButton {
-                                                                    text: qsTr("Setup Hooker")
-                                                                    enabled: !backend.running
-                                                                    tooltip: backend.running ? qsTr("Stop the running game first.") : ""
-                                                                    onClicked: backend.launchSelected("translate-setup")
-                                                                }
-                                                                AppButton {
-                                                                    text: qsTr("Open Textbox")
-                                                                    enabled: !backend.running || backend.runningGid === win.curGame.gid
-                                                                    tooltip: backend.running && backend.runningGid !== win.curGame.gid
-                                                                             ? qsTr("Another game is running.") : ""
-                                                                    onClicked: backend.openTextbox()
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    // Translation session status
-                                                    Rectangle {
-                                                        id: trStatusCard
-                                                        objectName: "translationStatusCard"
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: trStatusCol.implicitHeight + 14
-                                                        radius: theme.controlRadius
-                                                        color: theme.surfaceRecessed
-                                                        border.width: 1
-                                                        border.color: theme.borderSubtle
-                                                        visible: trCol.trOn
-
-                                                        ColumnLayout {
-                                                            id: trStatusCol
-                                                            objectName: "translationStatusLayout"
-                                                            anchors.fill: parent
-                                                            anchors.margins: 7
-                                                            spacing: 7
-                                                            RowLayout {
-                                                                Layout.fillWidth: true
-                                                                spacing: 8
-                                                                Label {
-                                                                    text: qsTr("Translation status")
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    font.weight: Font.DemiBold
-                                                                    color: theme.foreground
-                                                                }
-                                                                Label {
-                                                                    visible: backend.translationStatusLoading
-                                                                    text: qsTr("Loading…")
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    color: theme.muted
-                                                                }
-                                                                Label {
-                                                                    visible: !backend.translationStatusLoading && backend.translationStatusStale
-                                                                    text: qsTr("Status stale (last refresh failed).")
-                                                                    wrapMode: Text.Wrap
-                                                                    Layout.fillWidth: true
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    color: theme.warning
-                                                                }
-                                                                Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
-                                                            }
-                                                            Flow {
-                                                                Layout.fillWidth: true
-                                                                spacing: 12
-                                                                Label {
-                                                                    text: qsTr("Bridge: %1").arg(backend.translationStatus && backend.translationStatus.bridge_up ? qsTr("online") : qsTr("offline"))
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    color: backend.translationStatus && backend.translationStatus.bridge_up ? theme.success : theme.muted
-                                                                }
-                                                                Label {
-                                                                    text: qsTr("Textbox: %1").arg(backend.translationStatus && backend.translationStatus.textbox_running ? qsTr("running") : qsTr("stopped"))
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    color: theme.muted
-                                                                }
-                                                                Label {
-                                                                    text: qsTr("Hook: %1").arg(backend.translationStatus && backend.translationStatus.hook_saved ? qsTr("saved") : qsTr("auto"))
-                                                                    font.pixelSize: theme.textSize - 2
-                                                                    color: theme.muted
-                                                                }
-                                                            }
-                                                            Flow {
-                                                                Layout.fillWidth: true
-                                                                spacing: 6
-                                                                AppButton {
-                                                                    text: qsTr("Refresh")
-                                                                    onClicked: backend.refreshTranslationStatus()
-                                                                }
-                                                                AppButton {
-                                                                    text: qsTr("Clear saved thread")
-                                                                    enabled: Boolean(win.curGame.translate && win.curGame.translate.thread)
-                                                                    tooltip: enabled ? "" : qsTr("No saved hook thread.")
-                                                                    onClicked: backend.clearSavedThread()
-                                                                }
-                                                                AppButton {
-                                                                    text: qsTr("Glossary")
-                                                                    onClicked: dialogs.openGlossary()
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-
-                                                    RowLayout {
-                                                        Layout.fillWidth: true
-                                                        visible: trCol.trOn
-                                                        spacing: 14
-                                                        CheckBox {
-                                                            text: qsTr("Show DeepL browser")
-                                                            font.pixelSize: theme.textSize - 2
-                                                            checked: trCol.trCfg.show_browser === "1"
-                                                            onToggled: backend.updateTranslateField("show_browser", checked ? "1" : "0")
-                                                        }
-                                                        CheckBox {
-                                                            text: qsTr("Show Textractor (debug)")
-                                                            font.pixelSize: theme.textSize - 2
-                                                            checked: trCol.trCfg.show_hooker === "1"
-                                                            onToggled: backend.updateTranslateField("show_hooker", checked ? "1" : "0")
-                                                        }
-                                                        Item { Layout.fillWidth: true }
                                                     }
                                                 }
                                             }

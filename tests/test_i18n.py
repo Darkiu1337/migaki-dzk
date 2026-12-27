@@ -11,40 +11,19 @@ ROOT = Path(__file__).resolve().parent.parent
 GUI = ROOT / "gui" / "src"
 CATALOGS = ("en", "pt-BR", "pt")
 
-# Dynamic messages produced by core/config/glossary code are formatted at
-# runtime, so the static qsTr() scanner cannot see their catalog keys.  Keep
-# them explicit here to guarantee all three catalogs stay in sync.
+# Dynamic messages produced by core/config code are formatted at runtime, so
+# the static qsTr() scanner cannot see their catalog keys.  Keep them explicit
+# here to guarantee all three catalogs stay in sync.
 DYNAMIC_CORE_KEYS = (
     "Could not save settings: %1",
     "Could not save %1: %2",
     "Could not lock %1: %2",
-    "Could not open textbox: %1",
     "Could not repair package.json: %1",
     "Could not detect game: %1",
     "Could not create the Live Editor token: %1",
     "Could not create the Live Editor token: token is too short",
     "Corrupt %1 — restore the backup.",
     "%1 — restore the backup first.",
-    "Unknown translation setting '%1'.",
-    "%1 must be a language code like ja, en or pt-BR.",
-    "context_lines must be an integer between 0 and 50.",
-    "context_lines must be between 0 and 50.",
-    "browser_hidden must be 0 or 1.",
-    "debugport must be a port number between 1024 and 65535.",
-    "debugport must be between 1024 and 65535.",
-    "cdp_timeout must be between 1 and 300 seconds.",
-    "%1 must be a single line.",
-    "deepl_url must start with http:// or https://.",
-    "entries must be a list",
-    "each glossary entry must have ja and en",
-    "glossary entries are limited to 200 characters",
-    "glossary changed on disk; reopen the glossary",
-    "invalid entries JSON: %1",
-    "could not save glossary: %1",
-    "Glossary entries are limited to 200 characters.",
-    "Invalid glossary entries.",
-    "Close the active translation session before editing the glossary.",
-    "Selection changed; reopen the glossary.",
 )
 
 
@@ -97,7 +76,7 @@ class I18nCatalogTests(unittest.TestCase):
     def test_dynamic_message_errors_use_single_localized_format(self):
         backend = (GUI / "backend.cpp").read_text(encoding="utf-8")
         self.assertNotIn('tr("Could not save settings.") + (err.isEmpty()', backend)
-        self.assertIn('tr("Could not save settings: %1")', backend)
+        self.assertIn('tr("Could not save %1: %2")', backend)
         self.assertIn("localizedCoreMessage", backend)
         self.assertIn("No matching lines.", (GUI / "Main.qml").read_text(encoding="utf-8"))
 

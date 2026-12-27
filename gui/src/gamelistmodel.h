@@ -17,7 +17,6 @@ struct GameRow {
     QString icon;
     bool shadersOn = true;
     bool upscaleOn = false;
-    bool translateOn = false;
     bool running = false;
     bool missing = false;
     bool archived = false;
@@ -44,7 +43,6 @@ struct GameRow {
             && icon == o.icon
             && shadersOn == o.shadersOn
             && upscaleOn == o.upscaleOn
-            && translateOn == o.translateOn
             && running == o.running
             && missing == o.missing
             && archived == o.archived
@@ -81,7 +79,6 @@ public:
         IconRole,
         ShadersOnRole,
         UpscaleOnRole,
-        TranslateOnRole,
         RunningRole,
         MissingRole,
         ArchivedRole,

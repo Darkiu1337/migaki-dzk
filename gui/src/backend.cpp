@@ -397,11 +397,6 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
             return;
         refreshSelectedToolsInternal(false);
         refreshUpscaleProfile(m_selectedGid, false);
-        if (m_perGameStatusDirty && m_activeTab == 2) {
-            m_perGameStatusDirty = false;
-            refreshTranslationStatus();
-            refreshGlossary();
-        }
         if (m_previewActive && m_previewDirty)
             refreshPreview();
     });
@@ -457,9 +452,6 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
         m_cachedCoreEnv.insert("PATH", localBin + ":" + envPath);
     if (!m_configDir.isEmpty() && m_configDir != QDir::homePath() + "/.config/migaki") {
         m_cachedCoreEnv.insert("MIGAKI_GAMES_JSON", gamesJsonPath());
-        m_cachedCoreEnv.insert("MIGAKI_TRANSLATE_CONFIG",
-                               m_configDir + "/translate-config.json");
-        m_cachedCoreEnv.insert("MIGAKI_GLOSSARY_DIR", m_configDir + "/glossary");
         m_cachedCoreEnv.insert("MIGAKI_ICON_CACHE", m_iconCacheDir);
         m_cachedCoreEnv.insert("MIGAKI_COVERS_DIR", m_coversDir);
         m_cachedCoreEnv.insert("MIGAKI_PROVIDER_AUTH_JSON",
@@ -481,7 +473,6 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     if (!m_demoMode && m_corruptPaths.isEmpty())
         pruneRemovedGameFolders(false);
     setupGameDirWatcher();
-    refreshTranslateConfig();
     refreshProviderAuthStatus();
     const QString savedLang = m_settings.value("language").toString().trimmed();
     m_language = (savedLang == "pt-BR" || savedLang == "pt") ? QString("pt-BR") : QString("en");
@@ -509,7 +500,6 @@ Backend::~Backend() {
             proc->waitForFinished(500);
         }
     }
-    m_threadsProc = nullptr;
     m_doctorProc = nullptr;
     m_gameProc = nullptr;
 }
@@ -957,7 +947,6 @@ void Backend::reloadFromDisk() {
     refreshSelectedToolsInternal(true);
     if (!m_selectedGid.isEmpty())
         refreshUpscaleProfile(m_selectedGid, true);
-    refreshTranslateConfig();
     refreshProviderAuthStatus();
     m_previewDirty = true;
     if (m_previewActive)
@@ -1333,7 +1322,6 @@ void Backend::syncGamesModel() {
         const bool upscaleOn = g.value("upscale").toString("0") == "1";
         const bool shadersOn = g.value("shaders").toString("1") != "0";
         const QString variant = g.value("variant").toString("L");
-        const bool translateOn = g.value("translate").toObject().value("enabled").toString("0") == "1";
 
         QString modeTag;
         if (archived) {
@@ -1362,7 +1350,6 @@ void Backend::syncGamesModel() {
         row.icon = cachedIconFor(gid);
         row.shadersOn = shadersOn;
         row.upscaleOn = upscaleOn;
-        row.translateOn = translateOn;
         row.running = (m_gameProc != nullptr && m_runningGid == gid);
         bool missing = false;
         if (!archived && !m_demoMode && !path.isEmpty()) {
@@ -1477,14 +1464,6 @@ QVariantMap Backend::buildSelectedGameMap() const {
     catMap.insert("coverUrl", coverUrl);
     m.insert("catalog", catMap);
 
-    QVariantMap trMap = g.value("translate").toObject().toVariantMap();
-    if (!trMap.contains("enabled")) trMap.insert("enabled", "0");
-    if (!trMap.contains("hook_code")) trMap.insert("hook_code", "");
-    if (!trMap.contains("thread")) trMap.insert("thread", "");
-    if (!trMap.contains("show_browser")) trMap.insert("show_browser", "0");
-    if (!trMap.contains("show_hooker")) trMap.insert("show_hooker", "0");
-    m.insert("translate", trMap);
-
     // Upscale profile (cached from core or local upscale.json)
     QVariantMap up = m_upscaleProfiles.value(m_selectedGid).toMap();
     if (up.isEmpty()) {
@@ -1537,11 +1516,6 @@ void Backend::setActiveTab(int tab) {
     emit activeTabChanged();
     if (m_demoMode || m_selectedGid.isEmpty())
         return;
-    if (m_activeTab == 2 && m_perGameStatusDirty) {
-        m_perGameStatusDirty = false;
-        refreshTranslationStatus();
-        refreshGlossary();
-    }
     if (m_activeTab == 4 && m_memoryContextDirty && m_memoryScanner) {
         m_memoryContextDirty = false;
         const qint64 rootPid = (m_gameProc && m_runningGid == m_selectedGid) ? m_gameProc->processId() : 0;
@@ -1564,23 +1538,6 @@ void Backend::setPreviewActive(bool active) {
     }
     if (m_previewActive && m_previewDirty)
         refreshPreview();
-}
-
-void Backend::resetPerGameStatus(const QString &gid) {
-    ++m_translationStatusRequestId;
-    ++m_glossaryRequestId;
-    m_translationStatusGid = gid;
-    m_translationStatusLoading = (!gid.isEmpty() && !m_demoMode);
-    m_translationStatusStale = false;
-    m_translationStatus.clear();
-    emit translationStatusChanged();
-
-    m_glossaryGid = gid;
-    m_glossaryLoading = (!gid.isEmpty() && !m_demoMode);
-    m_glossaryError.clear();
-    m_glossaryEntries.clear();
-    m_glossaryRevision.clear();
-    emit glossaryChanged();
 }
 
 void Backend::applySelection(const QString &gid, bool forceLogSignal) {
@@ -1606,7 +1563,6 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
         m_logDirty = !gid.isEmpty();
     }
     m_previewDirty = true;
-    resetPerGameStatus(gid);
     m_selectedGameCache = buildSelectedGameMap();
     if (m_memoryScanner && !m_demoMode) {
         if (m_activeTab == 4 || m_memoryScanner->refreshActive()) {
@@ -1625,19 +1581,14 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
         emit toolsChanged();
     if (logChangedNow || forceLogSignal)
         emit logChanged();
-    if (!m_demoMode && !gid.isEmpty()) {
-        m_perGameStatusDirty = true;
+    if (!m_demoMode && !gid.isEmpty())
         scheduleSelectionRefresh();
-    } else {
-        m_perGameStatusDirty = false;
-    }
 }
 
 void Backend::refreshSelectionUiAfterFailure() {
     rebuildSelectedGameCache(false);
     emit selectionChanged();
     emit settingsChanged();
-    emit translateConfigChanged();
 }
 
 void Backend::selectGame(const QString &gid) {
@@ -1737,7 +1688,7 @@ void Backend::selectGame(const QString &gid) {
     if (m_demoMode) {
         emit toolsChanged();
         refreshPreview();
-    } else if (!m_toolsCache.contains(gid) || !m_upscaleProfiles.contains(gid) || m_previewActive || m_perGameStatusDirty) {
+    } else if (!m_toolsCache.contains(gid) || !m_upscaleProfiles.contains(gid) || m_previewActive) {
         scheduleSelectionRefresh();
     } else {
         m_selectRefreshTimer.stop();
@@ -1984,41 +1935,6 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
     schedulePreviewRefresh();
     refreshSelectedToolsInternal(true);
     refreshUpscaleProfile(gid, true);
-    return true;
-}
-
-bool Backend::updateTranslateField(const QString &field, const QVariant &value) {
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
-        return false;
-    StateFileLock gamesLock;
-    QString lockErr;
-    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
-        return showStoreError(tr("Could not lock %1: %2")
-                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
-    if (!refetchGamesFromDisk()) {
-        refreshSelectionUiAfterFailure();
-        return false;
-    }
-    if (!m_games.contains(m_selectedGid)) {
-        refreshSelectionUiAfterFailure();
-        return false;
-    }
-    const QString gid = m_selectedGid;
-    const QJsonObject oldEntry = m_games.value(gid).toObject();
-    QJsonObject g = oldEntry;
-    QJsonObject trObj = g.value("translate").toObject();
-    trObj.insert(field, QJsonValue::fromVariant(value));
-    g.insert("translate", trObj);
-    m_games.insert(gid, g);
-    if (!saveGamesStoreLocked()) {
-        m_games.insert(gid, oldEntry);
-        refreshSelectionUiAfterFailure();
-        return false;
-    }
-    if (field == "enabled")
-        syncGamesModel();
-    rebuildSelectedGameCache(true);
-    schedulePreviewRefresh();
     return true;
 }
 
@@ -2318,15 +2234,6 @@ void Backend::probeSystemAsync() {
         if (!list.isEmpty() && list != m_protons) {
             m_protons = list;
             emit systemChanged();
-        }
-    });
-    runCoreJson({"bridge-check"}, [this](const QJsonObject &obj, bool ok, const QString &) {
-        if (ok) {
-            const bool up = obj.value("up").toBool();
-            if (up != m_bridgeUp) {
-                m_bridgeUp = up;
-                emit bridgeChanged();
-            }
         }
     });
     fetchMissingIcons();
@@ -3011,12 +2918,6 @@ bool Backend::commitAddGame() {
     entry.insert("upscale", m_addDraft.value("upscale", "0").toString());
     entry.insert("renpy_renderer", "auto");
     entry.insert("gl_mode", "zink");
-    QJsonObject trObj;
-    trObj.insert("enabled", "0");
-    trObj.insert("hook_code", "");
-    trObj.insert("hook_mode", "unknown");
-    trObj.insert("thread", "");
-    entry.insert("translate", trObj);
     QJsonObject catObj = defaultCatalogObj();
     catObj.insert("archived", catalogOnly ? "1" : "0");
     catObj.insert("added_at", utcNowIso());
@@ -3765,12 +3666,6 @@ bool Backend::commitFolderScan() {
         entry.insert("upscale", m_scanUpscale);
         entry.insert("renpy_renderer", "auto");
         entry.insert("gl_mode", "zink");
-        QJsonObject trObj;
-        trObj.insert("enabled", "0");
-        trObj.insert("hook_code", "");
-        trObj.insert("hook_mode", "unknown");
-        trObj.insert("thread", "");
-        entry.insert("translate", trObj);
 
         m_games.insert(gid, entry);
         existingPaths.insert(norm);
@@ -3853,36 +3748,8 @@ void Backend::launchSelected(const QString &mode) {
         return;
     }
 
-    const bool isTr = (mode == "translate" || mode == "translate-setup");
-    QStringList checkArgs{"strays", gid};
-    if (isTr)
-        checkArgs.append("--translate");
-    runCoreJson(checkArgs, [this, gid, mode, isTr](const QJsonObject &obj, bool ok, const QString &) {
+    runCoreJson({"strays", gid}, [this, gid, mode](const QJsonObject &obj, bool ok, const QString &) {
         if (ok) {
-            if (isTr && obj.value("bridge_up").toBool()) {
-                m_pendingKind = "translate_live";
-                m_pendingGid = gid;
-                m_pendingMode = mode;
-                m_activePrompt = QVariantMap{
-                    {"title", tr("Translation session active")},
-                    {"text", tr("A translation session is already running. Replace it with a fresh launch or open the Textbox?")},
-                    {"buttons", QStringList{tr("Stop & Launch"), tr("Open Textbox"), tr("Cancel")}},
-                };
-                emit promptChanged();
-                return;
-            }
-            if (isTr && !obj.value("wedged").toArray().isEmpty()) {
-                m_pendingKind = "translate_wedged";
-                m_pendingGid = gid;
-                m_pendingMode = mode;
-                m_activePrompt = QVariantMap{
-                    {"title", tr("Stuck translation container")},
-                    {"text", tr("A previous translation container is stuck holding the prefix. Clear it before launching?")},
-                    {"buttons", QStringList{tr("Clear & Launch"), tr("Cancel")}},
-                };
-                emit promptChanged();
-                return;
-            }
             if (!obj.value("pids").toArray().isEmpty()) {
                 m_pendingKind = "stale";
                 m_pendingGid = gid;
@@ -3909,41 +3776,7 @@ void Backend::resolvePrompt(int buttonIndex) {
     emit promptChanged();
     if (kind.isEmpty() || buttonIndex < 0)
         return;
-    if (kind == "translate_live") {
-        if (buttonIndex == 1) {
-            openTextbox();
-            return;
-        }
-        if (buttonIndex != 0)
-            return;
-        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &obj, bool ok, const QString &err) {
-            if (ok && obj.value("stopped").toBool(true)) {
-                startLaunchProcess(gid, mode);
-            } else {
-                const QString reason = localizedCoreMessage(
-                    obj.value("error").toString().trimmed().isEmpty() ? err
-                    : obj.value("error").toString().trimmed());
-                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
-                                           : tr("Could not stop the translation session: %1").arg(reason),
-                          true);
-            }
-        });
-    } else if (kind == "translate_wedged") {
-        if (buttonIndex != 0)
-            return;
-        runCoreJson({"stop-session", gid}, [this, gid, mode](const QJsonObject &obj, bool ok, const QString &err) {
-            if (ok && obj.value("stopped").toBool(true)) {
-                startLaunchProcess(gid, mode);
-            } else {
-                const QString reason = localizedCoreMessage(
-                    obj.value("error").toString().trimmed().isEmpty() ? err
-                    : obj.value("error").toString().trimmed());
-                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
-                                           : tr("Could not stop the translation session: %1").arg(reason),
-                          true);
-            }
-        });
-    } else if (kind == "stale") {
+    if (kind == "stale") {
         if (buttonIndex == 0) {
             runCoreJson({"kill-strays", gid}, [this, gid, mode](const QJsonObject &, bool, const QString &) {
                 startLaunchProcess(gid, mode);
@@ -4050,7 +3883,6 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
             emit runningChanged();
             syncGamesModel();
             refreshUpscaleProfile(gid, true);
-            refreshTranslationStatus();
             if (!userStopped) {
                 if (status == QProcess::CrashExit)
                     showToast(tr("The game crashed."), true);
@@ -4101,9 +3933,6 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
             });
         }
         proc->start(prog, argv);
-
-        if (mode == "translate" || mode == "translate-setup")
-            openTextbox();
     });
 }
 
@@ -4121,20 +3950,7 @@ void Backend::stopGame() {
     m_stopRequested = true;
     appendLog(tr("\nStopping game…\n"));
     const QString gid = m_runningGid;
-    const bool wasTr = (m_runningMode == "translate" || m_runningMode == "translate-setup");
     killProcessGroup(m_gameProc, SIGTERM);
-    if (wasTr && !gid.isEmpty()) {
-        runCoreJson({"stop-session", gid}, [this](const QJsonObject &obj, bool ok, const QString &err) {
-            if (!ok || !obj.value("stopped").toBool(true)) {
-                const QString reason = localizedCoreMessage(
-                    obj.value("error").toString().trimmed().isEmpty() ? err
-                    : obj.value("error").toString().trimmed());
-                showToast(reason.isEmpty() ? tr("Could not stop the translation session.")
-                                           : tr("Could not stop the translation session: %1").arg(reason),
-                          true);
-            }
-        });
-    }
     QPointer<QProcess> target(m_gameProc);
     QTimer::singleShot(3000, this, [this, target, gid] {
         if (!target)
@@ -4297,26 +4113,6 @@ void Backend::openPrefixFolder() {
     QDesktopServices::openUrl(QUrl::fromLocalFile(prefix));
 }
 
-void Backend::openTextbox() {
-    if (m_selectedGid.isEmpty())
-        return;
-    runCoreJson({"spawn-textbox", "--gid", m_selectedGid}, [this](const QJsonObject &obj, bool ok, const QString &err) {
-        const QString msg = obj.value("message").toString();
-        if (!msg.isEmpty())
-            appendLog(msg + "\n");
-        if (ok && obj.value("started").toBool()) {
-            showToast(tr("Textbox opened."));
-        } else if (msg.contains("already running")) {
-            showToast(tr("Textbox is already running."));
-        } else {
-            const QString reason = localizedCoreMessage(!err.isEmpty() ? err : msg);
-            showToast(reason.isEmpty() ? tr("Could not open textbox.")
-                                      : tr("Could not open textbox: %1").arg(reason), true);
-        }
-        refreshTranslationStatus();
-    });
-}
-
 void Backend::refreshGpus() {
     showToast(tr("Refreshing GPUs…"));
     runCoreJson({"gpus", "--json", "--refresh"}, [this](const QJsonObject &obj, bool ok, const QString &) {
@@ -4410,79 +4206,6 @@ void Backend::runDoctor(bool liveTest) {
     proc->start("bash", {script, "--from-gui", liveTest ? "--live" : "--no-live"});
 }
 
-void Backend::startThreadPicker() {
-    stopThreadPicker();
-    m_liveThreads.clear();
-    m_threadsError.clear();
-    if (m_selectedGid.isEmpty())
-        return;
-
-    auto *proc = new QProcess(this);
-    proc->setProcessEnvironment(coreEnv());
-    m_threadsProc = proc;
-    emit threadsChanged();
-
-    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
-        while (proc->canReadLine()) {
-            const QByteArray line = proc->readLine().trimmed();
-            const auto doc = QJsonDocument::fromJson(line);
-            if (!doc.isObject())
-                continue;
-            const auto obj = doc.object();
-            if (obj.contains("error")) {
-                m_threadsError = localizedCoreMessage(obj.value("error").toString());
-            } else if (obj.contains("threads")) {
-                m_threadsError.clear();
-                m_liveThreads = obj.value("threads").toArray().toVariantList();
-            }
-            emit threadsChanged();
-        }
-    });
-    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
-        if (m_threadsProc != proc)
-            return;
-        m_threadsError = localizedCoreMessage(proc->errorString());
-        emit threadsChanged();
-    });
-    connect(proc, &QProcess::finished, this, [this, proc](int exitCode, QProcess::ExitStatus status) {
-        if (m_threadsProc == proc) {
-            if (m_threadsError.isEmpty() && (status != QProcess::NormalExit || exitCode != 0)) {
-                const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-                m_threadsError = localizedCoreMessage(
-                    err.isEmpty() ? tr("Thread picker exited with code %1.").arg(exitCode) : err);
-            }
-            m_threadsProc = nullptr;
-        }
-        emit threadsChanged();
-        proc->deleteLater();
-    });
-    proc->start("python3", {"-m", "core", "threads-watch", m_selectedGid});
-}
-
-void Backend::stopThreadPicker() {
-    if (!m_threadsProc)
-        return;
-    QProcess *proc = m_threadsProc;
-    m_threadsProc = nullptr;
-    QPointer<QProcess> guard(proc);
-    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            proc, &QObject::deleteLater);
-    proc->terminate();
-    QTimer::singleShot(300, this, [guard]() {
-        if (guard && guard->state() != QProcess::NotRunning)
-            guard->kill();
-    });
-    emit threadsChanged();
-}
-
-bool Backend::savePickedThread(const QString &thread) {
-    if (!updateTranslateField("thread", thread))
-        return false;
-    stopThreadPicker();
-    showToast(tr("Hook thread saved."));
-    return true;
-}
-
 void Backend::relocateSelected() {
     if (!m_picker || m_selectedGid.isEmpty())
         return;
@@ -4532,64 +4255,6 @@ void Backend::fixRpgPackage() {
                 });
 }
 
-void Backend::refreshTranslationStatus() {
-    if (m_demoMode || m_selectedGid.isEmpty())
-        return;
-    const QString gid = m_selectedGid;
-    if (m_translationStatusGid != gid) {
-        m_translationStatusGid = gid;
-        m_translationStatus.clear();
-        m_translationStatusStale = false;
-        m_translationStatusLoading = true;
-        emit translationStatusChanged();
-    } else if (m_translationStatus.isEmpty()) {
-        m_translationStatusLoading = true;
-        emit translationStatusChanged();
-    }
-    const int req = ++m_translationStatusRequestId;
-    runCoreJson({"translate-status", gid},
-                [this, gid, req](const QJsonObject &obj, bool ok, const QString &err) {
-        if (gid != m_selectedGid || gid != m_translationStatusGid)
-            return; // discard stale response from a previous game
-        if (req != m_translationStatusRequestId)
-            return;
-        const bool wasLoading = m_translationStatusLoading;
-        const bool wasStale = m_translationStatusStale;
-        m_translationStatusLoading = false;
-        if (!ok) {
-            m_translationStatusStale = true;
-            if (wasLoading || !wasStale || !err.isEmpty())
-                emit translationStatusChanged();
-            return;
-        }
-        const QVariantMap next = obj.toVariantMap();
-        const bool bridgeChangedNow = (next.value("bridge_up").toBool() != m_bridgeUp);
-        const bool changed = (next != m_translationStatus) || wasLoading || wasStale;
-        m_translationStatus = next;
-        m_translationStatusStale = false;
-        if (changed)
-            emit translationStatusChanged();
-        if (bridgeChangedNow) {
-            m_bridgeUp = next.value("bridge_up").toBool();
-            emit bridgeChanged();
-        }
-    });
-}
-
-bool Backend::clearSavedThread() {
-    if (m_selectedGid.isEmpty())
-        return false;
-    if (!updateTranslateField("thread", ""))
-        return false;
-    showToast(tr("Hook thread cleared."));
-    refreshTranslationStatus();
-    return true;
-}
-
-void Backend::retryThreadPicker() {
-    startThreadPicker();
-}
-
 void Backend::copyLog() {
     if (auto *cb = QGuiApplication::clipboard())
         cb->setText(logText());
@@ -4599,169 +4264,6 @@ void Backend::copyLog() {
 void Backend::openLogFolder() {
     QDir().mkpath(logDirectory());
     QDesktopServices::openUrl(QUrl::fromLocalFile(logDirectory()));
-}
-
-void Backend::refreshTranslateConfig() {
-    if (m_demoMode)
-        return;
-    runCoreJson({"translate-config-get"}, [this](const QJsonObject &obj, bool ok, const QString &) {
-        if (!ok)
-            return;
-        const QVariantMap cfg = obj.value("config").toObject().toVariantMap();
-        if (cfg != m_translateConfig) {
-            m_translateConfig = cfg;
-            emit translateConfigChanged();
-        }
-    });
-}
-
-void Backend::updateTranslateConfig(const QString &key, const QVariant &value) {
-    if (m_demoMode)
-        return;
-    runCoreJson({"translate-config-set", "--key", key, "--value", value.toString()},
-                [this, key](const QJsonObject &obj, bool ok, const QString &err) {
-                    if (!ok) {
-                        const QString reason = localizedCoreMessage(err);
-                        const QString msg = reason.isEmpty()
-                                                ? tr("Could not save settings.")
-                                                : tr("Could not save settings: %1").arg(reason);
-                        showToast(msg, true);
-                        emit translateConfigChanged();
-                        return;
-                    }
-                    const QVariantMap cfg = obj.value("config").toObject().toVariantMap();
-                    m_translateConfig = cfg;
-                    emit translateConfigChanged();
-                    showToast(tr("Translation settings saved."));
-                    Q_UNUSED(key);
-                });
-}
-
-void Backend::refreshGlossary() {
-    if (m_demoMode)
-        return;
-    if (m_selectedGid.isEmpty()) {
-        m_glossaryGid.clear();
-        m_glossaryLoading = false;
-        m_glossaryError.clear();
-        m_glossaryEntries.clear();
-        m_glossaryRevision.clear();
-        emit glossaryChanged();
-        return;
-    }
-    const QString gid = m_selectedGid;
-    if (m_glossaryGid != gid) {
-        m_glossaryGid = gid;
-        m_glossaryEntries.clear();
-        m_glossaryError.clear();
-        m_glossaryRevision.clear();
-    }
-    m_glossaryLoading = true;
-    emit glossaryChanged();
-    const int req = ++m_glossaryRequestId;
-    runCoreJson({"glossary-get", "--gid", gid},
-                [this, gid, req](const QJsonObject &obj, bool ok, const QString &err) {
-        if (gid != m_selectedGid || gid != m_glossaryGid || req != m_glossaryRequestId)
-            return; // discard stale response from a previous game
-        m_glossaryLoading = false;
-        if (!ok) {
-            m_glossaryError = localizedCoreMessage(err);
-            m_glossaryRevision.clear();
-            emit glossaryChanged();
-            return;
-        }
-        const QVariantList entries = obj.value("entries").toArray().toVariantList();
-        m_glossaryError.clear();
-        m_glossaryEntries = entries;
-        m_glossaryRevision = obj.value("revision").toString();
-        emit glossaryChanged();
-    });
-}
-
-void Backend::saveGlossary(const QString &json) {
-    if (m_selectedGid.isEmpty()) {
-        emit glossarySaveFinished(false, tr("Select a game first."), {});
-        return;
-    }
-    const QString gid = m_selectedGid;
-    auto fail = [this, gid](const QString &message) {
-        m_glossaryError = message;
-        emit glossaryChanged();
-        showToast(message, true);
-        emit glossarySaveFinished(false, message, gid);
-    };
-    if (m_gameProc && m_runningGid == gid
-        && (m_runningMode == "translate" || m_runningMode == "translate-setup")) {
-        fail(tr("Close the active translation session before editing the glossary."));
-        return;
-    }
-    QJsonParseError perr{};
-    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8(), &perr);
-    if (perr.error != QJsonParseError::NoError || !doc.isArray()) {
-        fail(tr("Invalid glossary entries."));
-        return;
-    }
-    QJsonArray cleaned;
-    const QJsonArray arr = doc.array();
-    for (const QJsonValue &v : arr) {
-        if (!v.isObject()) {
-            fail(tr("Invalid glossary entries."));
-            return;
-        }
-        const QJsonObject o = v.toObject();
-        if ((o.contains("ja") && !o.value("ja").isString())
-            || (o.contains("en") && !o.value("en").isString())) {
-            fail(tr("Invalid glossary entries."));
-            return;
-        }
-        const QString ja = o.value("ja").toString().trimmed();
-        const QString en = o.value("en").toString().trimmed();
-        if (ja.size() > 200 || en.size() > 200) {
-            fail(tr("Glossary entries are limited to 200 characters."));
-            return;
-        }
-        if (ja.isEmpty())
-            continue;
-        QJsonObject entry;
-        entry.insert("ja", ja);
-        entry.insert("en", en);
-        if (!o.value("source").toString().isEmpty())
-            entry.insert("source", o.value("source").toString());
-        cleaned.append(entry);
-    }
-    const QByteArray payload = QJsonDocument(cleaned).toJson(QJsonDocument::Compact);
-    const QString expectedRevision = m_glossaryRevision;
-    runCoreJson({"glossary-set", "--gid", gid, "--json", QString::fromUtf8(payload),
-                 "--expected", expectedRevision},
-                [this, gid, cleaned](const QJsonObject &obj, bool ok, const QString &err) {
-                    if (!ok) {
-                        const QString reason = localizedCoreMessage(err);
-                        const QString msg = reason.isEmpty()
-                                                ? tr("Could not save glossary.")
-                                                : tr("Could not save glossary: %1").arg(reason);
-                        showToast(msg, true);
-                        if (gid == m_selectedGid) {
-                            m_glossaryError = msg;
-                            emit glossaryChanged();
-                        }
-                        emit glossarySaveFinished(false, msg, gid);
-                        return;
-                    }
-                    if (gid == m_selectedGid) {
-                        QVariantList rows = cleaned.toVariantList();
-                        std::sort(rows.begin(), rows.end(),
-                                  [](const QVariant &a, const QVariant &b) {
-                                      return a.toMap().value("ja").toString()
-                                             < b.toMap().value("ja").toString();
-                                  });
-                        m_glossaryEntries = rows;
-                        m_glossaryRevision = obj.value("revision").toString();
-                        m_glossaryError.clear();
-                        emit glossaryChanged();
-                    }
-                    showToast(tr("Glossary saved."));
-                    emit glossarySaveFinished(true, QString(), gid);
-                });
 }
 
 void Backend::browseSettingDir(const QString &key) {
@@ -4795,65 +4297,6 @@ QString Backend::localizedCoreMessage(const QString &message) {
     const QString exact = QCoreApplication::translate("Backend", src.constData());
     if (!exact.isEmpty() && exact != message)
         return exact;
-
-    auto trKey = [](const char *key) {
-        return QCoreApplication::translate("Backend", key);
-    };
-    struct Pattern {
-        const char *regex;
-        const char *key;
-        bool captureAll;
-    };
-    static const Pattern patterns[] = {
-        {"^Unknown translation setting '(.+)'\\.$", "Unknown translation setting '%1'.", true},
-        {"^([a-z_]+) must be a language code like ja, en or pt-BR\\.$",
-         "%1 must be a language code like ja, en or pt-BR.", true},
-        {"^context_lines must be an integer between 0 and 50\\.$",
-         "context_lines must be an integer between 0 and 50.", false},
-        {"^context_lines must be between 0 and 50\\.$",
-         "context_lines must be between 0 and 50.", false},
-        {"^browser_hidden must be 0 or 1\\.$", "browser_hidden must be 0 or 1.", false},
-        {"^debugport must be a port number between 1024 and 65535\\.$",
-         "debugport must be a port number between 1024 and 65535.", false},
-        {"^debugport must be between 1024 and 65535\\.$",
-         "debugport must be between 1024 and 65535.", false},
-        {"^cdp_timeout must be between 1 and 300 seconds\\.$",
-         "cdp_timeout must be between 1 and 300 seconds.", false},
-        {"^([a-z_]+) must be a single line\\.$", "%1 must be a single line.", true},
-        {"^deepl_url must start with http:// or https://\\.$",
-         "deepl_url must start with http:// or https://.", false},
-        {"^entries must be a list$", "entries must be a list", false},
-        {"^each glossary entry must have ja and en$",
-         "each glossary entry must have ja and en", false},
-        {"^glossary entries are limited to 200 characters$",
-         "glossary entries are limited to 200 characters", false},
-        {"^glossary changed on disk; reopen the glossary$",
-         "glossary changed on disk; reopen the glossary", false},
-        {"^invalid entries JSON: (.+)$", "invalid entries JSON: %1", true},
-        {"^could not save glossary: (.+)$", "could not save glossary: %1", true},
-    };
-    static const std::vector<QRegularExpression> compiled = []() {
-        std::vector<QRegularExpression> out;
-        out.reserve(std::size(patterns));
-        for (const Pattern &p : patterns)
-            out.emplace_back(QString::fromLatin1(p.regex));
-        return out;
-    }();
-    for (size_t i = 0; i < std::size(patterns); ++i) {
-        const auto match = compiled[i].match(message);
-        if (!match.hasMatch())
-            continue;
-        const Pattern &p = patterns[i];
-        QString translated = trKey(p.key);
-        if (translated.isEmpty())
-            translated = QString::fromLatin1(p.key);
-        if (p.captureAll) {
-            translated = translated.arg(match.captured(1));
-        } else if (translated.contains("%1") && match.lastCapturedIndex() >= 1) {
-            translated = translated.arg(match.captured(1));
-        }
-        return translated;
-    }
     return message;
 }
 
@@ -4958,10 +4401,6 @@ void Backend::loadDemoData() {
     vn.insert("wayland", "1");
     vn.insert("shaders", "0");
     vn.insert("upscale", "1");
-    QJsonObject trObj;
-    trObj.insert("enabled", "1");
-    trObj.insert("thread", "TextOutA");
-    vn.insert("translate", trObj);
     QJsonObject vnCat = defaultCatalogObj();
     vnCat.insert("dev_status", "ongoing");
     vnCat.insert("user_status", "waiting_update");
@@ -5082,22 +4521,11 @@ void Backend::loadDemoData() {
         m_rpgEditor->loadDemoState();
     if (m_memoryScanner)
         m_memoryScanner->loadDemoData();
-    m_translationStatusGid = m_selectedGid;
-    m_translationStatus.clear();
-    m_translationStatusLoading = false;
-    m_translationStatusStale = false;
-    m_glossaryGid = m_selectedGid;
-    m_glossaryLoading = false;
-    m_glossaryError.clear();
-    m_glossaryEntries.clear();
-    m_glossaryRevision.clear();
     syncGamesModel();
     m_selectedGameCache = buildSelectedGameMap();
     emit systemChanged();
     emit selectionChanged();
     emit toolsChanged();
-    emit translationStatusChanged();
-    emit glossaryChanged();
     refreshPreview();
 }
 

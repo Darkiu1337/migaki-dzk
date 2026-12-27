@@ -75,24 +75,6 @@ class StoreStateTests(unittest.TestCase):
         data = json.loads(path.read_text())
         self.assertEqual(set(data.keys()), {f"g{i}" for i in range(8)})
 
-    def test_glossary_save_is_atomic(self):
-        sys.path.insert(0, str(ROOT / "translate"))
-        import names
-        g = names.NameGlossary()
-        g.entries = {"凛桜": {"en": "Rio"}}
-        path = self.tmp / "glossary.json"
-        self.assertTrue(g.save(str(path)))
-        self.assertEqual(json.loads(path.read_text())["entries"]["凛桜"]["en"], "Rio")
-        home = self.tmp / "home"
-        home.mkdir()
-        # Exercise the real path helper with an isolated HOME so it can never
-        # create ~/.config/migaki/glossary or escape it.
-        with mock.patch.dict(os.environ, {"HOME": str(home)}):
-            p = names.glossary_path("../evil")
-            self.assertTrue(p.startswith(str(home / ".config" / "migaki" / "glossary") + os.sep))
-            self.assertEqual(p.rsplit("/", 1)[-1], "evil.json")
-            self.assertTrue((home / ".config" / "migaki" / "glossary").is_dir())
-
     def test_concurrent_tools_state_preserves_games(self):
         state = self.tmp / "tools_state.json"
         jobs = []
@@ -153,38 +135,6 @@ class StoreStateTests(unittest.TestCase):
         for i in range(3):
             self.assertIn("hide_textbox",
                           data["rpgmaker"][f"rpg-id-{i}"]["plugins"])
-
-    def test_harvest_hooks_respects_env_library(self):
-        lib = self.tmp / "games.json"
-        store.save_json(str(lib), {"games": {"g1": {"name": "G1", "path": "/x/g.exe"}}})
-        prefix = self.tmp / "prefix"
-        exe = self.tmp / "game.exe"
-        exe.write_bytes(b"MZ")
-        hooks_dir = prefix / "drive_c" / "Textractor" / "x86"
-        hooks_dir.mkdir(parents=True)
-        vexe = "Z:" + str(exe).replace("/", "\\")
-        (hooks_dir / "SavedHooks.txt").write_text(f"{vexe} , H1 , H2\n", encoding="utf-8")
-        env = dict(os.environ, PYTHONPATH=str(ROOT), MIGAKI_GAMES_JSON=str(lib))
-        env.pop("MIGAKI_LIVE_EDITOR_TOKEN", None)
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "translate" / "harvest-hooks.py"),
-             "--exe", str(exe), "--game", "g1", "--prefix", str(prefix)],
-            env=env, capture_output=True, text=True, timeout=20,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        data = json.loads(lib.read_text())
-        self.assertEqual(data["games"]["g1"]["translate"]["hook_code"], "H1")
-
-        # A missing library must not be created as a side effect of a failed harvest.
-        missing = self.tmp / "missing-games.json"
-        proc_missing = subprocess.run(
-            [sys.executable, str(ROOT / "translate" / "harvest-hooks.py"),
-             "--exe", str(exe), "--game", "g1", "--lib", str(missing),
-             "--prefix", str(prefix)],
-            env=env, capture_output=True, text=True, timeout=20,
-        )
-        self.assertEqual(proc_missing.returncode, 1)
-        self.assertFalse(missing.exists())
 
 
 if __name__ == "__main__":

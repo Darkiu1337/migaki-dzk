@@ -146,7 +146,6 @@ class LibraryValidationEdgeTests(unittest.TestCase):
     def test_bool_fields_align_with_allowed_fields(self):
         self.assertTrue(library.BOOL_FIELDS)
         self.assertLessEqual(library.BOOL_FIELDS, library.ALLOWED_FIELDS)
-        self.assertLessEqual(library.TRANSLATE_BOOL_FIELDS, library.TRANSLATE_FIELDS)
         for field in library.BOOL_FIELDS:
             self.assertIsNone(library.validate_field(field, "1"), field)
             self.assertIsNone(library.validate_field(field, "0"), field)
@@ -175,7 +174,7 @@ class CommandAndUpscaleTests(unittest.TestCase):
         self.assertIn("--prefix-mode", argv)
         self.assertIn("game", argv)
 
-    def test_proton_command_and_translate_pass_wayland_flag(self):
+    def test_proton_command_passes_wayland_flag(self):
         game_on = {
             "runner": "proton",
             "path": "/games/VN/Game.exe",
@@ -188,10 +187,6 @@ class CommandAndUpscaleTests(unittest.TestCase):
         self.assertIn("--no-wayland", commands.build_command(game_off, "vn"))
         # Native Wayland is the default for Proton entries without the field.
         self.assertIn("--wayland", commands.build_command(game_unset, "vn"))
-        with mock.patch("core.system.translate_engine", return_value="textractor"):
-            self.assertIn("--wayland", commands.build_translate_command(game_on, "vn"))
-            self.assertIn("--no-wayland", commands.build_translate_command(game_off, "vn"))
-            self.assertIn("--wayland", commands.build_translate_command(game_unset, "vn"))
         normalized = library.normalize_edit({"runner": "proton", "path": "/games/VN/Game.exe"}, game_on)
         self.assertEqual(normalized.get("wayland"), "1")
 

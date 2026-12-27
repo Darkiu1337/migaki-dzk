@@ -13,11 +13,6 @@ BOOL_FIELDS = {
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
     "hud_ram", "hud_vram", "hud_temp", "hud_power",
 }
-TRANSLATE_BOOL_FIELDS = {"enabled", "show_browser", "show_hooker"}
-TRANSLATE_FIELDS = {
-    "enabled", "hook_code", "hook_mode", "thread", "all_hooks",
-    "show_browser", "show_hooker", "hook_url", "hook_filter",
-}
 DEV_STATUSES = ("unknown", "ongoing", "completed", "on_hold", "abandoned")
 USER_STATUSES = (
     "none", "backlog", "playing", "waiting_update",
@@ -47,7 +42,7 @@ ALLOWED_FIELDS = {
     "renpy_renderer", "gl_mode", "gamescope_args", "upscale_render",
     "hud_position", "hud_font_size", "hud_bg_alpha", "hud_extra",
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
-    "hud_ram", "hud_vram", "hud_temp", "hud_power", "translate",
+    "hud_ram", "hud_vram", "hud_temp", "hud_power",
     "catalog",
 }
 VARIANTS = {entry["id"] for entry in paths.VARIANT_CATALOG}
@@ -66,7 +61,7 @@ def slugify(name):
 
 
 def sanitize_id(gameid, default="game"):
-    """Return an ID safe to embed in a filename (glossary/log/VBS)."""
+    """Return an ID safe to embed in a filename (log/cache)."""
     raw = str(gameid or "").strip()
     if raw and PATHSAFE_RE.fullmatch(raw) and ".." not in raw:
         return raw
@@ -321,13 +316,8 @@ def normalize_catalog(value):
 
 def normalize_field(field, value):
     """Normalize validated fields to the canonical string form consumers read."""
-    if field in BOOL_FIELDS or field in TRANSLATE_BOOL_FIELDS:
+    if field in BOOL_FIELDS:
         return _boolish_string(value)
-    if field == "translate" and isinstance(value, dict):
-        return {
-            k: (_boolish_string(v) if k in TRANSLATE_BOOL_FIELDS else v)
-            for k, v in value.items()
-        }
     if field == "catalog" and isinstance(value, dict):
         return normalize_catalog(value)
     return value
@@ -426,14 +416,6 @@ def validate_catalog(value):
 
 def validate_field(field, value):
     """None when *field*/*value* is a known valid pair, else a reason string."""
-    if field == "translate":
-        if not isinstance(value, dict):
-            return "translate must be an object."
-        for k, v in value.items():
-            reason = validate_translate_field(k, v)
-            if reason:
-                return reason
-        return None
     if field == "catalog":
         return validate_catalog(value)
     if field not in ALLOWED_FIELDS:
@@ -488,32 +470,11 @@ def validate_field(field, value):
             return "hud_bg_alpha must be a number between 0 and 1."
         if not math.isfinite(a) or a < 0.0 or a > 1.0:
             return "hud_bg_alpha must be between 0 and 1."
-    elif field in ("gpu", "hook_code", "thread", "gamescope_args", "hud_extra"):
+    elif field in ("gpu", "gamescope_args", "hud_extra"):
         if value is not None and not isinstance(value, str):
             return f"{field} must be a string."
         if isinstance(value, str) and field != "hud_extra" and _has_control(value):
             return f"{field} must not contain control characters."
-    return None
-
-
-def validate_translate_field(field, value):
-    if field not in TRANSLATE_FIELDS:
-        return f"Unknown translate field '{field}'."
-    if field in TRANSLATE_BOOL_FIELDS:
-        if not _is_boolish(value):
-            return f"translate.{field} must be 0 or 1."
-    elif field == "all_hooks":
-        if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
-            return "translate.all_hooks must be a list of strings."
-    elif field in ("thread", "hook_code", "hook_url", "hook_filter"):
-        # "*" is the documented sentinel for "follow selection".
-        if value is not None and not isinstance(value, str):
-            return f"translate.{field} must be a string."
-        if isinstance(value, str) and _has_control(value):
-            return f"translate.{field} must not contain control characters."
-    elif field == "hook_mode":
-        if value not in ("unknown", "engine", "manual"):
-            return "translate.hook_mode must be unknown, engine or manual."
     return None
 
 
@@ -524,6 +485,9 @@ def normalize_path(path):
 def validate_entry(data, games=None, gid=None):
     """None when valid, else a user-facing reason string."""
     for field, value in data.items():
+        if field == "translate":
+            # Gracefully ignore legacy translation config in older games.json files.
+            continue
         reason = validate_field(field, value)
         if reason:
             return reason
@@ -582,15 +546,6 @@ def normalize_edit(data, prev):
         data["renpy_renderer"] = prev["renpy_renderer"]
     if "gl_mode" not in data and "gl_mode" in prev:
         data["gl_mode"] = prev["gl_mode"]
-    tr_prev = prev.get("translate", {})
-    tr = data.setdefault("translate", {})
-    tr["hook_mode"] = tr.get("hook_mode") or tr_prev.get("hook_mode", "unknown")
-    tr["thread"] = tr.get("thread") if "thread" in tr else tr_prev.get("thread", "")
-    tr["hook_code"] = tr.get("hook_code") or tr_prev.get("hook_code", "")
-    if not tr.get("all_hooks") and tr_prev.get("all_hooks"):
-        tr["all_hooks"] = tr_prev["all_hooks"]
-    tr["show_browser"] = tr.get("show_browser") or tr_prev.get("show_browser", "0")
-    tr["show_hooker"] = tr.get("show_hooker") or tr_prev.get("show_hooker", "0")
     if "catalog" not in data and "catalog" in prev:
         data["catalog"] = prev["catalog"]
     return data

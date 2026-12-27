@@ -53,18 +53,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool gamescopeInstalled READ gamescopeInstalled NOTIFY systemChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString runningGid READ runningGid NOTIFY runningChanged)
-    Q_PROPERTY(bool bridgeUp READ bridgeUp NOTIFY bridgeChanged)
     Q_PROPERTY(QString runningName READ runningName NOTIFY runningChanged)
     Q_PROPERTY(QString runningModeLabel READ runningModeLabel NOTIFY runningChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged)
-    Q_PROPERTY(QVariantMap translationStatus READ translationStatus NOTIFY translationStatusChanged)
-    Q_PROPERTY(bool translationStatusLoading READ translationStatusLoading NOTIFY translationStatusChanged)
-    Q_PROPERTY(bool translationStatusStale READ translationStatusStale NOTIFY translationStatusChanged)
-    Q_PROPERTY(QVariantMap translateConfig READ translateConfig NOTIFY translateConfigChanged)
-    Q_PROPERTY(QVariantList glossaryEntries READ glossaryEntries NOTIFY glossaryChanged)
-    Q_PROPERTY(QString glossaryGid READ glossaryGid NOTIFY glossaryChanged)
-    Q_PROPERTY(bool glossaryLoading READ glossaryLoading NOTIFY glossaryChanged)
-    Q_PROPERTY(QString glossaryError READ glossaryError NOTIFY glossaryChanged)
     Q_PROPERTY(QStringList corruptStores READ corruptStores NOTIFY storesChanged)
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY previewChanged)
@@ -94,9 +85,6 @@ class Backend : public QObject {
     Q_PROPERTY(QString f95TestError READ f95TestError NOTIFY providerAuthChanged)
     Q_PROPERTY(bool doctorRunning READ doctorRunning NOTIFY doctorChanged)
     Q_PROPERTY(QVariantList doctorRows READ doctorRows NOTIFY doctorChanged)
-    Q_PROPERTY(QVariantList liveThreads READ liveThreads NOTIFY threadsChanged)
-    Q_PROPERTY(bool threadsLoading READ threadsLoading NOTIFY threadsChanged)
-    Q_PROPERTY(QString threadsError READ threadsError NOTIFY threadsChanged)
     Q_PROPERTY(QVariantMap activePrompt READ activePrompt NOTIFY promptChanged)
     Q_PROPERTY(QString toastMessage READ toastMessage NOTIFY toastChanged)
     Q_PROPERTY(bool toastIsError READ toastIsError NOTIFY toastChanged)
@@ -145,15 +133,6 @@ public:
     QString runningGid() const { return m_runningGid; }
     QString runningName() const { return m_runningName; }
     QString runningModeLabel() const { return m_runningModeLabel; }
-    bool bridgeUp() const { return m_bridgeUp; }
-    QVariantMap translationStatus() const { return m_translationStatus; }
-    bool translationStatusLoading() const { return m_translationStatusLoading; }
-    bool translationStatusStale() const { return m_translationStatusStale; }
-    QVariantMap translateConfig() const { return m_translateConfig; }
-    QVariantList glossaryEntries() const { return m_glossaryEntries; }
-    QString glossaryGid() const { return m_glossaryGid; }
-    bool glossaryLoading() const { return m_glossaryLoading; }
-    QString glossaryError() const { return m_glossaryError; }
     QStringList corruptStores() const;
     QString statusText() const { return m_statusText; }
     QString logText() const;
@@ -186,9 +165,6 @@ public:
     QString f95TestError() const { return m_f95TestError; }
     bool doctorRunning() const { return m_doctorProc != nullptr; }
     QVariantList doctorRows() const { return m_doctorRows; }
-    QVariantList liveThreads() const { return m_liveThreads; }
-    bool threadsLoading() const { return m_threadsProc != nullptr; }
-    QString threadsError() const { return m_threadsError; }
     QVariantMap activePrompt() const { return m_activePrompt; }
     QString toastMessage() const { return m_toastMessage; }
     bool toastIsError() const { return m_toastIsError; }
@@ -241,7 +217,6 @@ public:
     Q_INVOKABLE bool updateField(const QString &field, const QVariant &value);
     Q_INVOKABLE bool updateFields(const QVariantMap &fields);
     Q_INVOKABLE bool selectLaunchTarget(const QString &path, const QString &runner);
-    Q_INVOKABLE bool updateTranslateField(const QString &field, const QVariant &value);
     Q_INVOKABLE bool updateUpscaleFilter(const QString &filter);
     Q_INVOKABLE bool updateUpscaleRender(const QString &render);
     Q_INVOKABLE bool setForceGrabCursor(bool enabled);
@@ -289,20 +264,12 @@ public:
     Q_INVOKABLE void copyCommand();
     Q_INVOKABLE void openGameFolder();
     Q_INVOKABLE void openPrefixFolder();
-    Q_INVOKABLE void openTextbox();
 
     Q_INVOKABLE void relocateSelected();
     Q_INVOKABLE void fixRpgPackage();
     Q_INVOKABLE void restoreBackup(const QString &name = "games");
-    Q_INVOKABLE void refreshTranslationStatus();
-    Q_INVOKABLE bool clearSavedThread();
-    Q_INVOKABLE void retryThreadPicker();
     Q_INVOKABLE void copyLog();
     Q_INVOKABLE void openLogFolder();
-    Q_INVOKABLE void refreshTranslateConfig();
-    Q_INVOKABLE void updateTranslateConfig(const QString &key, const QVariant &value);
-    Q_INVOKABLE void refreshGlossary();
-    Q_INVOKABLE void saveGlossary(const QString &json);
     Q_INVOKABLE void openConfigFolder();
     Q_INVOKABLE void openCacheFolder();
     Q_INVOKABLE void browseSettingDir(const QString &key);
@@ -313,9 +280,6 @@ public:
     Q_INVOKABLE bool setThemeMode(const QString &mode);
     Q_INVOKABLE bool setFontFamily(const QString &family);
     Q_INVOKABLE void runDoctor(bool liveTest = false);
-    Q_INVOKABLE void startThreadPicker();
-    Q_INVOKABLE void stopThreadPicker();
-    Q_INVOKABLE bool savePickedThread(const QString &thread);
     Q_INVOKABLE void dismissToast();
 
     // Populates in-memory sample games for offscreen screenshot checks without
@@ -343,10 +307,6 @@ signals:
     void themeModeChanged();
     void fontFamilyChanged();
     void runningChanged();
-    void bridgeChanged();
-    void translationStatusChanged();
-    void translateConfigChanged();
-    void glossaryChanged();
     void statusChanged();
     void logChanged();
     void previewChanged();
@@ -358,14 +318,12 @@ signals:
     void catalogStateChanged();
     void providerAuthChanged();
     void doctorChanged();
-    void threadsChanged();
     void promptChanged();
     void toastChanged();
     void addDraftChanged();
     void folderScanChanged();
     void folderScanOpened();
     void storesChanged();
-    void glossarySaveFinished(bool ok, const QString &error, const QString &gid);
     void gameAdded(const QString &gid);
 
 private:
@@ -402,7 +360,6 @@ private:
                                     bool requirePathExists = true,
                                     bool checkDuplicatePath = true) const;
     void applySelection(const QString &gid, bool forceLogSignal = false);
-    void resetPerGameStatus(const QString &gid);
     void refreshSelectionUiAfterFailure();
     QString logDirectory() const;
     QString logPathFor(const QString &gid) const;
@@ -467,18 +424,6 @@ private:
     QString m_runningName;
     QString m_runningModeLabel;
     bool m_stopRequested = false;
-    QVariantMap m_translationStatus;
-    QString m_translationStatusGid;
-    bool m_translationStatusLoading = false;
-    bool m_translationStatusStale = false;
-    int m_translationStatusRequestId = 0;
-    QVariantMap m_translateConfig;
-    QVariantList m_glossaryEntries;
-    QString m_glossaryRevision;
-    QString m_glossaryGid;
-    bool m_glossaryLoading = false;
-    QString m_glossaryError;
-    int m_glossaryRequestId = 0;
     QString m_logDir;
 
     QJsonObject m_games;
@@ -543,7 +488,6 @@ private:
     QString m_statusText;
     mutable QString m_logText;
     mutable bool m_logDirty = false;
-    bool m_perGameStatusDirty = false;
     QString m_commandPreview;
     bool m_previewActive = false;
     bool m_previewDirty = true;
@@ -554,14 +498,9 @@ private:
     QString m_runningGid;
     QString m_runningMode;
     std::unique_ptr<QEventLoopLocker> m_launchLocker;
-    bool m_bridgeUp = false;
 
     QProcess *m_doctorProc = nullptr;
     QVariantList m_doctorRows;
-
-    QProcess *m_threadsProc = nullptr;
-    QVariantList m_liveThreads;
-    QString m_threadsError;
 
     QVariantMap m_activePrompt;
     QString m_pendingKind;

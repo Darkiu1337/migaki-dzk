@@ -16,21 +16,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install Python test dependencies
-        run: python3 -m pip install --disable-pip-version-check websocket-client requests
       - name: Python unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Python byte-compile
-        run: python3 -m compileall -q core translate tests scripts/safe_extract.py
+        run: python3 -m compileall -q core tests scripts/safe_extract.py
       - name: Bash syntax
         run: |
-          for f in install.sh uninstall.sh scripts/*.sh translate/*.sh; do
+          for f in install.sh uninstall.sh scripts/*.sh; do
             bash -n "$f"
           done
       - name: Shellcheck (informational when available)
         run: |
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -x -S error scripts/*.sh translate/*.sh install.sh uninstall.sh
+            shellcheck -x -S error scripts/*.sh install.sh uninstall.sh
           else
             echo "shellcheck not installed; skipping"
           fi

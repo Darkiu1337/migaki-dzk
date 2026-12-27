@@ -1,5 +1,5 @@
 // migaki-gui — Omarchy-native Qt Quick launcher for Anime4K restoration,
-// CuNNy 2x upscaling, VN translation, and per-runner game tools.
+// CuNNy 2x upscaling and per-runner game tools.
 
 #include <QFont>
 #include <QGuiApplication>

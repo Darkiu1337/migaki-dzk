@@ -1,11 +1,11 @@
 """core CLI — unified JSON & shell interface shared by the Qt GUI, bash TUI, and runners.
 
 Subcommands:
-  launch, command, add, set, tset, remove,
+  launch, command, add, set, remove,
   detect, reconcile, variants, gpus, protons, icon, locale-check,
   upscale-show, upscale-render, upscale-note,
   tools-status, tools-toggle, rpgmaker-fix-pkg,
-  bridge-check, strays, kill-strays, stop-session, spawn-textbox, threads-watch
+  strays, kill-strays, stop-session
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import json
 import os
 import sys
 import threading
-import time
 
 _TLS = threading.local()
 
@@ -37,7 +36,7 @@ def _sync_rpgmaker_plugins(path, gid=""):
 
 
 def _launch(args):
-    from . import commands, store, system
+    from . import commands, store
     game = store.load_games().get(args.gid)
     if not game:
         print(f"error: unknown game id '{args.gid}'", file=sys.stderr)
@@ -49,22 +48,7 @@ def _launch(args):
     _sync_rpgmaker_plugins(path, args.gid)
     if commands.filter_disabled(game):
         commands.disable_filter_env(os.environ)
-    tr = game.get("translate") or {}
-    runner = game.get("runner", "proton")
-    if runner in ("proton", "rpgmaker") and tr.get("enabled") == "1":
-        auto_hook = system.translate_engine(path) in ("tyrano", "rpgmaker")
-        hook_saved = auto_hook or bool(
-            (tr.get("hook_code") or "").strip() or (tr.get("thread") or "").strip()
-        )
-        setup = not hook_saved
-        if setup:
-            print(
-                f"no hook recorded for '{args.gid}': launching SETUP "
-                "(pick the story thread in the in-app picker)"
-            )
-        argv = commands.build_translate_command(game, args.gid, setup=setup)
-    else:
-        argv = commands.build_command(game, args.gid)
+    argv = commands.build_command(game, args.gid)
     os.execv(argv[0], argv)
     return 0
 
@@ -81,17 +65,10 @@ def _command(args):
     if args.mode == "unfiltered":
         argv = commands.build_unfiltered_command(game, args.gid)
         disable_vk = True
-    elif args.mode in ("translate", "translate-setup"):
-        argv = commands.build_translate_command(game, args.gid, setup=(args.mode == "translate-setup"))
-        disable_vk = commands.filter_disabled(game)
     else:
         argv = commands.build_command(game, args.gid)
         disable_vk = commands.filter_disabled(game)
     mode_label = commands.run_mode(game, args.gid, unfiltered=(args.mode == "unfiltered"))
-    if args.mode == "translate":
-        mode_label = "translation (shaders off)" if disable_vk else "filtered + translation"
-    elif args.mode == "translate-setup":
-        mode_label = "setup (pick the text hook)"
     _jprint({
         "argv": argv,
         "disable_vkbasalt": disable_vk,
@@ -124,11 +101,6 @@ def _add(args):
         "lang": args.lang,
         "upscale": args.upscale,
         "shaders": args.shaders,
-        "translate": {
-            "enabled": args.tr_enabled,
-            "hook_code": args.tr_hook,
-            "hook_mode": "unknown",
-        },
     }
     if catalog_only:
         cat = library.default_catalog()
@@ -180,30 +152,6 @@ def _set(args):
             result["error"] = reason
             return
         games[args.gid] = candidate
-
-    store.mutate_games(_apply)
-    if result.get("error"):
-        return _fail(result["error"])
-    return 0
-
-
-def _tset(args):
-    from . import library, store
-    reason = library.validate_translate_field(args.field, args.value)
-    if reason:
-        return _fail(reason)
-    value = library.normalize_field(args.field, args.value)
-    result = {}
-
-    def _apply(games):
-        if args.gid not in games:
-            result["error"] = f"unknown game id '{args.gid}'"
-            return
-        tr = games[args.gid].setdefault("translate", {})
-        if not isinstance(tr, dict):
-            result["error"] = "translate field is not an object."
-            return
-        tr[args.field] = value
 
     store.mutate_games(_apply)
     if result.get("error"):
@@ -485,22 +433,14 @@ def _rpgmaker_decrypt(args):
     return 0 if res.get("ok") else 1
 
 
-def _bridge_check(args):
-    from . import process
-    _jprint({"up": process.translate_bridge_ok()})
-    return 0
-
-
 def _strays(args):
     from . import process, store
     game = store.load_games().get(args.gid)
     if not game:
-        _jprint({"pids": [], "bridge_up": False, "wedged": []})
+        _jprint({"pids": []})
         return 0
     pids = process.find_strays(process.stray_token(game))
-    wedged = process.translate_wedge_pids(game.get("path", "")) if args.translate else []
-    bridge_up = process.translate_bridge_ok() if args.translate else False
-    _jprint({"pids": pids, "bridge_up": bridge_up, "wedged": wedged})
+    _jprint({"pids": pids})
     return 0
 
 
@@ -522,100 +462,9 @@ def _stop_session(args):
     if game:
         res = process.stop_session(game.get("path", ""), runner=game.get("runner", "proton"),
                                    gid=args.gid)
-    process.close_translator_browser()
-    process.kill_orphan_browsers()
     _jprint({"stopped": bool(res.get("ok")), "ok": bool(res.get("ok")),
              "error": res.get("error", "")})
     return 0 if res.get("ok") else 1
-
-
-def _spawn_textbox(args):
-    from . import process
-    proc, msg = process.spawn_textbox(args.gid or None)
-    _jprint({"started": proc is not None, "pid": proc.pid if proc else 0, "message": msg})
-    return 0
-
-
-def _threads_watch(args):
-    """Stream NDJSON snapshots of live Textractor/hook threads from ws://127.0.0.1:6677."""
-    from . import paths, store
-    game = store.load_games().get(args.gid, {})
-    cur = ((game.get("translate") or {}).get("thread") or "").strip()
-    sys.path.insert(0, paths.TRANSLATE_DIR)
-    try:
-        sys.path.insert(0, paths.TRANSLATE_DIR)
-        from hook_client import clean_ja, parse_thread
-        from ws_bridge import authenticated_ws_url
-        import websocket
-    except Exception as exc:
-        _jprint({"error": f"Translation dependencies missing: {exc}"})
-        return 1
-
-    buckets: dict[tuple, dict] = {}
-    last_emit = 0.0
-    last_sig = None
-
-    def emit(force=False):
-        nonlocal last_emit, last_sig
-        if not buckets:
-            return
-        sig = tuple(sorted((k, v["n"], v["last"]) for k, v in buckets.items()))
-        now = time.time()
-        if sig == last_sig or (not force and now - last_emit < 0.6):
-            return
-        last_sig, last_emit = sig, now
-        out = [
-            {
-                "num": num,
-                "name": name,
-                "addr": addr,
-                "n": b["n"],
-                "last": b["last"],
-                "current": cur in (name, str(num)),
-            }
-            for (num, name, addr), b in sorted(buckets.items())
-        ]
-        print(json.dumps({"threads": out}, ensure_ascii=False), flush=True)
-
-    try:
-        while True:
-            try:
-                ws = websocket.create_connection(
-                    authenticated_ws_url("ws://127.0.0.1:6677"), timeout=10,
-                    suppress_origin=True)
-            except Exception as exc:
-                print(json.dumps({"error": str(exc)}), flush=True)
-                time.sleep(2.0)
-                continue
-            ws.settimeout(1.0)
-            try:
-                while True:
-                    try:
-                        msg = ws.recv()
-                    except websocket.WebSocketTimeoutException:
-                        emit()
-                        continue
-                    except Exception:
-                        break
-                    meta, text = parse_thread(msg)
-                    if meta is None:
-                        continue
-                    ja = clean_ja(text)
-                    if not ja:
-                        continue
-                    key = (meta["number"], meta["name"], meta["addr"])
-                    b = buckets.setdefault(key, {"n": 0, "last": ""})
-                    b["n"] += 1
-                    b["last"] = ja[-120:]
-                    emit(force=(last_sig is None))
-            finally:
-                try:
-                    ws.close()
-                except Exception:
-                    pass
-    except KeyboardInterrupt:
-        return 0
-    return 0
 
 
 _NET_SUBCOMMANDS = frozenset({
@@ -960,52 +809,6 @@ def _worker(_args):
     return 0
 
 
-def _translate_status(args):
-    from . import translate_settings
-    data = translate_settings.status(args.gid)
-    _jprint(data)
-    return 0
-
-
-def _translate_config_get(args):
-    from . import translate_settings
-    _jprint({"config": translate_settings.get_config()})
-    return 0
-
-
-def _translate_config_set(args):
-    from . import store, translate_settings
-    try:
-        cfg = translate_settings.set_config(args.key, args.value)
-    except (ValueError, store.StoreError) as exc:
-        return _fail(str(exc))
-    _jprint({"ok": True, "config": cfg})
-    return 0
-
-
-def _glossary_get(args):
-    from . import translate_settings
-    _jprint(translate_settings.get_glossary(args.gid))
-    return 0
-
-
-def _glossary_set(args):
-    from . import translate_settings
-    try:
-        raw = json.loads(args.json)
-    except ValueError as exc:
-        return _fail(f"invalid entries JSON: {exc}")
-    try:
-        res = translate_settings.save_glossary(
-            args.gid, raw,
-            expected_revision=getattr(args, "expected", None),
-            check_session=True)
-    except ValueError as exc:
-        return _fail(str(exc))
-    _jprint(res)
-    return 0
-
-
 def _size(value):
     parts = value.lower().split("x")
     if len(parts) != 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
@@ -1023,7 +826,7 @@ def build_parser():
 
     p = sub.add_parser("command")
     p.add_argument("gid")
-    p.add_argument("--mode", choices=("normal", "unfiltered", "translate", "translate-setup"), default="normal")
+    p.add_argument("--mode", choices=("normal", "unfiltered"), default="normal")
     p.add_argument("--sync-plugins", action="store_true")
     p.set_defaults(fn=_command)
 
@@ -1038,18 +841,15 @@ def build_parser():
     p.add_argument("--hud", default="0")
     p.add_argument("--prefix-mode", default="shared")
     p.add_argument("--lang", default="")
-    p.add_argument("--tr-enabled", default="0")
-    p.add_argument("--tr-hook", default="")
     p.add_argument("--upscale", choices=("0", "1"), default="0")
     p.add_argument("--shaders", choices=("0", "1"), default="1")
     p.set_defaults(fn=_add)
 
-    for name, fn in (("set", _set), ("tset", _tset)):
-        p = sub.add_parser(name)
-        p.add_argument("gid")
-        p.add_argument("field")
-        p.add_argument("value")
-        p.set_defaults(fn=fn)
+    p = sub.add_parser("set")
+    p.add_argument("gid")
+    p.add_argument("field")
+    p.add_argument("value")
+    p.set_defaults(fn=_set)
 
     p = sub.add_parser("remove")
     p.add_argument("gid")
@@ -1155,12 +955,8 @@ def build_parser():
     p.add_argument("--try-harder", action="store_true")
     p.set_defaults(fn=_unren_action)
 
-    p = sub.add_parser("bridge-check")
-    p.set_defaults(fn=_bridge_check)
-
     p = sub.add_parser("strays")
     p.add_argument("gid")
-    p.add_argument("--translate", action="store_true")
     p.set_defaults(fn=_strays)
 
     p = sub.add_parser("kill-strays")
@@ -1170,36 +966,6 @@ def build_parser():
     p = sub.add_parser("stop-session")
     p.add_argument("gid")
     p.set_defaults(fn=_stop_session)
-
-    p = sub.add_parser("spawn-textbox")
-    p.add_argument("--gid", default="")
-    p.set_defaults(fn=_spawn_textbox)
-
-    p = sub.add_parser("threads-watch")
-    p.add_argument("gid")
-    p.set_defaults(fn=_threads_watch)
-
-    p = sub.add_parser("translate-status")
-    p.add_argument("gid")
-    p.set_defaults(fn=_translate_status)
-
-    p = sub.add_parser("translate-config-get")
-    p.set_defaults(fn=_translate_config_get)
-
-    p = sub.add_parser("translate-config-set")
-    p.add_argument("--key", required=True)
-    p.add_argument("--value", required=True)
-    p.set_defaults(fn=_translate_config_set)
-
-    p = sub.add_parser("glossary-get")
-    p.add_argument("--gid", required=True)
-    p.set_defaults(fn=_glossary_get)
-
-    p = sub.add_parser("glossary-set")
-    p.add_argument("--gid", required=True)
-    p.add_argument("--json", required=True)
-    p.set_defaults(fn=_glossary_set)
-    p.add_argument("--expected", default=None)
 
     p = sub.add_parser("catalog-set")
     p.add_argument("gid")

@@ -103,7 +103,7 @@ bool isWrapperProcessName(const QString &lowerName) {
         "tabtip.exe", "start.exe", "steam.exe", "lsass.exe", "umu.exe",
         "winedbg.exe", "msiexec.exe", "rundll32.exe", "regedit.exe", "cmd.exe",
         "unitycrashhandler64.exe", "unitycrashhandler32.exe", "crashpad_handler",
-        "migaki", "migaki-gui", "textractor", "textractor.exe",
+        "migaki", "migaki-gui",
         "systemd", "dbus-daemon", "pipewire", "wireplumber", "hyprland",
         "wl-paste", "wl-copy", "xdg-desktop-portal", "xdg-dbus-proxy",
     };

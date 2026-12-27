@@ -4,7 +4,7 @@
 
 # Migaki (磨き)
 
-**Launcher nativo para Linux de Visual Novels, RPG Maker, Ren'Py e jogos Windows/Linux — shaders, upscale, ferramentas por engine e tradução ao vivo.**
+**Launcher nativo para Linux de Visual Novels, RPG Maker, Ren'Py e jogos Windows/Linux — shaders, upscale, catálogo e ferramentas por engine.**
 
 [English](README.md) · **Português (Brasil)**
 
@@ -41,12 +41,12 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/assets/app-system.png" alt="Aba Sistema e Tradução" /><br />
-      <sub><b>Sistema & Tradução</b> — runner, GPU e tradução ao vivo</sub>
+      <img src="docs/assets/app-system.png" alt="Aba Sistema" /><br />
+      <sub><b>Sistema</b> — runner, GPU e ambiente</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/app-settings.png" alt="Configurações" /><br />
-      <sub><b>Configurações</b> — tema, idioma, Proton e tradução</sub>
+      <sub><b>Configurações</b> — tema, idioma, Proton e catálogo</sub>
     </td>
   </tr>
 </table>
@@ -60,7 +60,6 @@
 | **Ferramentas** | Presets do **MangoHud**, Editor ao Vivo (`F7`) e Descriptografador de assets (**RPG Maker**), UnRenPy (`.rpa`/`.rpyc`), URM e Editor de Textbox (**Ren'Py**, `Shift+T`/`F8`). |
 | **Scanner de Memória** | Busca ao vivo (exata/aproximada), scanner de ponteiros, visualizador hex, dissector de structs, congelamento de valores, importar/exportar `.CT` do Cheat Engine e janela destacada. |
 | **Scanner de Biblioteca** | Descoberta em lote por pasta principal com diretivas inteligentes por engine, seletor contínuo de múltiplos executáveis, limpeza de duplicatas e remoção automática ao excluir a pasta do jogo. |
-| **Tradução ao vivo** | **Textractor** (x86/x64), **Tyrano/Electron** e **RPG Maker** integrados ao DeepL com overlay flutuante e glossário de nomes. |
 | **Desktop & CLI** | Interface nativa em Qt 6 Quick com suporte a tema escuro/claro ao vivo, `EN` / `pt-BR`, logs ao vivo, **Diagnóstico** e TUI/CLI `migaki`. |
 
 ## Instalação
@@ -83,9 +82,9 @@ Execute com `migaki-gui` (app desktop) ou `migaki` (TUI/CLI).
 | `./install.sh --gui-only` | Recompila e atualiza apenas a GUI Qt 6 Quick e o atalho |
 | `./install.sh --ask` / `--check-only` | Confirma cada componente / audita dependências |
 | `./uninstall.sh` | Remove arquivos instalados (mantém biblioteca e config; `--remove-runtime` remove runtimes) |
-| `migaki doctor` | Audita shaders, runners, upscaler, tradução e GUI |
+| `migaki doctor` | Audita shaders, runners, upscaler e GUI |
 
-Guias: [docs/translate.md](docs/translate.md) · [docs/limits.md](docs/limits.md) · [requirements.md](requirements.md)
+Guias: [docs/limits.md](docs/limits.md) · [requirements.md](requirements.md)
 
 </details>
 

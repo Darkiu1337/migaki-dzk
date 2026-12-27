@@ -5,7 +5,6 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 SHADERS_DIR = os.path.join(REPO_ROOT, "shaders")
 PRESETS_JSON = os.path.join(SHADERS_DIR, "presets.json")
-TRANSLATE_DIR = os.path.join(REPO_ROOT, "translate")
 
 CONFIG_DIR = os.path.expanduser("~/.config/migaki")
 GAMES_JSON = os.environ.get("MIGAKI_GAMES_JSON") or os.path.join(CONFIG_DIR, "games.json")
@@ -27,7 +26,6 @@ PREFIXES_DIR = os.path.join(RUNTIME_DIR, "prefixes")
 DEFAULT_PREFIX = os.path.join(PREFIXES_DIR, "default")
 PROTON_DIR = os.path.join(RUNTIME_DIR, "proton")
 RPGMAKER_DIR = os.path.join(RUNTIME_DIR, "rpgmaker-linux")
-TEXTRACTOR_DIR = os.path.join(RUNTIME_DIR, "textractor")
 
 # Per-game upscale profile (observed resolution + recommendation) and the
 # gamescope fork install built by gamescope/build.sh.
@@ -93,8 +91,6 @@ VKBASALT_ENV_VARS = (
     "ENABLE_VKBASALT",
     "VKBASALT_CONFIG_FILE",
 )
-
-TEXTBOX_PROG = "textbox.py"
 
 
 def tool_path(current=None):

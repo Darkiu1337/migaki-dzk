@@ -23,11 +23,7 @@
 #   --hud                show MangoHud overlay (fps readout)
 #   --hud-config OPTS    extra MangoHud options (comma separated, e.g. position=top-right)
 #   --nwjsversion VER    pass through to rpgmaker-linux (e.g. 0.115.0)
-#   --translate          live VN translation: inject the page hook (the NW.js
-#                        normal build has no CDP) and start the :6677 relay;
-#                        composes with the filter. --gameid ID names the game.
-#   --stop               end this game's session (game + translation bridge +
-#                        injected hook)
+#   --stop               end this game's session
 #   --no-fallback        for non-Chromium games: print guidance and exit 1
 #   --dry-run            print the resolved launch command and exit
 #   --help               this text
@@ -51,7 +47,6 @@ FPS="off"
 HUD=0
 HUD_CONFIG=""
 DRYRUN=0
-TRANSLATE=0
 GAMEID=""
 CMD_MODE="run"
 
@@ -64,7 +59,6 @@ while [ $# -gt 0 ]; do
     --fps) FPS="$2"; shift 2 ;;
     --hud) HUD=1; shift ;;
     --hud-config) HUD_CONFIG="$2"; shift 2 ;;
-    --translate) TRANSLATE=1; shift ;;
     --gameid) GAMEID="$2"; shift 2 ;;
     --stop) CMD_MODE="stop"; shift ;;
     --no-fallback) NOFALLBACK=1; shift ;;
@@ -85,24 +79,16 @@ if [ -f "$GAMEPATH" ]; then
 fi
 [ -d "$GAMEPATH" ] || ak_die "game folder not found: $GAMEPATH"
 
-# --- translation plumbing: injected page hook + native :6677 relay ----------
-# The bundled NW.js is the normal build (no CDP), so we inject via the wrapper's
-# plugins_autoload dir, which menu.js executes in the page. The page hook pushes
-# tagged lines to the relay; the textbox consumes them like any other bridge.
-TRANSLATE_DIR="$(dirname "$SCRIPT_DIR")/translate"
-RPG_HOOK_SRC="$TRANSLATE_DIR/rpgmaker_hook.js"
-RPG_AUTOLOAD=""; RPG_HOOK_DST=""; RPG_BRIDGE_PID=""
-
 rpg_autoload_dir() {
   local tpl
   tpl="$(ak_rpgmaker_template)" || return 1
   printf '%s/jspatches/plugins_autoload' "$(dirname "$tpl")"
 }
-rpg_remove_hook() {
+rpg_clean_autoload() {
   local d
   d="$(rpg_autoload_dir 2>/dev/null || true)"
   if [ -n "$d" ]; then
-    rm -f "$d/migaki_hook.js" "$d/migaki_gs_fullscreen.js"
+    rm -f "$d/migaki_gs_fullscreen.js" "$d/migaki_hook.js"
   fi
   return 0
 }
@@ -136,96 +122,10 @@ rpg_install_gs_fullscreen() {
 })();
 JS
 }
-rpg_stop_bridge() {
-  # Match the relay by --gameid, falling back to --gamepath when the caller
-  # stopped without an id (both are passed at launch).
-  [ -n "$GAMEID" ] || [ -n "$GAMEPATH" ] || return 0
-  local pat
-  pat="$(python3 - "$GAMEID" "$GAMEPATH" <<'PY'
-import re, sys
-gid, gp = sys.argv[1], sys.argv[2]
-def esc(s):
-    return re.sub(r"([.^$*+?{}\[\]\\|()])", r"\\\1", s)
-if gid:
-    key, val = "--gameid", gid
-elif gp:
-    key, val = "--gamepath", gp
-else:
-    raise SystemExit(0)
-print(r"[r]pgmaker_bridge\.py.*" + key + r"[ =]" + esc(val)
-      + r"""($|[[:space:]"'])""")
-PY
-)"
-  [ -n "$pat" ] || return 0
-  pkill -f "$pat" 2>/dev/null || true
-  sleep 0.2
-  if pgrep -f "$pat" >/dev/null 2>&1; then
-    pkill -9 -f "$pat" 2>/dev/null || true
-    sleep 0.2
-  fi
-  local rc
-  if pgrep -f "$pat" >/dev/null 2>&1; then
-    rc=0
-  else
-    rc=$?
-  fi
-  [ "$rc" -eq 1 ] || return 1
-  return 0
-}
-rpg_translate_start() {
-  RPG_AUTOLOAD="$(rpg_autoload_dir)" || return 1
-  RPG_HOOK_DST="$RPG_AUTOLOAD/migaki_hook.js"
-  [ -f "$RPG_HOOK_SRC" ] || ak_die "translation hook missing: $RPG_HOOK_SRC"
-  mkdir -p "$RPG_AUTOLOAD"
-  local _tok
-  _tok="$(env PYTHONPATH="$(dirname "$TRANSLATE_DIR")" python3 - "$TRANSLATE_DIR" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-from ws_bridge import ensure_bridge_token
-print(ensure_bridge_token())
-PY
-)"
-  python3 - "$RPG_HOOK_SRC" "$RPG_HOOK_DST" "$_tok" <<'PY'
-import os, sys, tempfile
-src, dst, tok = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(src, encoding="utf-8") as f:
-    t = f.read()
-t = t.replace("__MIGAKI_BRIDGE_TOKEN__", tok)
-parent = os.path.dirname(os.path.abspath(dst))
-os.makedirs(parent, exist_ok=True)
-fd, tmp = tempfile.mkstemp(
-    prefix=os.path.basename(dst) + ".", suffix=".tmp", dir=parent)
-try:
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(t)
-    os.replace(tmp, dst)
-except BaseException:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
-PY
-  unset _tok
-  rpg_stop_bridge   # never two relays on :6677
-  mkdir -p "$HOME/.cache/migaki"
-  nohup python3 "$TRANSLATE_DIR/rpgmaker_bridge.py" --port 6677 \
-        --gameid "$GAMEID" --gamepath "$GAMEPATH" \
-        >>"$HOME/.cache/migaki/rpgmaker-bridge.log" 2>&1 &
-  RPG_BRIDGE_PID=$!
-  ak_log "translation: hook installed, bridge on :6677 (pid $RPG_BRIDGE_PID)"
-}
-rpg_translate_cleanup() {
-  [ -n "$RPG_HOOK_DST" ] && rm -f "$RPG_HOOK_DST"
-  [ -n "$RPG_BRIDGE_PID" ] && kill "$RPG_BRIDGE_PID" 2>/dev/null || true
-  RPG_BRIDGE_PID=""
-}
 
 if [ "$CMD_MODE" = "stop" ]; then
   ak_kill_strays "$GAMEPATH"
-  rpg_stop_bridge || ak_die "stop: rpgmaker bridge still running"
-  rpg_remove_hook
+  rpg_clean_autoload
   remaining="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$GAMEPATH" "$GAMEID" <<'PY'
 import sys
 from core import process
@@ -249,8 +149,8 @@ fi
 RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
 ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
-# A hook left behind by a crash must not load into an unrelated game.
-rpg_remove_hook
+# Clear any stale gamescope helper left behind by a crashed run.
+rpg_clean_autoload
 
 # Engine sniff via the shared detector (MV/MZ incl. www/ depth normalization).
 _DETECT="$(ak_detect_engine "$GAMEPATH")"
@@ -264,9 +164,6 @@ if [ "$ENGINE" != "rpgmaker-mv" ]; then
   EXE_CANDIDATE="$(find "$GAMEPATH" -maxdepth 1 -iname 'Game.exe' | head -n 1)"
   ak_log "not an MV/MZ (Chromium) game: vkBasalt filtering is not possible here."
   ak_log "(if you picked a www/ subfolder, try its parent folder instead.)"
-  if [ "$TRANSLATE" = "1" ]; then
-    ak_log "warning: translation needs a Chromium (MV/MZ) title; launching untranslated."
-  fi
   if [ -n "$EXE_CANDIDATE" ]; then
     ak_log "this title usually runs fine under Proton instead, try:"
     ak_log "  proton-migaki.sh \"$EXE_CANDIDATE\""
@@ -286,14 +183,11 @@ if [ "$ENGINE" != "rpgmaker-mv" ]; then
 fi
 
 # --- Chromium (MV/MZ) path: temporary Vulkan-flag patch, restored on exit ---
-cleanup() { ak_template_restore; rpg_translate_cleanup; }
+cleanup() { ak_template_restore; rpg_clean_autoload; }
 trap cleanup EXIT INT TERM
 ak_template_patch
 if [ "$DRYRUN" != "1" ]; then
   rpg_install_gs_fullscreen
-fi
-if [ "$TRANSLATE" = "1" ] && [ "$DRYRUN" != "1" ]; then
-  rpg_translate_start
 fi
 
 # Stale Chromium singleton locks (from killed runs) break startup; clear them.
@@ -343,11 +237,7 @@ CMD=("$RPG_BIN")
 CMD+=(--gamepath "$GAMEPATH")
 
 if [ "$DRYRUN" = "1" ]; then
-  echo "filter=$VARIANT engine=mv-mz gpu=$GPU fps=$FPS hud=$HUD translate=$TRANSLATE (template patched temporarily)"
-  if [ "$TRANSLATE" = "1" ]; then
-    echo "inject: $(rpg_autoload_dir)/migaki_hook.js"
-    echo "relay:  rpgmaker_bridge.py --port 6677 --gameid ${GAMEID:-<id>}"
-  fi
+  echo "filter=$VARIANT engine=mv-mz gpu=$GPU fps=$FPS hud=$HUD (template patched temporarily)"
   printf '%q ' "${CMD[@]}"
   echo
   cleanup

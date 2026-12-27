@@ -3,7 +3,7 @@
 # library (~/.config/migaki/games.json) or config.json.
 # Usage: ./uninstall.sh [--dry-run] [--remove-runtime]
 #   --dry-run        list what would be removed/kept without changing anything
-#   --remove-runtime also remove runtime/{gamescope,proton,rpgmaker-linux,textractor}
+#   --remove-runtime also remove runtime/{gamescope,proton,rpgmaker-linux}
 #                    (never prefixes/ or backups/); without it runtime is kept
 set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,7 +79,7 @@ if [ "$DRY_RUN" = "1" ]; then
     echo "would remove source-built vkBasalt"
   fi
   for c in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" "$ROOT/runtime/rpgmaker-linux" \
-           "$ROOT/runtime/textractor" "$HOME/.local/lib/migaki/gamescope"; do
+           "$HOME/.local/lib/migaki/gamescope"; do
     [ -e "$c" ] || continue
     if [ "$REMOVE_RUNTIME" = "1" ]; then
       echo "would remove runtime component: $c"
@@ -91,7 +91,7 @@ if [ "$DRY_RUN" = "1" ]; then
     [ -d "$cache" ] && echo "would remove cache: $cache"
   done
   for keep in "$HOME/.config/migaki/games.json" "$HOME/.config/migaki/config.json" \
-              "$HOME/.config/migaki/upscale.json" "$HOME/.config/migaki/glossary" \
+              "$HOME/.config/migaki/upscale.json" \
               "$ROOT/runtime/backups" "$ROOT/runtime/prefixes"; do
     [ -e "$keep" ] && echo "would keep (user data): $keep"
   done
@@ -203,7 +203,7 @@ fi
 # preserve prefixes/ and backups/ (user data).
 if [ "$REMOVE_RUNTIME" = "1" ]; then
   for _comp in "$ROOT/runtime/gamescope" "$ROOT/runtime/proton" \
-               "$ROOT/runtime/rpgmaker-linux" "$ROOT/runtime/textractor" \
+               "$ROOT/runtime/rpgmaker-linux" \
                "$HOME/.local/lib/migaki/gamescope"; do
     if [ -e "$_comp" ]; then
       rm -rf "$_comp"
@@ -212,15 +212,15 @@ if [ "$REMOVE_RUNTIME" = "1" ]; then
   done
   unset _comp
 else
-  echo "kept runtime components (pass --remove-runtime to remove gamescope/proton/rpgmaker-linux/textractor)"
+  echo "kept runtime components (pass --remove-runtime to remove gamescope/proton/rpgmaker-linux)"
 fi
-# Regenerable caches/logs (icon extraction, GUI/translate logs, isolated
-# DeepL browser profile). Your library and config are never touched.
+# Regenerable caches/logs (icon extraction, GUI logs, legacy vn-translate cache).
+# Your library and config are never touched.
 for cache in "$HOME/.cache/migaki" "$HOME/.cache/anime4k" "$HOME/.cache/vn-translate"; do
   if [ -d "$cache" ]; then
     rm -rf "$cache"
     echo "removed cache $cache"
   fi
 done
-echo "done. Kept (your data): ~/.config/migaki/{games,config,upscale}.json, glossary, runtime/prefixes and runtime/backups."
+echo "done. Kept (your data): ~/.config/migaki/{games,config,upscale}.json, runtime/prefixes and runtime/backups."
 echo "System packages are never removed. Delete the repo directory itself to finish: $ROOT"
