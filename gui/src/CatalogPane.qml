@@ -42,6 +42,18 @@ Item {
     readonly property int hiddenTagCount: Math.max(0, tagsModel.length - visibleTags.length)
     readonly property var curSources: sourcesModel
 
+    function toJsArray(seq) {
+        if (!seq || typeof seq === "string")
+            return []
+        const len = Number(seq.length)
+        if (!isFinite(len) || len <= 0)
+            return []
+        const out = []
+        for (let i = 0; i < len; ++i)
+            out.push(seq[i])
+        return out
+    }
+
     function syncDrafts() {
         const g = curGame || ({})
         const c = (g && g.catalog) ? g.catalog : ({})
@@ -59,19 +71,19 @@ Item {
         prefTitleDraft = c.preferred_title || ""
         if (switchedGid)
             tagsExpanded = false
-        const rawTags = Array.isArray(c.tags) ? c.tags : []
+        const rawTags = toJsArray(c.tags)
         const nextTagsSig = nextGid + "|" + rawTags.join("\x1f")
         if (nextTagsSig !== tagsSig) {
             tagsSig = nextTagsSig
-            tagsModel = rawTags.slice()
+            tagsModel = rawTags
         }
-        const rawSources = Array.isArray(c.sources) ? c.sources : []
+        const rawSources = toJsArray(c.sources)
         const nextSourcesSig = nextGid + "|" + rawSources.map(function(s) {
             return [s.provider || "", s.id || "", s.url || "", s.title || "", s.version || "", s.dev_status || ""].join("\x1e")
         }).join("\x1f")
         if (nextSourcesSig !== sourcesSig) {
             sourcesSig = nextSourcesSig
-            sourcesModel = rawSources.slice()
+            sourcesModel = rawSources
         }
         draftsDirty = false
         loadingFields = false

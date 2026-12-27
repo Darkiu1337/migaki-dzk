@@ -2506,9 +2506,16 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         QVERIFY(win != nullptr);
+        backend.selectGame("white-album-tale");
         win->setProperty("activeTab", 5);
         QTest::qWait(150);
-        QVERIFY2(win->findChild<QObject *>("catalogPane") != nullptr, "CatalogPane did not load on tab 5");
+        QObject *catPane = win->findChild<QObject *>("catalogPane");
+        QVERIFY2(catPane != nullptr, "CatalogPane did not load on tab 5");
+        QTRY_VERIFY_WITH_TIMEOUT(catPane->property("tagsModel").toList().size() >= 1, 2000);
+        QCOMPARE(catPane->property("sourcesModel").toList().size(), 2);
+        QObject *checkUpdBtn = win->findChild<QObject *>("catalogCheckUpdatesBtn");
+        QVERIFY(checkUpdBtn != nullptr);
+        QVERIFY(checkUpdBtn->property("enabled").toBool());
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.isEmpty() ? "" : qmlWarnings.first().toString()));
     }
 
