@@ -1,0 +1,229 @@
+"""High-value unit tests for Migaki catalog schema, local detection, icons, and providers."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+from core import catalog_local, icons, library, paths, store
+from core.providers import auth, base, covers, dlsite, f95zone, kimochi, ryuugames, vndb
+
+
+class CatalogSchemaTests(unittest.TestCase):
+    def test_legacy_entry_and_catalog_only_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, "game.exe")
+            open(exe, "wb").close()
+            legacy = {"name": "Legacy", "runner": "proton", "path": exe, "variant": "L"}
+            self.assertIsNone(library.validate_entry(legacy))
+            self.assertFalse(library.has_catalog_data(legacy))
+            self.assertFalse(library.is_archived(legacy))
+
+            # Non-archived without path must fail
+            self.assertIsNotNone(library.validate_entry({"name": "NoPath", "runner": "proton", "path": ""}))
+
+            # Catalog-only archived entry without path must pass
+            cat = library.default_catalog()
+            cat["archived"] = "1"
+            cat["user_status"] = "waiting_update"
+            cat["rating"] = 5
+            cat["tags"] = ["rpg", "RPG", "favorite"]
+            cat["sources"] = [{
+                "provider": "f95zone",
+                "id": "2013",
+                "url": "https://f95zone.to/threads/2013/",
+                "title": "Sample",
+                "version": "v1.6",
+                "dev_status": "completed",
+            }]
+            entry = {"name": "Catalog Only", "runner": "proton", "path": "", "catalog": library.normalize_catalog(cat)}
+            self.assertIsNone(library.validate_entry(entry))
+            self.assertTrue(library.is_archived(entry))
+            self.assertTrue(library.has_catalog_data(entry))
+            self.assertEqual(entry["catalog"]["tags"], ["rpg", "favorite"])
+
+            # Invalid catalog rating / status / source URL must fail
+            self.assertIsNotNone(library.validate_catalog_field("rating", 6))
+            self.assertIsNotNone(library.validate_catalog_field("user_status", "bogus"))
+            self.assertIsNotNone(library.validate_catalog_field("dev_status", "bogus"))
+            self.assertIsNotNone(library.validate_catalog_field("sources", [{"provider": "vndb", "url": "javascript:alert(1)"}]))
+
+            # normalize_edit preserves existing catalog
+            edited = library.normalize_edit({"name": "New Name"}, entry)
+            self.assertEqual(edited["catalog"]["rating"], 5)
+
+    def test_version_comparison(self):
+        self.assertFalse(library.versions_differ("v1.0", "1.0.0"))
+        self.assertFalse(library.versions_differ("v1.2", "v1.1"))
+        self.assertTrue(library.versions_differ("v0.8", "v0.9"))
+        self.assertTrue(library.versions_differ("1.0", "1.0a"))
+        self.assertFalse(library.versions_differ("", "v1.0"))
+        self.assertFalse(library.versions_differ("v1.0", ""))
+
+
+class CatalogLocalAndIconsTests(unittest.TestCase):
+    def test_local_detection_dlsite_renpy_and_rpgmaker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rp_dir = os.path.join(tmp, "[RJ01014447] My_Novel v0.8.2 [ENG]")
+            os.makedirs(os.path.join(rp_dir, "game"))
+            with open(os.path.join(rp_dir, "game", "options.rpy"), "w", encoding="utf-8") as f:
+                f.write('define config.name = _("My Novel Real")\ndefine config.version = "0.9.0"\n')
+            det = catalog_local.detect_local_metadata(rp_dir, runner="native")
+            self.assertEqual(det["dlsite_code"], "RJ01014447")
+            self.assertEqual(det["engine_title"], "My Novel Real")
+            self.assertEqual(det["detected_version"], "0.9.0")
+            self.assertEqual(det["suggested_query"], "RJ01014447")
+
+            rm_dir = os.path.join(tmp, "Castle_Tale_v1.4")
+            os.makedirs(os.path.join(rm_dir, "www", "data"))
+            with open(os.path.join(rm_dir, "www", "data", "System.json"), "w", encoding="utf-8") as f:
+                json.dump({"gameTitle": "Castle Tale"}, f)
+            det_rm = catalog_local.detect_local_metadata(rm_dir, runner="rpgmaker")
+            self.assertEqual(det_rm["engine_title"], "Castle Tale")
+            self.assertEqual(det_rm["detected_version"], "v1.4")
+
+    def test_icons_empty_path_guard_and_cover_promotion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(icons, "ICON_CACHE", os.path.join(tmp, "icons")):
+                self.assertIsNone(icons.resolve_icon("rpgmaker", "", "cat-only"))
+                # Create fake png then promote jpg cover -> png replaced by jpg
+                os.makedirs(icons.ICON_CACHE, exist_ok=True)
+                old_png = os.path.join(icons.ICON_CACHE, "g1.png")
+                with open(old_png, "wb") as f:
+                    f.write(b"\x89PNG\r\n\x1a\nold")
+                cover_jpg = os.path.join(tmp, "cover.jpg")
+                with open(cover_jpg, "wb") as f:
+                    f.write(b"\xff\xd8\xff\xe0fakejpg")
+                promoted = icons.promote_cover_as_icon(cover_jpg, "g1")
+                self.assertTrue(promoted.endswith(".jpg"))
+                self.assertFalse(os.path.exists(old_png))
+                self.assertEqual(icons.cached_icon("g1"), promoted)
+
+
+class ProviderParsersAndSecurityTests(unittest.TestCase):
+    def test_vndb_dlsite_ryuugames_kimochi_parsers(self):
+        v = vndb.parse_vndb_vn({
+            "id": "v11",
+            "title": "Fate/stay night",
+            "released": "2004-01-30",
+            "devstatus": 0,
+            "developers": [{"name": "TYPE-MOON"}],
+            "image": {"url": "https://t.vndb.org/cv/71/89071.jpg"},
+            "tags": [{"name": "Urban Fantasy"}],
+            "description": "[b]Classic[/b] visual novel.",
+        })
+        self.assertEqual(v["dev_status"], "completed")
+        self.assertEqual(v["developer"], "TYPE-MOON")
+        self.assertEqual(v["synopsis"], "Classic visual novel.")
+        self.assertEqual(vndb.parse_vndb_id("https://vndb.org/v17"), "v17")
+
+        d = dlsite.parse_dlsite_product({
+            "workno": "RJ01014447",
+            "work_name": "Sample Work",
+            "maker_name": "Circle",
+            "regist_date": "2023-01-16 00:00:00",
+            "update_date": "2023-02-01 12:42:39",
+            "image_main": {"url": "//img.dlsite.jp/sample.jpg"},
+            "work_type_string": "RPG",
+        })
+        self.assertEqual(d["id"], "RJ01014447")
+        self.assertEqual(d["cover_url"], "https://img.dlsite.jp/sample.jpg")
+        self.assertEqual(d["release_date"], "2023-01-16")
+
+        r = ryuugames.parse_ryuugames_post({
+            "id": 42,
+            "slug": "my-game-rj01014447",
+            "link": "https://www.ryuugames.com/my-game-rj01014447/",
+            "title": {"rendered": "[ENG] My Game &#8217;s v1.2 [Completed]"},
+            "modified": "2026-12-27T17:03:41",
+            "_embedded": {"wp:featuredmedia": [{"source_url": "https://www.ryuugames.com/c.jpg"}]},
+        })
+        self.assertEqual(r["dev_status"], "completed")
+        self.assertEqual(r["version"], "v1.2")
+        self.assertEqual(r["extra"]["dlsite_code"], "RJ01014447")
+        self.assertIn("’s", r["title"])
+
+        k = kimochi.parse_kimochi_html(
+            '<meta property="og:title" content="Test Game v0.5 [RJ01099999]">'
+            '<meta property="og:image" content="https://kimochi.info/img.webp">'
+            '<meta property="og:description" content="Desc">',
+            "https://kimochi.info/test-game/",
+        )
+        self.assertEqual(k["version"], "v0.5")
+        self.assertEqual(k["extra"]["dlsite_code"], "RJ01099999")
+        self.assertIsNone(kimochi.parse_kimochi_html("<title>Just a moment...</title>", "https://kimochi.info/x/"))
+
+    def test_f95zone_checker_latest_and_403(self):
+        self.assertEqual(f95zone.parse_thread_id("https://f95zone.to/threads/my-game.2013/"), "2013")
+        self.assertEqual(f95zone.parse_checker_payload({"status": "ok", "msg": {"2013": "v1.6", "99": "unknown"}}), {"2013": "v1.6"})
+        item = f95zone.parse_f95_latest_item({
+            "thread_id": 2013,
+            "title": "My Game",
+            "creator": "Dev",
+            "version": "v1.6",
+            "prefixes": ["Ren'Py", "Abandoned"],
+            "tags": ["sci-fi"],
+            "cover": "//attachments.f95zone.to/c.jpg",
+        })
+        self.assertEqual(item["dev_status"], "abandoned")
+        self.assertEqual(item["cover_url"], "https://attachments.f95zone.to/c.jpg")
+
+        secret_cookie = "xf_session=SUPER_SECRET_TOKEN_XYZ"
+        with mock.patch.object(auth, "get_provider_cookie", return_value=secret_cookie), \
+             mock.patch.object(f95zone, "safe_http_json", side_effect=base.ProviderError("HTTP 403", provider="f95zone", status_code=403)):
+            prov = f95zone.F95zoneProvider()
+            with self.assertRaises(base.ProviderError) as ctx:
+                prov.search("test")
+            self.assertIn("expired", str(ctx.exception).lower())
+            self.assertNotIn(secret_cookie, str(ctx.exception))
+
+    def test_cover_security_and_auth_0600_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            covers_dir = os.path.join(tmp, "covers")
+            auth_file = os.path.join(tmp, "provider_auth.json")
+            # Reject non-HTTPS and private/loopback literals
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("http://example.com/a.png")
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("https://127.0.0.1/secret.png")
+            with self.assertRaises(base.ProviderError):
+                base.validate_https_url("https://192.168.1.10/a.png")
+
+            # Reject SVG MIME even with HTTPS
+            with mock.patch.object(covers, "safe_http_request", return_value=(200, {"content-type": "image/svg+xml"}, b"<svg/>", "https://example.com/x.svg")):
+                with self.assertRaises(base.ProviderError):
+                    covers.download_cover("https://example.com/x.svg", covers_dir=covers_dir)
+
+            # Accept valid PNG and write inside covers_dir
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+            with mock.patch.object(covers, "safe_http_request", return_value=(200, {"content-type": "image/png"}, png_bytes, "https://example.com/c.png")):
+                saved = covers.download_cover("https://example.com/c.png", covers_dir=covers_dir)
+                self.assertTrue(os.path.isfile(saved))
+                self.assertTrue(os.path.realpath(saved).startswith(os.path.realpath(covers_dir) + os.sep))
+
+            # Auth store uses mode 0600 and never leaks cookie in status
+            with mock.patch.dict(os.environ, {"MIGAKI_PROVIDER_AUTH_JSON": auth_file}):
+                res = auth.set_provider_cookie("f95zone", "xf_session=abc123")
+                self.assertTrue(res["configured"])
+                self.assertNotIn("abc123", json.dumps(res))
+                mode = stat.S_IMODE(os.stat(auth_file).st_mode)
+                self.assertEqual(mode, 0o600)
+                st = auth.provider_auth_status()
+                self.assertTrue(st["providers"]["f95zone"]["configured"])
+                self.assertNotIn("abc123", json.dumps(st))
+                auth.clear_provider_cookie("f95zone")
+                self.assertFalse(os.path.exists(auth_file))
+
+            # Store isolation for catalog-set via temp GAMES_JSON
+            gfile = os.path.join(tmp, "games.json")
+            with mock.patch.object(paths, "GAMES_JSON", gfile):
+                store.save_games({"g1": {"name": "G1", "runner": "proton", "path": ""}})
+                g = store.load_games()["g1"]
+                self.assertEqual(g["name"], "G1")
+
+
+if __name__ == "__main__":
+    unittest.main()

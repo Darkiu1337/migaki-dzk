@@ -18,6 +18,27 @@ TRANSLATE_FIELDS = {
     "enabled", "hook_code", "hook_mode", "thread", "all_hooks",
     "show_browser", "show_hooker", "hook_url", "hook_filter",
 }
+DEV_STATUSES = ("unknown", "ongoing", "completed", "on_hold", "abandoned")
+USER_STATUSES = (
+    "none", "backlog", "playing", "waiting_update",
+    "on_hold", "completed", "dropped",
+)
+CATALOG_PROVIDERS = ("vndb", "dlsite", "f95zone", "ryuugames", "kimochi", "manual")
+CATALOG_BOOL_FIELDS = {"archived", "favorite"}
+CATALOG_SOURCE_FIELDS = {
+    "provider", "id", "url", "title", "version", "dev_status", "synced_at", "extra",
+}
+CATALOG_STRING_FIELDS = {
+    "installed_version", "latest_version", "last_checked_at",
+    "developer", "release_date", "updated_date", "synopsis",
+    "cover", "preferred_title", "added_at",
+}
+CATALOG_FIELDS = {
+    "archived", "dev_status", "user_status", "installed_version",
+    "latest_version", "last_checked_at", "rating", "favorite",
+    "tags", "notes", "developer", "release_date", "updated_date",
+    "synopsis", "cover", "preferred_title", "added_at", "sources",
+}
 ALLOWED_FIELDS = {
     "name", "path", "runner", "variant", "gpu", "fps", "hud",
     "prefix_mode", "lang", "upscale", "shaders", "wayland", "wow64",
@@ -25,6 +46,7 @@ ALLOWED_FIELDS = {
     "hud_position", "hud_font_size", "hud_bg_alpha", "hud_extra",
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
     "hud_ram", "hud_vram", "hud_temp", "hud_power", "translate",
+    "catalog",
 }
 VARIANTS = {entry["id"] for entry in paths.VARIANT_CATALOG}
 FPS_RE = re.compile(r"(?:off|vsync|[1-9][0-9]{0,3})")
@@ -81,6 +103,177 @@ def _boolish_string(value):
     return "1" if str(value) in ("1", "true", "True") else "0"
 
 
+def default_catalog():
+    return {
+        "archived": "0",
+        "dev_status": "unknown",
+        "user_status": "none",
+        "installed_version": "",
+        "latest_version": "",
+        "last_checked_at": "",
+        "rating": 0,
+        "favorite": "0",
+        "tags": [],
+        "notes": "",
+        "developer": "",
+        "release_date": "",
+        "updated_date": "",
+        "synopsis": "",
+        "cover": "",
+        "preferred_title": "",
+        "added_at": "",
+        "sources": [],
+    }
+
+
+def is_archived(data):
+    if not isinstance(data, dict):
+        return False
+    cat = data.get("catalog")
+    if not isinstance(cat, dict):
+        return False
+    return _boolish_string(cat.get("archived", "0")) == "1"
+
+
+def has_catalog_data(data):
+    """True when an entry carries any non-default catalog info worth protecting."""
+    if not isinstance(data, dict):
+        return False
+    cat = data.get("catalog")
+    if not isinstance(cat, dict):
+        return False
+    if _boolish_string(cat.get("archived", "0")) == "1":
+        return True
+    if _boolish_string(cat.get("favorite", "0")) == "1":
+        return True
+    if cat.get("user_status", "none") not in ("", "none", None):
+        return True
+    if cat.get("dev_status", "unknown") not in ("", "unknown", None):
+        return True
+    try:
+        if int(cat.get("rating", 0) or 0) > 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    for key in (
+        "installed_version", "latest_version", "notes", "developer",
+        "release_date", "updated_date", "synopsis", "cover", "preferred_title",
+    ):
+        if str(cat.get(key) or "").strip():
+            return True
+    if isinstance(cat.get("tags"), list) and any(str(t).strip() for t in cat["tags"]):
+        return True
+    if isinstance(cat.get("sources"), list) and len(cat["sources"]) > 0:
+        return True
+    return False
+
+
+_VER_PREFIX_RE = re.compile(r"^(?:v|ver\.?|version|build|ep\.?|episode)\s*", re.IGNORECASE)
+
+
+def normalize_version(version):
+    raw = str(version or "").strip()
+    if not raw:
+        return ""
+    cleaned = _VER_PREFIX_RE.sub("", raw).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.lower()
+
+
+def _parse_version_tuple(version):
+    norm = normalize_version(version)
+    m = re.match(r"^(\d+(?:\.\d+)*)", norm)
+    if not m:
+        return None
+    parts = [int(p) for p in m.group(1).split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    tail = norm[m.end():].strip(" -_.")
+    return tuple(parts), tail
+
+
+def versions_differ(installed, latest):
+    """True when *latest* is non-empty and differs from/is newer than *installed*."""
+    lat = normalize_version(latest)
+    if not lat:
+        return False
+    ins = normalize_version(installed)
+    if not ins:
+        return False
+    if ins == lat:
+        return False
+    pt_i = _parse_version_tuple(ins)
+    pt_l = _parse_version_tuple(lat)
+    if pt_i and pt_l:
+        if pt_l[0] > pt_i[0]:
+            return True
+        if pt_l[0] < pt_i[0]:
+            return False
+        # Same numeric core (e.g. 1.0 vs 1.0a): treat different non-empty tail as update
+        return pt_l[1] != pt_i[1]
+    return True
+
+
+def _normalize_tags(value):
+    if not isinstance(value, list):
+        return []
+    seen = set()
+    out = []
+    for item in value:
+        tag = str(item or "").strip()
+        if not tag or _has_control(tag):
+            continue
+        low = tag.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(tag[:64])
+    return out
+
+
+def _normalize_source(src):
+    if not isinstance(src, dict):
+        return {}
+    extra = src.get("extra")
+    if not isinstance(extra, dict):
+        extra = {}
+    return {
+        "provider": str(src.get("provider") or "manual").strip().lower(),
+        "id": str(src.get("id") or "").strip(),
+        "url": str(src.get("url") or "").strip(),
+        "title": str(src.get("title") or "").strip(),
+        "version": str(src.get("version") or "").strip(),
+        "dev_status": str(src.get("dev_status") or "unknown").strip().lower() or "unknown",
+        "synced_at": str(src.get("synced_at") or "").strip(),
+        "extra": extra,
+    }
+
+
+def normalize_catalog(value):
+    if not isinstance(value, dict):
+        return default_catalog()
+    out = {}
+    for k, v in value.items():
+        if k in CATALOG_BOOL_FIELDS:
+            out[k] = _boolish_string(v)
+        elif k == "rating":
+            try:
+                out[k] = max(0, min(5, int(v)))
+            except (TypeError, ValueError):
+                out[k] = 0
+        elif k == "tags":
+            out[k] = _normalize_tags(v)
+        elif k == "sources":
+            out[k] = [_normalize_source(s) for s in (v if isinstance(v, list) else []) if isinstance(s, dict)]
+        elif k == "notes" or k == "synopsis":
+            out[k] = str(v if v is not None else "")
+        elif k in CATALOG_STRING_FIELDS:
+            out[k] = str(v if v is not None else "").strip()
+        else:
+            out[k] = v
+    return out
+
+
 def normalize_field(field, value):
     """Normalize validated fields to the canonical string form consumers read."""
     if field in BOOL_FIELDS or field in TRANSLATE_BOOL_FIELDS:
@@ -90,7 +283,97 @@ def normalize_field(field, value):
             k: (_boolish_string(v) if k in TRANSLATE_BOOL_FIELDS else v)
             for k, v in value.items()
         }
+    if field == "catalog" and isinstance(value, dict):
+        return normalize_catalog(value)
     return value
+
+
+def validate_catalog_source(src):
+    if not isinstance(src, dict):
+        return "Each catalog source must be an object."
+    for k in src:
+        if k not in CATALOG_SOURCE_FIELDS:
+            return f"Unknown catalog source field '{k}'."
+    provider = str(src.get("provider") or "").strip().lower()
+    if provider not in CATALOG_PROVIDERS:
+        return f"Unknown catalog provider '{provider}'."
+    for k in ("id", "url", "title", "version", "synced_at"):
+        v = src.get(k)
+        if v is not None and not isinstance(v, str):
+            return f"catalog.sources.{k} must be a string."
+        if isinstance(v, str) and _has_control(v):
+            return f"catalog.sources.{k} must not contain control characters."
+    ds = src.get("dev_status")
+    if ds is not None and str(ds) not in DEV_STATUSES:
+        return f"catalog.sources.dev_status must be one of {', '.join(DEV_STATUSES)}."
+    url = str(src.get("url") or "").strip()
+    if url and not re.match(r"^https?://", url, re.IGNORECASE):
+        return "catalog.sources.url must start with http:// or https://."
+    extra = src.get("extra")
+    if extra is not None and not isinstance(extra, dict):
+        return "catalog.sources.extra must be an object."
+    return None
+
+
+def validate_catalog_field(field, value):
+    if field not in CATALOG_FIELDS:
+        return f"Unknown catalog field '{field}'."
+    if field in CATALOG_BOOL_FIELDS:
+        if not _is_boolish(value):
+            return f"catalog.{field} must be 0 or 1."
+    elif field == "dev_status":
+        if str(value) not in DEV_STATUSES:
+            return f"catalog.dev_status must be one of {', '.join(DEV_STATUSES)}."
+    elif field == "user_status":
+        if str(value) not in USER_STATUSES:
+            return f"catalog.user_status must be one of {', '.join(USER_STATUSES)}."
+    elif field == "rating":
+        if isinstance(value, bool):
+            return "catalog.rating must be an integer between 0 and 5."
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            return "catalog.rating must be an integer between 0 and 5."
+        if str(value).strip() != str(n) and not isinstance(value, int):
+            return "catalog.rating must be an integer between 0 and 5."
+        if n < 0 or n > 5:
+            return "catalog.rating must be between 0 and 5."
+    elif field == "tags":
+        if not isinstance(value, list):
+            return "catalog.tags must be a list of strings."
+        for t in value:
+            if not isinstance(t, str) or _has_control(t):
+                return "catalog.tags entries must be single-line strings."
+            if len(t.strip()) > 64:
+                return "catalog.tags entries are limited to 64 characters."
+    elif field in ("notes", "synopsis"):
+        if value is not None and not isinstance(value, str):
+            return f"catalog.{field} must be a string."
+        if isinstance(value, str) and len(value) > 50000:
+            return f"catalog.{field} is too long."
+    elif field in CATALOG_STRING_FIELDS:
+        if value is not None and not isinstance(value, str):
+            return f"catalog.{field} must be a string."
+        if isinstance(value, str) and _has_control(value):
+            return f"catalog.{field} must not contain control characters."
+    elif field == "sources":
+        if not isinstance(value, list):
+            return "catalog.sources must be a list of objects."
+        for src in value:
+            reason = validate_catalog_source(src)
+            if reason:
+                return reason
+    return None
+
+
+def validate_catalog(value):
+    if not isinstance(value, dict):
+        return "catalog must be an object."
+    for k, v in value.items():
+        reason = validate_catalog_field(k, v)
+        if reason:
+            return reason
+    return None
 
 
 def validate_field(field, value):
@@ -103,6 +386,8 @@ def validate_field(field, value):
             if reason:
                 return reason
         return None
+    if field == "catalog":
+        return validate_catalog(value)
     if field not in ALLOWED_FIELDS:
         return f"Unknown game field '{field}'."
     if field == "runner":
@@ -136,8 +421,8 @@ def validate_field(field, value):
         if not isinstance(value, str) or not value.strip() or _has_control(value):
             return "Give the game a name."
     elif field == "path":
-        if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
-            return "Path must be a non-empty single-line string."
+        if not isinstance(value, str) or "\n" in value or "\r" in value:
+            return "Path must be a single-line string."
     elif field == "hud_position":
         if value not in ("top-left", "top-right", "bottom-left", "bottom-right"):
             return "hud_position must be top-left, top-right, bottom-left or bottom-right."
@@ -194,34 +479,44 @@ def validate_entry(data, games=None, gid=None):
         reason = validate_field(field, value)
         if reason:
             return reason
-    if not data.get("path") or _has_control(data["path"]) or not os.path.exists(data["path"]):
-        return "That path does not exist."
-    if games is not None:
-        want = normalize_path(data["path"])
+    archived = is_archived(data)
+    raw_path = str(data.get("path") or "")
+    if _has_control(raw_path):
+        return "Path must not contain control characters."
+    if not archived:
+        if not raw_path.strip() or not os.path.exists(raw_path):
+            return "That path does not exist."
+    elif raw_path.strip() and not os.path.exists(raw_path):
+        # Archived entries may retain their old path or leave it empty.
+        pass
+    if games is not None and raw_path.strip():
+        want = normalize_path(raw_path)
         for other_gid, other in (games or {}).items():
             if other_gid == gid or not isinstance(other, dict):
                 continue
-            if normalize_path(other.get("path", "")) == want:
+            other_path = str(other.get("path") or "").strip()
+            if other_path and normalize_path(other_path) == want:
                 return "Duplicate path already in library."
     render = data.get("upscale_render")
     if render and not RENDER_RE.fullmatch(str(render)):
         return "The render resolution must be WIDTHxHEIGHT, e.g. 960x720."
-    if data.get("runner") == "proton" and os.path.isdir(data["path"]):
-        return "The proton runner needs a .exe file, not a folder."
-    if data.get("runner") == "rpgmaker" and not os.path.isdir(data["path"]):
-        return (
-            "The rpgmaker runner needs the game folder, not a file.\n"
-            "Use Detect (or pick the folder containing www/ or js/)."
-        )
-    if (
-        data.get("runner") == "native"
-        and os.path.isfile(data["path"])
-        and detect.is_windows_pe(data["path"])
-    ):
-        return (
-            "That's a Windows .exe — the native runner only runs Linux binaries.\n"
-            "Pick the game's .sh launcher, or use the proton runner."
-        )
+    if raw_path.strip() and os.path.exists(raw_path):
+        if data.get("runner") == "proton" and os.path.isdir(raw_path):
+            return "The proton runner needs a .exe file, not a folder."
+        if data.get("runner") == "rpgmaker" and not os.path.isdir(raw_path):
+            return (
+                "The rpgmaker runner needs the game folder, not a file.\n"
+                "Use Detect (or pick the folder containing www/ or js/)."
+            )
+        if (
+            data.get("runner") == "native"
+            and os.path.isfile(raw_path)
+            and detect.is_windows_pe(raw_path)
+        ):
+            return (
+                "That's a Windows .exe — the native runner only runs Linux binaries.\n"
+                "Pick the game's .sh launcher, or use the proton runner."
+            )
     return None
 
 
@@ -248,4 +543,6 @@ def normalize_edit(data, prev):
         tr["all_hooks"] = tr_prev["all_hooks"]
     tr["show_browser"] = tr.get("show_browser") or tr_prev.get("show_browser", "0")
     tr["show_hooker"] = tr.get("show_hooker") or tr_prev.get("show_hooker", "0")
+    if "catalog" not in data and "catalog" in prev:
+        data["catalog"] = prev["catalog"]
     return data

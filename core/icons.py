@@ -2,10 +2,13 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 
 from . import paths
 
 ICON_CACHE = paths.ICON_CACHE
+ICON_EXTS = (".png", ".ico", ".jpg", ".jpeg", ".webp")
+COVER_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
 def _manifest_icon(game_dir):
@@ -39,11 +42,46 @@ def _exe_of(game_dir):
 def cached_icon(gid):
     """Existing cached icon path, or None. Never extracts — safe to call on
     the GUI thread (extraction may run icoextract)."""
-    for ext in (".png", ".ico"):
+    for ext in ICON_EXTS:
         hit = os.path.join(ICON_CACHE, gid + ext)
         if os.path.isfile(hit):
             return hit
     return None
+
+
+def promote_cover_as_icon(cover_path, gid):
+    """Copy a local raster cover image into ICON_CACHE for *gid*, replacing any
+    prior cached icon formats atomically."""
+    if not cover_path or not isinstance(cover_path, str):
+        raise ValueError("Cover path is empty.")
+    src = os.path.realpath(os.path.expanduser(cover_path))
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in COVER_EXTS:
+        raise ValueError(f"Unsupported cover format '{ext}' (expected PNG, JPG or WEBP).")
+    if not os.path.isfile(src):
+        raise ValueError("Cover image file does not exist.")
+    os.makedirs(ICON_CACHE, exist_ok=True)
+    dst = os.path.join(ICON_CACHE, gid + ext)
+    fd, tmp = tempfile.mkstemp(prefix=f".{gid}.", suffix=ext, dir=ICON_CACHE)
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o644)
+        for old_ext in ICON_EXTS:
+            old_path = os.path.join(ICON_CACHE, gid + old_ext)
+            if old_ext != ext and os.path.isfile(old_path):
+                try:
+                    os.unlink(old_path)
+                except OSError:
+                    pass
+        os.replace(tmp, dst)
+        return dst
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def resolve_icon(runner, path, gid):
@@ -56,6 +94,8 @@ def resolve_icon(runner, path, gid):
     hit = cached_icon(gid)
     if hit:
         return hit
+    if not path or not str(path).strip():
+        return None
     src = None
     if runner == "proton" and path.lower().endswith(".exe"):
         src = ("exe", path)

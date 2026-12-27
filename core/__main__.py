@@ -110,10 +110,12 @@ def _fail(reason):
 
 def _add(args):
     from . import library, store
+    from datetime import datetime, timezone
+    catalog_only = bool(getattr(args, "catalog_only", False))
     data = {
         "name": args.name,
         "runner": args.runner,
-        "path": args.path,
+        "path": "" if catalog_only and not args.path else args.path,
         "variant": args.variant,
         "gpu": args.gpu,
         "fps": args.fps,
@@ -128,6 +130,11 @@ def _add(args):
             "hook_mode": "unknown",
         },
     }
+    if catalog_only:
+        cat = library.default_catalog()
+        cat["archived"] = "1"
+        cat["added_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data["catalog"] = cat
     for field in list(data):
         data[field] = library.normalize_field(field, data[field])
     reason = library.validate_entry(data)
@@ -608,8 +615,256 @@ def _threads_watch(args):
     return 0
 
 
+_NET_SUBCOMMANDS = frozenset({
+    "catalog-search",
+    "catalog-lookup",
+    "catalog-fetch-cover",
+    "catalog-check-updates",
+    "provider-auth-test",
+})
+
+
+def _read_secret_stdin() -> str:
+    cap = getattr(_TLS, "stdin_data", None)
+    if cap is not None:
+        return str(cap)
+    return sys.stdin.read()
+
+
+def _catalog_set(args):
+    from . import library, store
+    raw_val = args.value
+    if args.field in ("tags", "sources"):
+        try:
+            val = json.loads(raw_val)
+        except ValueError as exc:
+            return _fail(f"invalid JSON for catalog.{args.field}: {exc}")
+    elif args.field == "rating":
+        val = raw_val
+    else:
+        val = raw_val
+    reason = library.validate_catalog_field(args.field, val)
+    if reason:
+        return _fail(reason)
+    result = {}
+
+    def _apply(games):
+        if args.gid not in games:
+            result["error"] = f"unknown game id '{args.gid}'"
+            return
+        cand = dict(games[args.gid])
+        cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+        cat[args.field] = val
+        cand["catalog"] = library.normalize_catalog(cat)
+        err = library.validate_entry(cand, games=games, gid=args.gid)
+        if err:
+            result["error"] = err
+            return
+        games[args.gid] = cand
+
+    store.mutate_games(_apply)
+    if result.get("error"):
+        return _fail(result["error"])
+    _jprint({"ok": True})
+    return 0
+
+
+def _catalog_archive(args):
+    from . import library, store
+    from datetime import datetime, timezone
+    archived = "1" if args.state == "on" else "0"
+    result = {}
+
+    def _apply(games):
+        if args.gid not in games:
+            result["error"] = f"unknown game id '{args.gid}'"
+            return
+        cand = dict(games[args.gid])
+        cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+        cat["archived"] = archived
+        if not cat.get("added_at"):
+            cat["added_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cand["catalog"] = library.normalize_catalog(cat)
+        if args.clear_path and archived == "1":
+            cand["path"] = ""
+        err = library.validate_entry(cand, games=games, gid=args.gid)
+        if err:
+            result["error"] = err
+            return
+        games[args.gid] = cand
+
+    store.mutate_games(_apply)
+    if result.get("error"):
+        return _fail(result["error"])
+    _jprint({"ok": True, "archived": archived})
+    return 0
+
+
+def _catalog_detect_local(args):
+    from . import catalog_local, store
+    path = args.path or ""
+    runner = args.runner or ""
+    name = args.name or ""
+    if args.gid:
+        game = store.load_games().get(args.gid) or {}
+        path = path or game.get("path", "")
+        runner = runner or game.get("runner", "")
+        name = name or game.get("name", "")
+    _jprint(catalog_local.detect_local_metadata(path=path, runner=runner, name=name))
+    return 0
+
+
+def _catalog_promote_cover(args):
+    from . import icons
+    try:
+        dst = icons.promote_cover_as_icon(args.cover, args.gid)
+    except ValueError as exc:
+        return _fail(str(exc))
+    _jprint({"ok": True, "gid": args.gid, "icon": dst})
+    return 0
+
+
+def _provider_list(_args):
+    from . import providers
+    _jprint({"providers": providers.list_providers()})
+    return 0
+
+
+def _catalog_search(args):
+    from . import providers
+    pids = [p.strip() for p in (args.providers or "").split(",") if p.strip()] or None
+    _jprint(providers.search_providers(args.query, provider_ids=pids, limit=args.limit))
+    return 0
+
+
+def _catalog_lookup(args):
+    from . import providers
+    _jprint(providers.lookup_ref(args.ref, provider_id=args.provider or ""))
+    return 0
+
+
+def _catalog_fetch_cover(args):
+    from .providers import base, covers
+    try:
+        local_path = covers.download_cover(args.url)
+    except base.ProviderError as exc:
+        return _fail(str(exc))
+    _jprint({"ok": True, "cover": local_path})
+    return 0
+
+
+def _catalog_check_updates(args):
+    from . import library, store
+    from .providers import base, f95zone
+    from datetime import datetime, timezone
+    games = store.load_games()
+    target_gids = [args.gid] if args.gid else list(games.keys())
+    gid_to_tid: dict[str, str] = {}
+    for gid in target_gids:
+        game = games.get(gid)
+        if not isinstance(game, dict):
+            continue
+        cat = game.get("catalog") if isinstance(game.get("catalog"), dict) else {}
+        for src in (cat.get("sources") or []):
+            if isinstance(src, dict) and src.get("provider") == "f95zone":
+                tid = f95zone.parse_thread_id(src.get("id") or src.get("url") or "")
+                if tid:
+                    gid_to_tid[gid] = tid
+                    break
+    if not gid_to_tid:
+        _jprint({"ok": True, "checked": 0, "updated": [], "versions": {}})
+        return 0
+    prov = f95zone.F95zoneProvider()
+    try:
+        versions = prov.check_updates(list(gid_to_tid.values()))
+    except base.ProviderError as exc:
+        return _fail(str(exc))
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    updated = []
+
+    def _apply(items):
+        for gid, tid in gid_to_tid.items():
+            if gid not in items:
+                continue
+            cand = dict(items[gid])
+            cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+            cat["last_checked_at"] = now_iso
+            ver = versions.get(tid, "")
+            if ver:
+                prev_lat = str(cat.get("latest_version") or "")
+                cat["latest_version"] = ver
+                # Keep source version in sync
+                srcs = list(cat.get("sources") or [])
+                for s in srcs:
+                    if isinstance(s, dict) and s.get("provider") == "f95zone":
+                        s["version"] = ver
+                        s["synced_at"] = now_iso
+                cat["sources"] = srcs
+                if library.versions_differ(cat.get("installed_version", ""), ver) or (ver != prev_lat and not cat.get("installed_version")):
+                    updated.append({"gid": gid, "thread_id": tid, "latest_version": ver})
+            cand["catalog"] = library.normalize_catalog(cat)
+            items[gid] = cand
+
+    store.mutate_games(_apply)
+    _jprint({
+        "ok": True,
+        "checked": len(gid_to_tid),
+        "updated": updated,
+        "versions": {gid: versions.get(tid, "") for gid, tid in gid_to_tid.items()},
+        "last_checked_at": now_iso,
+    })
+    return 0
+
+
+def _provider_auth_status(_args):
+    from .providers import auth
+    _jprint(auth.provider_auth_status())
+    return 0
+
+
+def _provider_auth_set(args):
+    from .providers import auth
+    if not args.from_stdin:
+        return _fail("Pass --from-stdin to avoid exposing session cookies in argv.")
+    raw = _read_secret_stdin()
+    try:
+        res = auth.set_provider_cookie(args.provider, raw)
+    except ValueError as exc:
+        return _fail(str(exc))
+    _jprint(res)
+    return 0
+
+
+def _provider_auth_clear(args):
+    from .providers import auth
+    try:
+        res = auth.clear_provider_cookie(args.provider)
+    except ValueError as exc:
+        return _fail(str(exc))
+    _jprint(res)
+    return 0
+
+
+def _provider_auth_test(args):
+    from .providers import base, f95zone
+    if args.provider != "f95zone":
+        return _fail(f"Auth test is not supported for '{args.provider}'.")
+    prov = f95zone.F95zoneProvider()
+    try:
+        res = prov.test_connection()
+    except base.ProviderError as exc:
+        return _fail(str(exc))
+    _jprint(res)
+    return 0
+
+
 def _worker(_args):
-    """Persistent NDJSON RPC worker for the Qt GUI (eliminates per-call Python startup)."""
+    """Persistent NDJSON RPC worker for the Qt GUI (eliminates per-call Python startup).
+
+    Local RPCs and external network provider calls use separate thread pools so
+    slow HTTP requests never stall local game detection, previews, or tools.
+    """
     parser = build_parser()
     out_lock = threading.Lock()
 
@@ -619,8 +874,9 @@ def _worker(_args):
             sys.stdout.write(line)
             sys.stdout.flush()
 
-    def _handle(req_id, argv: list[str]) -> None:
+    def _handle(req_id, argv: list[str], stdin_data: str | None = None) -> None:
         _TLS.capture = []
+        _TLS.stdin_data = stdin_data
         try:
             try:
                 parsed = parser.parse_args(argv)
@@ -639,8 +895,10 @@ def _worker(_args):
             _emit({"id": req_id, "ok": False, "data": {}, "error": str(exc)})
         finally:
             _TLS.capture = None
+            _TLS.stdin_data = None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as local_pool, \
+         concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool:
         futures: set[concurrent.futures.Future] = set()
         for raw_line in sys.stdin:
             line = raw_line.strip()
@@ -655,7 +913,12 @@ def _worker(_args):
             if not isinstance(argv, list):
                 _emit({"id": req_id, "ok": False, "data": {}, "error": "missing args"})
                 continue
-            fut = pool.submit(_handle, req_id, [str(a) for a in argv])
+            str_argv = [str(a) for a in argv]
+            stdin_data = req.get("stdin")
+            if stdin_data is not None:
+                stdin_data = str(stdin_data)
+            pool = net_pool if (str_argv and str_argv[0] in _NET_SUBCOMMANDS) else local_pool
+            fut = pool.submit(_handle, req_id, str_argv, stdin_data)
             futures.add(fut)
             futures = {f for f in futures if not f.done()}
         concurrent.futures.wait(futures)
@@ -732,7 +995,8 @@ def build_parser():
     p = sub.add_parser("add")
     p.add_argument("--name", required=True)
     p.add_argument("--runner", required=True)
-    p.add_argument("--path", required=True)
+    p.add_argument("--path", default="")
+    p.add_argument("--catalog-only", action="store_true")
     p.add_argument("--variant", default="L")
     p.add_argument("--gpu", default="auto (discrete GPU preferred)")
     p.add_argument("--fps", default="off")
@@ -901,6 +1165,68 @@ def build_parser():
     p.add_argument("--json", required=True)
     p.set_defaults(fn=_glossary_set)
     p.add_argument("--expected", default=None)
+
+    p = sub.add_parser("catalog-set")
+    p.add_argument("gid")
+    p.add_argument("field")
+    p.add_argument("value")
+    p.set_defaults(fn=_catalog_set)
+
+    p = sub.add_parser("catalog-archive")
+    p.add_argument("gid")
+    p.add_argument("state", choices=("on", "off"))
+    p.add_argument("--clear-path", action="store_true")
+    p.set_defaults(fn=_catalog_archive)
+
+    p = sub.add_parser("catalog-detect-local")
+    p.add_argument("--gid", default="")
+    p.add_argument("--path", default="")
+    p.add_argument("--runner", default="")
+    p.add_argument("--name", default="")
+    p.set_defaults(fn=_catalog_detect_local)
+
+    p = sub.add_parser("catalog-promote-cover")
+    p.add_argument("gid")
+    p.add_argument("cover")
+    p.set_defaults(fn=_catalog_promote_cover)
+
+    p = sub.add_parser("provider-list")
+    p.set_defaults(fn=_provider_list)
+
+    p = sub.add_parser("catalog-search")
+    p.add_argument("query")
+    p.add_argument("--providers", default="")
+    p.add_argument("--limit", type=int, default=8)
+    p.set_defaults(fn=_catalog_search)
+
+    p = sub.add_parser("catalog-lookup")
+    p.add_argument("ref")
+    p.add_argument("--provider", default="")
+    p.set_defaults(fn=_catalog_lookup)
+
+    p = sub.add_parser("catalog-fetch-cover")
+    p.add_argument("url")
+    p.set_defaults(fn=_catalog_fetch_cover)
+
+    p = sub.add_parser("catalog-check-updates")
+    p.add_argument("--gid", default="")
+    p.set_defaults(fn=_catalog_check_updates)
+
+    p = sub.add_parser("provider-auth-status")
+    p.set_defaults(fn=_provider_auth_status)
+
+    p = sub.add_parser("provider-auth-set")
+    p.add_argument("provider")
+    p.add_argument("--from-stdin", action="store_true")
+    p.set_defaults(fn=_provider_auth_set)
+
+    p = sub.add_parser("provider-auth-clear")
+    p.add_argument("provider")
+    p.set_defaults(fn=_provider_auth_clear)
+
+    p = sub.add_parser("provider-auth-test")
+    p.add_argument("provider")
+    p.set_defaults(fn=_provider_auth_test)
 
     p = sub.add_parser("worker")
     p.set_defaults(fn=_worker)
