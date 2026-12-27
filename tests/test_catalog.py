@@ -334,5 +334,114 @@ class ProviderParsersAndSecurityTests(unittest.TestCase):
             self.assertEqual(saved["catonly"]["catalog"]["archived"], "1")
 
 
+class CatalogAutoEnrichTests(unittest.TestCase):
+    def test_title_cleaning_and_strict_confidence_matching(self):
+        from core import catalog_enrich
+        det_camel = catalog_local.detect_local_metadata(name="BackToThePast-1.00-pc")
+        self.assertEqual(det_camel["clean_title"], "Back To The Past")
+        self.assertEqual(det_camel["detected_version"], "1.00")
+
+        det_exe = catalog_local.detect_local_metadata(
+            path="/games/ADGTH(10.0.1)-pc/All Demons Go To Heaven.exe",
+            runner="proton",
+            name="ADGTH(10.0.1)-pc",
+        )
+        self.assertEqual(det_exe["exe_title"], "All Demons Go To Heaven")
+        self.assertEqual(det_exe["suggested_query"], "All Demons Go To Heaven")
+
+        det_daily = catalog_local.detect_local_metadata(name="Daily Lives of My Countryside v0.3.5.3 (PC) (Full)")
+        self.assertEqual(det_daily["clean_title"], "Daily Lives of My Countryside")
+
+        # True match accepted; WordPress false positive rejected.
+        self.assertGreaterEqual(
+            catalog_enrich.score_title_match("Dohna Dohna", "Dohna Dohna ~Lets Do Bad Things Together~"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertLess(
+            catalog_enrich.score_title_match("Daily Lives of My Countryside", "Amakano 2 – Perfect Edition"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+        self.assertGreaterEqual(
+            catalog_enrich.score_title_match("Friendlyhousewife", "Friendly Housewife"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+
+    def test_cascade_order_and_local_vs_provider_icon_policy(self):
+        from core import catalog_enrich
+        with tempfile.TemporaryDirectory() as tmp:
+            icon_dir = os.path.join(tmp, "icons")
+            covers_dir = os.path.join(tmp, "covers")
+            games_file = os.path.join(tmp, "games.json")
+            auth_file = os.path.join(tmp, "provider_auth.json")
+            local_game = os.path.join(tmp, "LocalGame")
+            os.makedirs(local_game)
+            local_icon_png = os.path.join(local_game, "icon.png")
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+            with open(local_icon_png, "wb") as f:
+                f.write(png_bytes)
+
+            games = {
+                "with-local": {"name": "Dohna Dohna", "runner": "rpgmaker", "path": local_game},
+                "no-local": {"name": "Crimson Tale [RJ01014447]", "runner": "rpgmaker", "path": ""},
+            }
+            with mock.patch.dict(os.environ, {
+                "MIGAKI_ICON_CACHE": icon_dir,
+                "MIGAKI_COVERS_DIR": covers_dir,
+                "MIGAKI_PROVIDER_AUTH_JSON": auth_file,
+            }), mock.patch.object(paths, "GAMES_JSON", games_file):
+                store.save_games(games)
+
+                def _fake_ryuu_search(self, q, limit=6):
+                    if "dohna" in q.lower():
+                        return [{
+                            "provider": "ryuugames", "id": "45090",
+                            "url": "https://www.ryuugames.com/dohna/",
+                            "title": "Dohna Dohna ~Lets Do Bad Things Together~",
+                            "version": "v1.02", "dev_status": "completed",
+                            "cover_url": "https://www.ryuugames.com/cover.png",
+                            "tags": ["RPG"], "synced_at": "2026-12-27T00:00:00Z", "extra": {},
+                        }]
+                    return []
+
+                def _fake_dlsite_lookup(self, code):
+                    return {
+                        "provider": "dlsite", "id": code,
+                        "url": f"https://www.dlsite.com/maniax/work/=/product_id/{code}.html",
+                        "title": "Crimson Tale Canonical",
+                        "version": "", "dev_status": "completed",
+                        "developer": "Circle X",
+                        "cover_url": "https://img.dlsite.jp/cover.png",
+                        "tags": ["VN"], "synced_at": "2026-12-27T00:00:00Z", "extra": {},
+                    }
+
+                def _fake_dl_cover(url, **_kw):
+                    os.makedirs(covers_dir, exist_ok=True)
+                    dst = os.path.join(covers_dir, "dl.png")
+                    with open(dst, "wb") as f:
+                        f.write(png_bytes)
+                    return dst
+
+                with mock.patch.object(ryuugames.RyuugamesProvider, "search", _fake_ryuu_search), \
+                     mock.patch.object(dlsite.DlsiteProvider, "lookup", _fake_dlsite_lookup), \
+                     mock.patch.object(covers, "download_cover", _fake_dl_cover):
+                    dry = catalog_enrich.enrich_games(dry_run=True, rate_delay=0.0)
+                    self.assertEqual(dry["matched"], 2)
+                    self.assertEqual(dry["by_provider"], {"ryuugames": 1, "dlsite": 1})
+                    self.assertEqual(dry["icons_local"], 1)
+                    self.assertEqual(dry["icons_provider"], 1)
+                    # Dry-run must not rename on disk
+                    self.assertEqual(store.load_games()["with-local"]["name"], "Dohna Dohna")
+
+                    live = catalog_enrich.enrich_games(dry_run=False, rate_delay=0.0)
+                    self.assertEqual(live["matched"], 2)
+                    saved = store.load_games()
+                    self.assertEqual(saved["with-local"]["name"], "Dohna Dohna ~Lets Do Bad Things Together~")
+                    self.assertEqual(saved["with-local"]["catalog"]["original_name"], "Dohna Dohna")
+                    self.assertEqual(saved["with-local"]["catalog"]["icon_source"], "local")
+                    self.assertEqual(saved["no-local"]["name"], "Crimson Tale Canonical")
+                    self.assertEqual(saved["no-local"]["catalog"]["icon_source"], "provider")
+                    self.assertIsNotNone(icons.cached_icon("no-local"))
+
+
 if __name__ == "__main__":
     unittest.main()

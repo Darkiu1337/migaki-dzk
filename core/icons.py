@@ -125,40 +125,51 @@ def promote_cover_as_icon(cover_path, gid):
         raise
 
 
-def resolve_icon(runner, path, gid):
-    """Usable image path for the game (cached), or None for fallback.
-    Sources: exe-embedded icon (icoextract) for proton titles; manifest art,
-    then sibling exe, for rpgmaker/native titles. Cached icons survive
-    unplugged drives (see docs/limits.md). Blocking: call off the GUI
-    thread when the icon may be uncached."""
-    cache_dir = _icon_cache_dir()
-    os.makedirs(cache_dir, exist_ok=True)
-    hit = cached_icon(gid)
-    if hit:
-        return hit
+def find_local_icon_source(runner, path):
+    """Return ``(kind, source_path)`` for a genuine local game icon, or None.
+
+    Never inspects ICON_CACHE, so callers can distinguish real local icons from
+    previously promoted provider covers.
+    """
     if not path or not str(path).strip():
         return None
-    src = None
     if runner == "proton" and path.lower().endswith(".exe"):
-        src = ("exe", path)
-    elif runner in ("rpgmaker", "native"):
+        return ("exe", path) if os.path.isfile(path) else None
+    if runner in ("rpgmaker", "native"):
         base = path if os.path.isdir(path) else os.path.dirname(path)
+        if not base or not os.path.isdir(base):
+            return None
         for cand in (_manifest_icon(base),
                      os.path.join(base, "icon.png"),
                      os.path.join(base, "icon.ico"),
                      os.path.join(base, "game", "icon.png")):
             if cand and os.path.isfile(cand):
-                src = ("img", cand)
-                break
-        if src is None:
-            exe = _exe_of(base)
-            if exe:
-                src = ("exe", exe)
+                return ("img", cand)
+        exe = _exe_of(base)
+        if exe and os.path.isfile(exe):
+            return ("exe", exe)
+    return None
+
+
+def resolve_local_icon(runner, path, gid):
+    """Extract/copy ONLY a genuine local game icon into ICON_CACHE, or None."""
+    from . import library
+    if library.validate_id(gid) is not None:
+        return None
+    src = find_local_icon_source(runner, path)
     if src is None:
         return None
+    cache_dir = _icon_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
+    root = os.path.realpath(cache_dir)
     kind, spath = src
     if kind == "img":
-        dst = os.path.join(cache_dir, gid + os.path.splitext(spath)[1].lower())
+        ext = os.path.splitext(spath)[1].lower()
+        if ext not in COVER_EXTS and ext != ".ico":
+            return None
+        dst = os.path.realpath(os.path.join(root, gid + ext))
+        if os.path.commonpath([root, dst]) != root:
+            return None
         try:
             shutil.copyfile(spath, dst)
             return dst
@@ -166,7 +177,9 @@ def resolve_icon(runner, path, gid):
             return spath
     if shutil.which("icoextract") is None:
         return None
-    dst = os.path.join(cache_dir, gid + ".ico")
+    dst = os.path.realpath(os.path.join(root, gid + ".ico"))
+    if os.path.commonpath([root, dst]) != root:
+        return None
     try:
         subprocess.run(["icoextract", spath, dst], timeout=30,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -174,3 +187,20 @@ def resolve_icon(runner, path, gid):
         return dst if os.path.isfile(dst) else None
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def resolve_icon(runner, path, gid):
+    """Usable image path for the game (cached), or None for fallback.
+    Sources: exe-embedded icon (icoextract) for proton titles; manifest art,
+    then sibling exe, for rpgmaker/native titles. Cached icons survive
+    unplugged drives (see docs/limits.md). Blocking: call off the GUI
+    thread when the icon may be uncached."""
+    from . import library
+    if library.validate_id(gid) is not None:
+        return None
+    cache_dir = _icon_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
+    hit = cached_icon(gid)
+    if hit:
+        return hit
+    return resolve_local_icon(runner, path, gid)

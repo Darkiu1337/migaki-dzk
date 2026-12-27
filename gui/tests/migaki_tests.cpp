@@ -2759,6 +2759,17 @@ private slots:
         QVERIFY2(win->findChild<QObject *>("catalogPane") != nullptr, "CatalogPane did not load on tab 5");
         QVERIFY2(qmlWarnings.isEmpty(), qPrintable(qmlWarnings.isEmpty() ? "" : qmlWarnings.first().toString()));
     }
+
+    void autoEnrichNewGamesSettingPersists() {
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        Backend backend("", cfgDir.path());
+        QCOMPARE(backend.autoEnrichNewGames(), true);
+        backend.setAutoEnrichNewGames(false);
+        QCOMPARE(backend.autoEnrichNewGames(), false);
+        Backend reloaded("", cfgDir.path());
+        QCOMPARE(reloaded.autoEnrichNewGames(), false);
+    }
 };
 
 QTEST_MAIN(MigakiTests)

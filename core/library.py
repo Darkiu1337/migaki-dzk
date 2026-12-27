@@ -31,14 +31,16 @@ CATALOG_SOURCE_FIELDS = {
 CATALOG_STRING_FIELDS = {
     "installed_version", "latest_version", "last_checked_at",
     "developer", "release_date", "updated_date", "synopsis",
-    "cover", "preferred_title", "added_at",
+    "cover", "preferred_title", "original_name", "icon_source", "added_at",
 }
 CATALOG_FIELDS = {
     "archived", "dev_status", "user_status", "installed_version",
     "latest_version", "last_checked_at", "rating", "favorite",
     "tags", "notes", "developer", "release_date", "updated_date",
-    "synopsis", "cover", "preferred_title", "added_at", "sources",
+    "synopsis", "cover", "preferred_title", "original_name", "icon_source",
+    "added_at", "sources",
 }
+ICON_SOURCES = ("", "local", "provider")
 ALLOWED_FIELDS = {
     "name", "path", "runner", "variant", "gpu", "fps", "hud",
     "prefix_mode", "lang", "upscale", "shaders", "wayland", "wow64",
@@ -121,6 +123,8 @@ def default_catalog():
         "synopsis": "",
         "cover": "",
         "preferred_title": "",
+        "original_name": "",
+        "icon_source": "",
         "added_at": "",
         "sources": [],
     }
@@ -351,6 +355,9 @@ def validate_catalog_field(field, value):
             return f"catalog.{field} must be a string."
         if isinstance(value, str) and len(value) > 50000:
             return f"catalog.{field} is too long."
+    elif field == "icon_source":
+        if str(value or "") not in ICON_SOURCES:
+            return "catalog.icon_source must be '', 'local' or 'provider'."
     elif field in CATALOG_STRING_FIELDS:
         if value is not None and not isinstance(value, str):
             return f"catalog.{field} must be a string."

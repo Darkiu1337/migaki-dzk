@@ -396,6 +396,16 @@ ApplicationWindow {
                                 text: backend.catalogUpdatesBusy ? qsTr("Checking…") : qsTr("Check Updates")
                                 onClicked: backend.checkCatalogUpdates("")
                             }
+
+                            AppButton {
+                                objectName: "sidebarAutoEnrichBtn"
+                                Layout.fillWidth: true
+                                compact: true
+                                iconName: "sparkles"
+                                enabled: !backend.catalogEnrichBusy
+                                text: backend.catalogEnrichBusy ? qsTr("Enriching…") : qsTr("Auto-fill Metadata")
+                                onClicked: backend.autoEnrichLibrary(false)
+                            }
                         }
 
                         Item {

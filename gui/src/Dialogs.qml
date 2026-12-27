@@ -733,6 +733,31 @@ Item {
                 spacing: 6
                 Label {
                     Layout.fillWidth: true
+                    text: qsTr("Priority: F95zone → Ryuugames → DLsite → Kimochi")
+                    font.pixelSize: theme.textSize - 2
+                    color: theme.muted
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    CheckBox {
+                        objectName: "autoEnrichNewGamesCheck"
+                        text: qsTr("Auto-fetch metadata for new games")
+                        font.pixelSize: theme.textSize - 2
+                        checked: backend.autoEnrichNewGames
+                        onToggled: backend.autoEnrichNewGames = checked
+                    }
+                    Item { Layout.fillWidth: true }
+                    AppButton {
+                        compact: true
+                        iconName: "sparkles"
+                        enabled: !backend.catalogEnrichBusy
+                        text: backend.catalogEnrichBusy ? qsTr("Enriching…") : qsTr("Auto-fill Library")
+                        onClicked: backend.autoEnrichLibrary(false)
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
                     text: backend.f95CookieConfigured
                           ? qsTr("F95zone session cookie saved.")
                           : qsTr("Optional F95zone session cookie for search and full metadata.")

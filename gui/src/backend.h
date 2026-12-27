@@ -85,6 +85,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString catalogSearchError READ catalogSearchError NOTIFY catalogSearchChanged)
     Q_PROPERTY(bool catalogLocalBusy READ catalogLocalBusy NOTIFY catalogStateChanged)
     Q_PROPERTY(bool catalogUpdatesBusy READ catalogUpdatesBusy NOTIFY catalogStateChanged)
+    Q_PROPERTY(bool catalogEnrichBusy READ catalogEnrichBusy NOTIFY catalogStateChanged)
+    Q_PROPERTY(bool autoEnrichNewGames READ autoEnrichNewGames WRITE setAutoEnrichNewGames NOTIFY settingsChanged)
     Q_PROPERTY(bool f95CookieConfigured READ f95CookieConfigured NOTIFY providerAuthChanged)
     Q_PROPERTY(bool f95TestBusy READ f95TestBusy NOTIFY providerAuthChanged)
     Q_PROPERTY(QString f95TestStatus READ f95TestStatus NOTIFY providerAuthChanged)
@@ -172,6 +174,9 @@ public:
     QString catalogSearchError() const { return m_catalogSearchError; }
     bool catalogLocalBusy() const { return m_catalogLocalBusy; }
     bool catalogUpdatesBusy() const { return m_catalogUpdatesBusy; }
+    bool catalogEnrichBusy() const { return m_catalogEnrichBusy; }
+    bool autoEnrichNewGames() const { return m_autoEnrichNewGames; }
+    void setAutoEnrichNewGames(bool enabled);
     bool f95CookieConfigured() const { return m_f95CookieConfigured; }
     bool f95TestBusy() const { return m_f95TestBusy; }
     QString f95TestStatus() const { return m_f95TestStatus; }
@@ -216,6 +221,8 @@ public:
     Q_INVOKABLE void cancelCatalogSearch();
     Q_INVOKABLE void applyCatalogMetadata(const QVariantMap &candidate, const QVariantMap &options);
     Q_INVOKABLE void checkCatalogUpdates(const QString &gid = {});
+    Q_INVOKABLE void autoEnrichGame(const QString &gid);
+    Q_INVOKABLE void autoEnrichLibrary(bool onlyMissing = false);
     Q_INVOKABLE void refreshProviderAuthStatus();
     Q_INVOKABLE void saveF95Cookie(const QString &cookie);
     Q_INVOKABLE void clearF95Cookie();
@@ -514,6 +521,8 @@ private:
     int m_catalogSearchReqId = 0;
     bool m_catalogLocalBusy = false;
     bool m_catalogUpdatesBusy = false;
+    bool m_catalogEnrichBusy = false;
+    bool m_autoEnrichNewGames = true;
     bool m_f95CookieConfigured = false;
     bool m_f95TestBusy = false;
     QString m_f95TestStatus;

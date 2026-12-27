@@ -130,6 +130,14 @@ Item {
                 }
 
                 AppButton {
+                    objectName: "catalogAutoEnrichBtn"
+                    iconName: "sparkles"
+                    enabled: !backend.catalogEnrichBusy && Boolean(pane.curGame.gid)
+                    text: backend.catalogEnrichBusy ? qsTr("Enriching…") : qsTr("Auto-fill")
+                    onClicked: backend.autoEnrichGame(pane.curGame.gid || "")
+                }
+
+                AppButton {
                     objectName: "catalogSearchBtn"
                     primary: true
                     iconName: "search"

@@ -192,6 +192,8 @@ QJsonObject defaultCatalogObj() {
     c.insert("synopsis", "");
     c.insert("cover", "");
     c.insert("preferred_title", "");
+    c.insert("original_name", "");
+    c.insert("icon_source", "");
     c.insert("added_at", "");
     c.insert("sources", QJsonArray{});
     return c;
@@ -433,6 +435,7 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     const QString savedTheme = m_settings.value("theme_mode").toString().trimmed();
     m_themeMode = (savedTheme == "omarchy") ? QString("omarchy") : QString("migaki");
     m_fontFamily = m_settings.value("gui_font").toString().trimmed();
+    m_autoEnrichNewGames = m_settings.value("catalog_auto_enrich", true).toBool();
     m_rpgEditor->setLanguage(m_language);
 
     // Pick first game automatically so the detail pane opens populated.
@@ -646,6 +649,7 @@ void Backend::applyLoadedSettings() {
     const QString fontFamily = m_settings.value("gui_font").toString().trimmed();
     const bool fontChanged = (fontFamily != m_fontFamily);
     m_fontFamily = fontFamily;
+    m_autoEnrichNewGames = m_settings.value("catalog_auto_enrich", true).toBool();
     if (m_theme) {
         m_theme->setMode(m_themeMode);
         m_theme->setFontFamily(m_fontFamily);
@@ -2935,6 +2939,8 @@ bool Backend::commitAddGame() {
         fetchMissingIcons();
     emit gameAdded(gid);
     showToast(tr("Added %1.").arg(name));
+    if (!m_demoMode && m_autoEnrichNewGames)
+        autoEnrichGame(gid);
     return true;
 }
 
@@ -3621,6 +3627,7 @@ bool Backend::commitFolderScan() {
     }
 
     QString firstAddedGid;
+    QStringList addedGids;
     int addedCount = 0;
     for (const QVariant &v : std::as_const(toAdd)) {
         const QVariantMap m = v.toMap();
@@ -3667,6 +3674,7 @@ bool Backend::commitFolderScan() {
         existingPaths.insert(norm);
         if (firstAddedGid.isEmpty())
             firstAddedGid = gid;
+        addedGids.append(gid);
         ++addedCount;
     }
 
@@ -3715,6 +3723,30 @@ bool Backend::commitFolderScan() {
         parts.append(tr("%1 duplicate(s) cleaned").arg(dupRemovedCount));
     showToast(tr("Library updated: %1.").arg(parts.join(", ")));
     resetFolderScan();
+    if (!m_demoMode && m_autoEnrichNewGames && !addedGids.isEmpty() && !m_catalogEnrichBusy) {
+        m_catalogEnrichBusy = true;
+        emit catalogStateChanged();
+        QStringList args{"catalog-auto-enrich"};
+        for (const QString &ag : std::as_const(addedGids))
+            args << "--gid" << ag;
+        runCoreJson(args, [this](const QJsonObject &obj, bool ok, const QString &err) {
+            m_catalogEnrichBusy = false;
+            emit catalogStateChanged();
+            if (!ok) {
+                showToast(err.isEmpty() ? tr("Auto-fill metadata failed.") : err, true);
+                return;
+            }
+            refetchGamesFromDisk();
+            m_iconAttempted.clear();
+            rebuildIconCache();
+            syncGamesModel();
+            rebuildSelectedGameCache(true);
+            const int matched = obj.value("matched").toInt(0);
+            const int processed = obj.value("processed").toInt(0);
+            if (matched > 0)
+                showToast(tr("Updated metadata for %1 of %2 game(s).").arg(matched).arg(processed));
+        });
+    }
     return true;
 }
 
@@ -5632,6 +5664,72 @@ void Backend::checkCatalogUpdates(const QString &gid) {
             showToast(tr("All linked games are up to date."));
         else
             showToast(tr("%Ln update(s) found.", "", updated));
+    });
+}
+
+void Backend::setAutoEnrichNewGames(bool enabled) {
+    if (m_autoEnrichNewGames == enabled)
+        return;
+    if (!writeConfigValue("catalog_auto_enrich", enabled)) {
+        emit settingsChanged();
+        return;
+    }
+    m_autoEnrichNewGames = enabled;
+    emit settingsChanged();
+}
+
+void Backend::autoEnrichGame(const QString &gid) {
+    if (gid.trimmed().isEmpty() || !m_games.contains(gid.trimmed()) || m_catalogEnrichBusy || m_demoMode)
+        return;
+    m_catalogEnrichBusy = true;
+    emit catalogStateChanged();
+    runCoreJson({"catalog-auto-enrich", "--gid", gid.trimmed()},
+                [this, targetGid = gid.trimmed()](const QJsonObject &obj, bool ok, const QString &err) {
+        m_catalogEnrichBusy = false;
+        emit catalogStateChanged();
+        if (!ok) {
+            showToast(err.isEmpty() ? tr("Auto-fill metadata failed.") : err, true);
+            return;
+        }
+        refetchGamesFromDisk();
+        m_iconAttempted.remove(targetGid);
+        rebuildIconCache();
+        syncGamesModel();
+        rebuildSelectedGameCache(true);
+        const int matched = obj.value("matched").toInt(0);
+        if (matched > 0)
+            showToast(tr("Metadata updated."));
+        else
+            showToast(tr("No matching metadata found."));
+    });
+}
+
+void Backend::autoEnrichLibrary(bool onlyMissing) {
+    if (m_catalogEnrichBusy || m_demoMode)
+        return;
+    m_catalogEnrichBusy = true;
+    emit catalogStateChanged();
+    QStringList args{"catalog-auto-enrich"};
+    if (onlyMissing)
+        args.append("--only-missing");
+    runCoreJson(args, [this](const QJsonObject &obj, bool ok, const QString &err) {
+        m_catalogEnrichBusy = false;
+        emit catalogStateChanged();
+        if (!ok) {
+            showToast(err.isEmpty() ? tr("Auto-fill metadata failed.") : err, true);
+            return;
+        }
+        refetchGamesFromDisk();
+        m_iconAttempted.clear();
+        rebuildIconCache();
+        syncGamesModel();
+        rebuildSelectedGameCache(true);
+        const int matched = obj.value("matched").toInt(0);
+        const int processed = obj.value("processed").toInt(0);
+        if (matched > 0)
+            showToast(tr("Updated metadata for %1 of %2 game(s).").arg(matched).arg(processed));
+        else
+            showToast(tr("No matching metadata found."));
     });
 }
 

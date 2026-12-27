@@ -623,6 +623,7 @@ _NET_SUBCOMMANDS = frozenset({
     "catalog-lookup",
     "catalog-fetch-cover",
     "catalog-check-updates",
+    "catalog-auto-enrich",
     "provider-auth-test",
 })
 
@@ -826,6 +827,22 @@ def _catalog_check_updates(args):
         "versions": {gid: versions.get(tid, "") for gid, tid in gid_to_tid.items()},
         "last_checked_at": now_iso,
     })
+    return 0
+
+
+def _catalog_auto_enrich(args):
+    from . import catalog_enrich
+    order = [p.strip() for p in (args.providers or "").split(",") if p.strip()] or None
+    gids = list(args.gid) if args.gid else None
+    res = catalog_enrich.enrich_games(
+        gids=gids,
+        only_missing=bool(args.only_missing),
+        provider_order=order,
+        update_name=not bool(args.no_rename),
+        update_icon=not bool(args.no_icon),
+        dry_run=bool(args.dry_run),
+    )
+    _jprint(res)
     return 0
 
 
@@ -1223,6 +1240,15 @@ def build_parser():
     p = sub.add_parser("catalog-check-updates")
     p.add_argument("--gid", default="")
     p.set_defaults(fn=_catalog_check_updates)
+
+    p = sub.add_parser("catalog-auto-enrich")
+    p.add_argument("--gid", action="append", default=[])
+    p.add_argument("--only-missing", action="store_true")
+    p.add_argument("--providers", default="")
+    p.add_argument("--no-rename", action="store_true")
+    p.add_argument("--no-icon", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=_catalog_auto_enrich)
 
     p = sub.add_parser("provider-auth-status")
     p.set_defaults(fn=_provider_auth_status)
