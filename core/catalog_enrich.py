@@ -52,7 +52,7 @@ def _clean_ctrl(text: str) -> str:
 
 
 def _normalize_for_match(text: str) -> str:
-    s = str(text or "").lower()
+    s = str(text or "").lower().replace("’", "'")
     s = _BRACKET_RE.sub(" ", s)
     s = _VER_CLEAN_RE.sub(" ", s)
     s = re.sub(
@@ -61,7 +61,8 @@ def _normalize_for_match(text: str) -> str:
         s,
     )
     s = _NON_ALNUM_RE.sub(" ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    toks = [f95zone.UK_US_SPELLING.get(t, t) for t in s.split()]
+    return " ".join(toks).strip()
 
 
 def _significant_tokens(norm: str) -> list[str]:
@@ -207,16 +208,30 @@ def resolve_best_metadata(
     name = str(game.get("name") or gid)
 
     local_hints = catalog_local.detect_local_metadata(path=path, runner=runner, name=name)
+    engine_title = str(local_hints.get("engine_title") or "").strip()
+    engine_main = ""
+    if len(engine_title) > 45:
+        split_main = _SUBTITLE_SEP_RE.split(engine_title, 1)[0].strip()
+        if split_main and split_main != engine_title:
+            engine_main = split_main
     titles = _dedupe_titles([
-        local_hints.get("engine_title", ""),
+        engine_title,
+        engine_main,
         local_hints.get("exe_title", ""),
+        local_hints.get("name_title", ""),
         local_hints.get("clean_title", ""),
         name,
     ])
     text_query = titles[0] if titles else ""
     if local_hints.get("dlsite_code") and text_query.upper() == local_hints["dlsite_code"].upper():
         text_query = next((t for t in titles if t.upper() != local_hints["dlsite_code"].upper()), "")
-    search_queries = _dedupe_titles([text_query, local_hints.get("exe_title", ""), local_hints.get("clean_title", "")])
+    search_queries = _dedupe_titles([
+        engine_main or engine_title,
+        local_hints.get("exe_title", ""),
+        local_hints.get("name_title", ""),
+        local_hints.get("clean_title", ""),
+        text_query,
+    ])
 
     linked = _linked_source_map(game)
     dlsite_code = str(local_hints.get("dlsite_code") or "").strip().upper()
@@ -253,8 +268,8 @@ def resolve_best_metadata(
                 if not f95_has_cookie:
                     notes.append("f95zone_no_cookie")
                     continue
-                for q in search_queries[:2]:
-                    hits = prov.search(q, limit=8)
+                for q in search_queries[:3]:
+                    hits = prov.search(q, limit=30)
                     best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
                     if best:
                         return {"match": best, "score": sc, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": best.get("version", "")}

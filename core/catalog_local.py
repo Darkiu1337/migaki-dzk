@@ -18,9 +18,10 @@ _VERSION_RE = re.compile(
 _RENPY_VERSION_RE = re.compile(r'config\.version\s*=\s*(?:"([^"\r\n]{1,64})"|\'([^\'\r\n]{1,64})\')')
 _RENPY_NAME_RE = re.compile(r'config\.name\s*=\s*(?:_\(\s*)?(?:"([^"\r\n]{1,128})"|\'([^\'\r\n]{1,128})\')')
 _NOISE_TAGS_RE = re.compile(
-    r"[\[\(](?:eng|english|jp|jpn|raw|uncen(?:sored)?|decen(?:sored)?|win(?:dows)?|linux|mac|pc|"
-    r"full|demo|bug\s*fix|rj\d+|vj\d+|bj\d+|v?\d+(?:\.\d+)+[a-z]?|final|mtl|ai\s*tl|"
-    r"ren'?py|rpgm[vz]?|patreon\s*preview[^\]\)]*)[\]\)]",
+    r"[\[\(](?:eng(?:lish)?(?:\s*patch[^\]\)]*)?|jp|jpn|raw|uncen(?:sored)?|decen(?:sored)?|"
+    r"win(?:dows)?|linux|mac|pc|full|demo|wip|alpha(?:\s*test)?|beta|bug\s*fix|"
+    r"rj\d+|vj\d+|bj\d+|v?\d+(?:\.\d+)+[a-z]?|final|mtl|ai\s*tl|"
+    r"ren'?py|rpgm[vz]?|patreon\s*preview[^\]\)]*)[\]\)]?",
     re.IGNORECASE,
 )
 _GENERIC_EXE_STEMS = frozenset({
@@ -31,14 +32,24 @@ _GENERIC_EXE_STEMS = frozenset({
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _TRAILING_RELEASE_RE = re.compile(
-    r"(?:[\s._\-]+(?:pc|win(?:dows)?|linux|mac|eng(?:lish)?|full|demo|raw|mtl|ai\s*tl|"
-    r"uncen(?:sored)?|cracked|patch|bug\s*fix|patreon\s*preview(?:\s+[a-z0-9]+)?))+$",
+    r"(?:[\s._\-]+(?:pc|win(?:dows)?|linux|mac|eng(?:lish)?(?:\s+patch)?|full|demo|raw|mtl|ai\s*tl|"
+    r"uncen(?:sored)?|cracked|patch|bug\s*fix|wip|alpha(?:\s+test)?|beta|elite|public|patreon|"
+    r"member\s+version|withdlcs|fapfapgames|apprentice\s+cut|thegame|tl\d+|"
+    r"chapter\s*\d+|ver(?:sion)?|v|patreon\s*preview(?:\s+[a-z0-9]+)?))+$",
     re.IGNORECASE,
 )
-_TRAILING_NUM_BUILD_RE = re.compile(r"[\s._\-]+\d{1,3}$")
-_INLINE_VER_RE = re.compile(r"\b(?:v|ver\.?)\s*\d+(?:\.\d+)*(?:[a-z])?\b|\b\d+\.\d+(?:\.\d+)*[a-z]?\b", re.IGNORECASE)
+_TRAILING_NUM_BUILD_RE = re.compile(r"[\s._\-]+\d{1,5}$")
+_INLINE_VER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:v|ver\.?|r)\s*\d+(?:\.\d+)*[a-z]?|\.\d+(?:\.\d+)*[a-z]?|\d+\.\d+(?:\.\d+)*[a-z]?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_RENPY_LOG_SKIP_PREFIXES = (
+    "Bootstrap", "Early init", "Loader init", "Loading ",
+    "Set script", "Running init", "Traceback", "Full traceback", "While running",
+)
 
 _MAX_OPTIONS_BYTES = 256 * 1024
+_MAX_LOG_BYTES = 1024
 _MAX_SYSTEM_BYTES = 2 * 1024 * 1024
 
 
@@ -65,11 +76,19 @@ def _clean_title(raw: str) -> str:
     s = _NOISE_TAGS_RE.sub(" ", s)
     s = re.sub(r"\b(?:eng\s+)?cracked\s+patch.*$", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"\bai\s*tl\b", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"[_]+", " ", s)
+    s = re.sub(r"(?<![0-9])\.(?![0-9])", " ", s)
     s = _INLINE_VER_RE.sub(" ", s)
-    s = re.sub(r"[._]+", " ", s)
+    s = re.sub(r"\s*[-–—]+\s*(?=[-–—\s]|$)", " ", s)
     # Split CamelCase words only for tokens that contain mixed case (keeps ALL-CAPS acronyms intact).
     s = " ".join(_split_camel(tok) if (re.search(r"[a-z]", tok) and re.search(r"[A-Z]", tok)) else tok for tok in s.split())
-    s = _TRAILING_RELEASE_RE.sub("", s).strip(" -_[]()")
+    # Strip dangling release/edition/platform noise iteratively until stable.
+    for _ in range(3):
+        prev = s
+        s = _TRAILING_RELEASE_RE.sub("", s).strip(" -_[]()")
+        s = re.sub(r"\s*\(\s*$", "", s).strip(" -_[]()")
+        if s == prev:
+            break
     # Strip trailing standalone build number like "BackDoorConnection-7-pc" -> "Back Door Connection"
     if re.search(r"\s", s):
         cand = _TRAILING_NUM_BUILD_RE.sub("", s).strip(" -_[]()")
@@ -111,6 +130,24 @@ def _detect_renpy(base: str) -> tuple[str, str]:
             ver = (mv.group(1) or mv.group(2)).strip() if mv else ""
             return title, ver
     return "", ""
+
+
+def _detect_renpy_log_title(base: str) -> str:
+    if not base:
+        return ""
+    cand = os.path.join(base, "log.txt")
+    if not os.path.isfile(cand):
+        return ""
+    text = _read_bounded_text(cand, _MAX_LOG_BYTES)
+    lines = text.splitlines()
+    if len(lines) < 5 or not lines[2].strip().startswith("Ren'Py "):
+        return ""
+    title = lines[4].strip()
+    if not title or len(title) > 100:
+        return ""
+    if any(title.startswith(pfx) for pfx in _RENPY_LOG_SKIP_PREFIXES):
+        return ""
+    return title
 
 
 def _detect_rpgmaker(base: str) -> str:
@@ -160,6 +197,11 @@ def detect_local_metadata(path: str = "", runner: str = "", name: str = "") -> d
         if rm_title:
             engine_title = rm_title
 
+    if not engine_title:
+        log_title = _detect_renpy_log_title(base)
+        if log_title:
+            engine_title = log_title
+
     if not detected_version:
         for h in (folder_name, os.path.basename(path) if path else "", name or ""):
             m = _VERSION_RE.search(h)
@@ -172,6 +214,7 @@ def detect_local_metadata(path: str = "", runner: str = "", name: str = "") -> d
                 break
 
     exe_title = _exe_title(path, runner)
+    name_title = _clean_title(name) if name else ""
     raw_title = engine_title or name or folder_name
     clean_title = _clean_title(raw_title) or (name or folder_name).strip()
     # Prefer informative exe basename when folder name is a short acronym (e.g. ADGTH -> All Demons Go To Heaven)
@@ -187,6 +230,7 @@ def detect_local_metadata(path: str = "", runner: str = "", name: str = "") -> d
 
     return {
         "clean_title": clean_title,
+        "name_title": name_title,
         "exe_title": exe_title,
         "dlsite_code": dlsite_code,
         "detected_version": detected_version,

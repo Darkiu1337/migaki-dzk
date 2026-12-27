@@ -30,7 +30,8 @@ Dialog {
     property bool applySynopsis: true
 
     function openWithQuery(q) {
-        queryText = q || (backend.selectedGame.name || "")
+        const cat = backend.selectedGame.catalog || {}
+        queryText = q || cat.preferred_title || (backend.selectedGame.name || "")
         selectedIndex = -1
         useF95 = backend.f95CookieConfigured
         open()
@@ -48,10 +49,10 @@ Dialog {
             return
         }
         const provs = []
-        if (useVndb) provs.push("vndb")
-        if (useDlsite) provs.push("dlsite")
-        if (useRyuugames) provs.push("ryuugames")
         if (useF95) provs.push("f95zone")
+        if (useRyuugames) provs.push("ryuugames")
+        if (useDlsite) provs.push("dlsite")
+        if (useVndb) provs.push("vndb")
         backend.searchCatalogMetadata(raw, provs)
     }
 
@@ -110,15 +111,15 @@ Dialog {
         Flow {
             Layout.fillWidth: true
             spacing: 12
-            CheckBox { text: "VNDB"; checked: searchDialog.useVndb; onToggled: searchDialog.useVndb = checked }
-            CheckBox { text: "DLsite"; checked: searchDialog.useDlsite; onToggled: searchDialog.useDlsite = checked }
-            CheckBox { text: "Ryuugames"; checked: searchDialog.useRyuugames; onToggled: searchDialog.useRyuugames = checked }
             CheckBox {
                 text: backend.f95CookieConfigured ? "F95zone" : qsTr("F95zone (no cookie)")
                 enabled: backend.f95CookieConfigured
                 checked: searchDialog.useF95
                 onToggled: searchDialog.useF95 = checked
             }
+            CheckBox { text: "Ryuugames"; checked: searchDialog.useRyuugames; onToggled: searchDialog.useRyuugames = checked }
+            CheckBox { text: "DLsite"; checked: searchDialog.useDlsite; onToggled: searchDialog.useDlsite = checked }
+            CheckBox { text: "VNDB"; checked: searchDialog.useVndb; onToggled: searchDialog.useVndb = checked }
         }
 
         Label {

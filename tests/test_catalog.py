@@ -668,6 +668,99 @@ class CatalogAutoEnrichTests(unittest.TestCase):
         # Existing + new tags preserved without duplication
         self.assertEqual(cat["tags"], ["custom", "RPG"])
 
+    def test_f95_sanitize_query_and_fallbacks(self):
+        from core import catalog_enrich
+        # Stopwords, <3-char tokens, possessives, and punctuation stripped; 3-char non-stopwords kept.
+        self.assertEqual(f95zone.sanitize_f95_query("Daily Lives of My Countryside"), ["Daily", "Lives", "Countryside"])
+        self.assertEqual(f95zone.sanitize_f95_query("Futa's World of NTR"), ["Futa", "World", "NTR"])
+        self.assertEqual(f95zone.sanitize_f95_query("The Purple House"), ["Purple", "House"])
+        self.assertEqual(f95zone.sanitize_f95_query("IA2: Sin"), ["IA2", "Sin"])
+
+        # UK->US spelling match accepted by strict matcher.
+        self.assertGreaterEqual(
+            catalog_enrich.score_title_match("Dark Neighbourhood", "Dark Neighborhood"),
+            catalog_enrich.MATCH_THRESHOLD,
+        )
+
+        # Fallback sequence: UK->US, glued CamelCase, 2-token reduction, glued lowercase prefix/suffix (max 3 calls total).
+        def _run_search(query, hit_on):
+            calls = []
+
+            def _fake_json(url, **_kw):
+                from urllib.parse import parse_qs, urlparse
+                q = parse_qs(urlparse(url).query).get("search", [""])[0]
+                sort = parse_qs(urlparse(url).query).get("sort", [""])[0]
+                calls.append((q, sort))
+                if q == hit_on:
+                    return {"status": "ok", "msg": {"data": [{"thread_id": 1, "title": "Hit"}]}}
+                return {"status": "ok", "msg": {"data": []}}
+
+            with mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+                 mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_json):
+                res = f95zone.F95zoneProvider().search(query, limit=30)
+            return res, calls
+
+        res, calls = _run_search("Dark Neighbourhood", "Dark Neighborhood")
+        self.assertEqual(len(res), 1)
+        self.assertEqual(calls, [("Dark Neighbourhood", "likes"), ("Dark Neighborhood", "likes")])
+
+        res, calls = _run_search("Rule Universe", "RuleUniverse")
+        self.assertEqual(len(res), 1)
+        self.assertEqual([c[0] for c in calls], ["Rule Universe", "RuleUniverse"])
+
+        res, calls = _run_search("summertimesaga", "summerti")
+        self.assertEqual(len(res), 1)
+        self.assertEqual([c[0] for c in calls], ["summertimesaga", "summerti"])
+
+        res, calls = _run_search("goodluke", "luke")
+        self.assertEqual(len(res), 1)
+        self.assertEqual([c[0] for c in calls], ["goodluke", "luke"])
+
+        # Never more than 3 calls even when nothing matches.
+        res, calls = _run_search("Alpha Beta Gamma Delta", "__never__")
+        self.assertEqual(res, [])
+        self.assertLessEqual(len(calls), 3)
+
+        # 403 session expired must NOT trigger fallback retries.
+        err_calls = []
+
+        def _fake_403(url, **_kw):
+            err_calls.append(url)
+            raise base.ProviderError("HTTP 403", provider="f95zone", status_code=403)
+
+        with mock.patch.object(auth, "get_provider_cookie", return_value="xf_session=tok"), \
+             mock.patch.object(f95zone, "safe_http_json", side_effect=_fake_403):
+            with self.assertRaises(base.ProviderError):
+                f95zone.F95zoneProvider().search("summertimesaga")
+        self.assertEqual(len(err_calls), 1)
+
+    def test_clean_title_fixes_and_renpy_log_title(self):
+        self.assertEqual(catalog_local._clean_title("Maji-iki_0.530"), "Maji-iki")
+        self.assertEqual(catalog_local._clean_title("MilkHomestead-V1-ApprenticeCut-pc"), "Milk Homestead")
+        self.assertEqual(catalog_local._clean_title("SunsetRose-0.5-pc-elite"), "Sunset Rose")
+        self.assertEqual(catalog_local._clean_title("SuccubusTrickGUP-0.9.7_Member_Version-pc"), "Succubus Trick GUP")
+        self.assertEqual(catalog_local._clean_title("The Milkmaid 0.9.1.5 V"), "The Milkmaid")
+        self.assertEqual(catalog_local._clean_title("Violated Max Volume RPG (Eng patch 1.00)"), "Violated Max Volume RPG")
+        self.assertEqual(catalog_local._clean_title("goodluke_thegame-1.2(WIP)-win"), "goodluke")
+        self.assertEqual(catalog_local._clean_title("IA2-0.60-Alpha-pc-fapfapgames"), "IA2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_ok = os.path.join(tmp, "ok")
+            os.makedirs(log_ok)
+            with open(os.path.join(log_ok, "log.txt"), "w", encoding="utf-8") as f:
+                f.write("2026-11-27 18:33:59 UTC\nWindows-10\nRen'Py 8.3.7.25031702\n\nMy_summer_job_Patreon\n0.6b\n")
+            det_ok = catalog_local.detect_local_metadata(path=log_ok, runner="proton", name="mysummerjob-0.6b-pc")
+            self.assertEqual(det_ok["engine_title"], "My_summer_job_Patreon")
+            self.assertEqual(det_ok["name_title"], "mysummerjob")
+
+            log_skip = os.path.join(tmp, "skip")
+            os.makedirs(log_skip)
+            with open(os.path.join(log_skip, "log.txt"), "w", encoding="utf-8") as f:
+                f.write("Wed Nov 11\nLinux\nRen'Py 8.1.0\n\nBootstrap to the start of init took 0.03s\n")
+            det_skip = catalog_local.detect_local_metadata(path=log_skip, runner="proton", name="RMAWH-r4.4.1-pc")
+            self.assertEqual(det_skip["engine_title"], "")
+            self.assertEqual(det_skip["name_title"], "RMAWH")
+
 
 if __name__ == "__main__":
     unittest.main()
