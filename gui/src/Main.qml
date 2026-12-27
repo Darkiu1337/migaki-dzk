@@ -63,6 +63,7 @@ ApplicationWindow {
     }
 
     onActiveTabChanged: {
+        backend.activeTab = activeTab
         backend.previewActive = (activeTab === 3)
         if (backend.memoryScanner)
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
@@ -90,6 +91,7 @@ ApplicationWindow {
         })
     }
     Component.onCompleted: {
+        backend.activeTab = activeTab
         backend.previewActive = (activeTab === 3)
         if (backend.memoryScanner)
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
@@ -204,6 +206,12 @@ ApplicationWindow {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 4
+                            Timer {
+                                id: searchDebounce
+                                interval: 85
+                                repeat: false
+                                onTriggered: backend.searchQuery = searchField.text
+                            }
                             AppTextField {
                                 id: searchField
                                 objectName: "searchField"
@@ -213,8 +221,16 @@ ApplicationWindow {
                                 showClear: true
                                 placeholderText: qsTr("Search library… (/)")
                                 text: backend.searchQuery
-                                onTextEdited: backend.searchQuery = text
+                                onTextEdited: {
+                                    if (text.length === 0) {
+                                        searchDebounce.stop()
+                                        backend.searchQuery = ""
+                                    } else {
+                                        searchDebounce.restart()
+                                    }
+                                }
                                 Keys.onEscapePressed: {
+                                    searchDebounce.stop()
                                     backend.searchQuery = ""
                                     searchField.focus = false
                                 }

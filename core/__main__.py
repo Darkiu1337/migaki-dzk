@@ -814,7 +814,7 @@ def _catalog_check_updates(args):
                     srcs[idx]["version"] = ver
                     srcs[idx]["synced_at"] = now_iso
                 cat["sources"] = srcs
-                if library.versions_differ(cat.get("installed_version", ""), ver) or (ver != prev_lat and not cat.get("installed_version")):
+                if library.versions_differ(cat.get("installed_version", ""), ver, cat.get("ignored_version", "")) or (ver != prev_lat and not cat.get("installed_version")):
                     updated.append({"gid": gid, "thread_id": tid, "latest_version": ver})
             cand["catalog"] = library.normalize_catalog(cat)
             items[gid] = cand
@@ -843,6 +843,12 @@ def _catalog_auto_enrich(args):
         dry_run=bool(args.dry_run),
     )
     _jprint(res)
+    return 0
+
+
+def _catalog_repair_f95(_args):
+    from . import catalog_enrich
+    _jprint(catalog_enrich.repair_f95_catalog_entries())
     return 0
 
 
@@ -1249,6 +1255,9 @@ def build_parser():
     p.add_argument("--no-icon", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=_catalog_auto_enrich)
+
+    p = sub.add_parser("catalog-repair-f95")
+    p.set_defaults(fn=_catalog_repair_f95)
 
     p = sub.add_parser("provider-auth-status")
     p.set_defaults(fn=_provider_auth_status)

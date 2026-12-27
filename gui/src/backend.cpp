@@ -125,34 +125,83 @@ bool hasCatalogData(const QJsonObject &g) {
 }
 
 QString normalizeCatalogVersion(const QString &raw) {
+    static const QRegularExpression chVerPrefixRe(
+        QStringLiteral("^(?:chapter|ch\\.?)[\\s._-]*(?=\\d+\\.\\d+)"),
+        QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression prefixRe(
         QStringLiteral("^(?:v|ver\\.?|version|build|ep\\.?|episode)\\s*"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression chNumRe(
+        QStringLiteral("\\b(?:chapter|ch\\.?)[\\s._-]*(\\d+)\\b"),
         QRegularExpression::CaseInsensitiveOption);
     QString s = raw.trimmed();
     if (s.isEmpty())
         return {};
+    s.remove(chVerPrefixRe);
     s.remove(prefixRe);
+    s.replace(chNumRe, QStringLiteral("ch.\\1"));
     s = s.simplified().toLower();
     return s;
 }
 
-bool catalogVersionsDiffer(const QString &installed, const QString &latest) {
-    const QString lat = normalizeCatalogVersion(latest);
+bool catalogVersionsDiffer(const QString &installed, const QString &latest, const QString &ignored = {}) {
+    const QString latRaw = latest.trimmed();
+    const QString lat = normalizeCatalogVersion(latRaw);
+    if (lat.isEmpty())
+        return false;
+    const QString ignRaw = ignored.trimmed();
+    if (!ignRaw.isEmpty()
+        && (ignRaw.compare(latRaw, Qt::CaseInsensitive) == 0 || normalizeCatalogVersion(ignRaw) == lat)) {
+        return false;
+    }
     const QString ins = normalizeCatalogVersion(installed);
-    if (lat.isEmpty() || ins.isEmpty() || lat == ins)
+    if (ins.isEmpty() || lat == ins)
         return false;
     static const QRegularExpression coreRe(QStringLiteral("^(\\d+(?:\\.\\d+)*)(.*)$"));
+    static const QRegularExpression embeddedVerRe(
+        QStringLiteral("(?:^|[\\s._\\-])v\\s*(\\d+(?:\\.\\d+)*)(?=$|[\\s._\\-])"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression nonUpdateStageRe(
+        QStringLiteral("^(?:alpha|beta|public|patreon|final|full|completed?|release|super\\s+gamer|"
+                       "uncensored|extended|remake|edition|demo)(?:\\s+(?:alpha|beta|public|patreon|"
+                       "final|full|completed?|release|super\\s+gamer|uncensored|extended|remake|edition|demo))*$"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression seasonalSpecialRe(
+        QStringLiteral("\\b(?:christmas|xmas|halloween|valentine'?s?|easter|april\\s*fool'?s?|special|"
+                       "bonus|teaser|trailer|demo|ost|soundtrack|side\\s+story|extra|prologue)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression digitRe(QStringLiteral("\\d"));
+
+    auto trimTail = [](QString t) {
+        while (!t.isEmpty() && QStringLiteral(" -_.").contains(t.front()))
+            t.remove(0, 1);
+        while (!t.isEmpty() && QStringLiteral(" -_.").contains(t.back()))
+            t.chop(1);
+        return t;
+    };
+    auto toParts = [](const QString &num) {
+        QVector<int> parts;
+        for (const QString &p : num.split('.'))
+            parts.append(p.toInt());
+        while (parts.size() > 1 && parts.last() == 0)
+            parts.removeLast();
+        return parts;
+    };
+
     const auto mi = coreRe.match(ins);
-    const auto ml = coreRe.match(lat);
+    auto ml = coreRe.match(lat);
+    if (mi.hasMatch() && !ml.hasMatch()) {
+        const auto me = embeddedVerRe.match(latRaw);
+        if (me.hasMatch()) {
+            const QString emb = normalizeCatalogVersion(me.captured(1));
+            const auto mle = coreRe.match(emb);
+            if (mle.hasMatch() && toParts(mle.captured(1)) == toParts(mi.captured(1))
+                && trimTail(mi.captured(2)).isEmpty()) {
+                return false;
+            }
+        }
+    }
     if (mi.hasMatch() && ml.hasMatch()) {
-        auto toParts = [](const QString &num) {
-            QVector<int> parts;
-            for (const QString &p : num.split('.'))
-                parts.append(p.toInt());
-            while (parts.size() > 1 && parts.last() == 0)
-                parts.removeLast();
-            return parts;
-        };
         const QVector<int> pi = toParts(mi.captured(1));
         const QVector<int> pl = toParts(ml.captured(1));
         const int n = std::max(pi.size(), pl.size());
@@ -162,14 +211,17 @@ bool catalogVersionsDiffer(const QString &installed, const QString &latest) {
             if (al > ai) return true;
             if (al < ai) return false;
         }
-        auto trimTail = [](QString t) {
-            while (!t.isEmpty() && QStringLiteral(" -_.").contains(t.front()))
-                t.remove(0, 1);
-            while (!t.isEmpty() && QStringLiteral(" -_.").contains(t.back()))
-                t.chop(1);
-            return t;
-        };
-        return trimTail(ml.captured(2)) != trimTail(mi.captured(2));
+        const QString ti = trimTail(mi.captured(2));
+        const QString tl = trimTail(ml.captured(2));
+        if (tl == ti)
+            return false;
+        if (ti.isEmpty() && !tl.isEmpty() && nonUpdateStageRe.match(tl).hasMatch())
+            return false;
+        return true;
+    }
+    if (digitRe.match(ins).hasMatch() && !digitRe.match(lat).hasMatch()
+        && seasonalSpecialRe.match(lat).hasMatch()) {
+        return false;
     }
     return true;
 }
@@ -181,6 +233,7 @@ QJsonObject defaultCatalogObj() {
     c.insert("user_status", "none");
     c.insert("installed_version", "");
     c.insert("latest_version", "");
+    c.insert("ignored_version", "");
     c.insert("last_checked_at", "");
     c.insert("rating", 0);
     c.insert("favorite", "0");
@@ -338,13 +391,13 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     connect(&m_toastTimer, &QTimer::timeout, this, &Backend::dismissToast);
 
     m_selectRefreshTimer.setSingleShot(true);
-    m_selectRefreshTimer.setInterval(45);
+    m_selectRefreshTimer.setInterval(120);
     connect(&m_selectRefreshTimer, &QTimer::timeout, this, [this] {
         if (m_selectedGid.isEmpty() || m_demoMode)
             return;
         refreshSelectedToolsInternal(false);
         refreshUpscaleProfile(m_selectedGid, false);
-        if (m_perGameStatusDirty) {
+        if (m_perGameStatusDirty && m_activeTab == 2) {
             m_perGameStatusDirty = false;
             refreshTranslationStatus();
             refreshGlossary();
@@ -740,12 +793,16 @@ bool Backend::readJsonObjectChecked(const QString &path, QJsonObject &out, QStri
         return false;
     }
     QJsonParseError perr{};
-    const auto doc = QJsonDocument::fromJson(f.readAll(), &perr);
+    const QByteArray raw = f.readAll();
+    const auto doc = QJsonDocument::fromJson(raw, &perr);
     if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
         err = tr("Invalid JSON in %1").arg(QFileInfo(path).fileName());
         return false;
     }
     out = doc.object();
+    const auto meta = fileMetaTuple(path);
+    m_lastValidatedRaw.insert(path, raw);
+    m_lastValidatedStat.insert(path, {meta.first, meta.second.first, meta.second.second});
     return true;
 }
 
@@ -972,25 +1029,35 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     QFile existing(path);
     if (existing.exists()) {
         hadExisting = true;
-        if (!existing.open(QIODevice::ReadOnly)) {
-            if (!m_corruptPaths.contains(path)) {
-                m_corruptPaths.insert(path);
-                emit storesChanged();
+        const auto curMeta = fileMetaTuple(path);
+        const DiskFileStat curStat{curMeta.first, curMeta.second.first, curMeta.second.second};
+        const DiskFileStat cachedStat = m_lastValidatedStat.value(path);
+        if (curStat.exists && curStat.size == cachedStat.size && curStat.mtimeMs == cachedStat.mtimeMs
+            && m_lastValidatedRaw.contains(path)) {
+            existingRaw = m_lastValidatedRaw.value(path);
+        } else {
+            if (!existing.open(QIODevice::ReadOnly)) {
+                if (!m_corruptPaths.contains(path)) {
+                    m_corruptPaths.insert(path);
+                    emit storesChanged();
+                }
+                return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
+                                          .arg(fileName));
             }
-            return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
-                                      .arg(fileName));
-        }
-        existingRaw = existing.readAll();
-        existing.close();
-        QJsonParseError perr{};
-        const auto doc = QJsonDocument::fromJson(existingRaw, &perr);
-        if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
-            if (!m_corruptPaths.contains(path)) {
-                m_corruptPaths.insert(path);
-                emit storesChanged();
+            existingRaw = existing.readAll();
+            existing.close();
+            QJsonParseError perr{};
+            const auto doc = QJsonDocument::fromJson(existingRaw, &perr);
+            if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+                if (!m_corruptPaths.contains(path)) {
+                    m_corruptPaths.insert(path);
+                    emit storesChanged();
+                }
+                return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
+                                          .arg(fileName));
             }
-            return showStoreError(tr("Refusing to overwrite corrupt %1 — restore the backup first.")
-                                      .arg(fileName));
+            m_lastValidatedRaw.insert(path, existingRaw);
+            m_lastValidatedStat.insert(path, curStat);
         }
         // Identical saves must not rewrite the file or rotate backup history.
         if (existingRaw == payload)
@@ -1000,8 +1067,15 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
         return showStoreError(tr("Could not save %1: %2")
                                   .arg(fileName, QStringLiteral("cannot create directory")));
     }
-    if (backup && hadExisting)
-        rotateJsonBackupBytes(path, existingRaw);
+    if (hadExisting) {
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const bool bakExists = QFileInfo::exists(path + ".bak");
+        const qint64 lastBakMs = m_lastBackupMs.value(path, 0);
+        if (backup || !bakExists || (nowMs - lastBakMs) >= 30000) {
+            rotateJsonBackupBytes(path, existingRaw);
+            m_lastBackupMs.insert(path, nowMs);
+        }
+    }
     QSaveFile out(path);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly))
@@ -1017,7 +1091,10 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     m_diskHashes.insert(path, QCryptographicHash::hash(payload, QCryptographicHash::Sha256));
     {
         const auto meta = fileMetaTuple(path);
-        m_diskStats.insert(path, {meta.first, meta.second.first, meta.second.second});
+        const DiskFileStat st{meta.first, meta.second.first, meta.second.second};
+        m_diskStats.insert(path, st);
+        m_lastValidatedRaw.insert(path, payload);
+        m_lastValidatedStat.insert(path, st);
     }
     ensureWatcherPaths();
     return true;
@@ -1026,13 +1103,13 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
 bool Backend::saveGamesStore(bool forceBackup) {
     QJsonObject root;
     root.insert("games", m_games);
-    return saveJsonAtomic(gamesJsonPath(), root, true || forceBackup);
+    return saveJsonAtomic(gamesJsonPath(), root, forceBackup);
 }
 
 bool Backend::saveGamesStoreLocked(bool forceBackup) {
     QJsonObject root;
     root.insert("games", m_games);
-    return saveJsonAtomicLocked(gamesJsonPath(), root, true || forceBackup);
+    return saveJsonAtomicLocked(gamesJsonPath(), root, forceBackup);
 }
 
 bool Backend::saveConfigStore() {
@@ -1197,17 +1274,12 @@ void Backend::syncGamesModel() {
         const int rating = std::clamp(cat.value("rating").toInt(0), 0, 5);
         const QString instVer = cat.value("installed_version").toString();
         const QString latVer = cat.value("latest_version").toString();
-        const bool updateAvail = catalogVersionsDiffer(instVer, latVer);
+        const QString ignVer = cat.value("ignored_version").toString();
+        const bool updateAvail = catalogVersionsDiffer(instVer, latVer, ignVer);
         const QString developer = cat.value("developer").toString();
         const QString notes = cat.value("notes").toString();
         const QString cover = cat.value("cover").toString();
         const QString addedAt = cat.value("added_at").toString();
-        QStringList tags;
-        for (const QJsonValue &tv : cat.value("tags").toArray()) {
-            const QString ts = tv.toString().trimmed();
-            if (!ts.isEmpty())
-                tags.append(ts);
-        }
 
         if (archived)
             ++archivedCount;
@@ -1236,8 +1308,8 @@ void Backend::syncGamesModel() {
                        || developer.toLower().contains(needle)
                        || notes.toLower().contains(needle);
             if (!hit) {
-                for (const QString &t : std::as_const(tags)) {
-                    if (t.toLower().contains(needle)) {
+                for (const QJsonValue &tv : cat.value("tags").toArray()) {
+                    if (tv.toString().toLower().contains(needle)) {
                         hit = true;
                         break;
                     }
@@ -1316,7 +1388,6 @@ void Backend::syncGamesModel() {
         row.cover = cover;
         row.developer = developer;
         row.addedAt = addedAt;
-        row.tags = tags;
         rows.append(std::move(row));
     }
 
@@ -1391,7 +1462,8 @@ QVariantMap Backend::buildSelectedGameMap() const {
         catMap.insert(it.key(), it.value());
     const QString instVer = catMap.value("installed_version").toString();
     const QString latVer = catMap.value("latest_version").toString();
-    catMap.insert("update_available", catalogVersionsDiffer(instVer, latVer));
+    const QString ignVer = catMap.value("ignored_version").toString();
+    catMap.insert("update_available", catalogVersionsDiffer(instVer, latVer, ignVer));
     const QString coverPath = catMap.value("cover").toString();
     QString coverUrl;
     if (!coverPath.isEmpty()) {
@@ -1458,6 +1530,28 @@ QString Backend::logText() const {
     return m_logText;
 }
 
+void Backend::setActiveTab(int tab) {
+    if (m_activeTab == tab)
+        return;
+    m_activeTab = tab;
+    emit activeTabChanged();
+    if (m_demoMode || m_selectedGid.isEmpty())
+        return;
+    if (m_activeTab == 2 && m_perGameStatusDirty) {
+        m_perGameStatusDirty = false;
+        refreshTranslationStatus();
+        refreshGlossary();
+    }
+    if (m_activeTab == 4 && m_memoryContextDirty && m_memoryScanner) {
+        m_memoryContextDirty = false;
+        const qint64 rootPid = (m_gameProc && m_runningGid == m_selectedGid) ? m_gameProc->processId() : 0;
+        m_memoryScanner->setGameContext(m_selectedGid, m_configDir,
+                                        m_selectedGameCache.value("path").toString(),
+                                        m_selectedGameCache.value("runner").toString(),
+                                        rootPid);
+    }
+}
+
 void Backend::setPreviewActive(bool active) {
     if (m_previewActive == active)
         return;
@@ -1515,11 +1609,16 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
     resetPerGameStatus(gid);
     m_selectedGameCache = buildSelectedGameMap();
     if (m_memoryScanner && !m_demoMode) {
-        const qint64 rootPid = (m_gameProc && m_runningGid == gid) ? m_gameProc->processId() : 0;
-        m_memoryScanner->setGameContext(gid, m_configDir,
-                                        m_selectedGameCache.value("path").toString(),
-                                        m_selectedGameCache.value("runner").toString(),
-                                        rootPid);
+        if (m_activeTab == 4 || m_memoryScanner->refreshActive()) {
+            m_memoryContextDirty = false;
+            const qint64 rootPid = (m_gameProc && m_runningGid == gid) ? m_gameProc->processId() : 0;
+            m_memoryScanner->setGameContext(gid, m_configDir,
+                                            m_selectedGameCache.value("path").toString(),
+                                            m_selectedGameCache.value("runner").toString(),
+                                            rootPid);
+        } else {
+            m_memoryContextDirty = true;
+        }
     }
     emit selectionChanged();
     if (m_selectedTools != prevTools)
@@ -5182,15 +5281,36 @@ bool Backend::updateCatalogFieldsForGid(const QString &gid, const QVariantMap &f
     }
     if (cat.value("added_at").toString().isEmpty())
         cat.insert("added_at", utcNowIso());
+    // Editing installed_version manually clears any prior ignored_version dismissal.
+    if (fields.contains("installed_version") && !fields.contains("ignored_version"))
+        cat.insert("ignored_version", QString());
     entry.insert("catalog", cat);
+    if (entry == oldEntry)
+        return true;
     m_games.insert(gid, entry);
-    if (!m_demoMode && !saveGamesStoreLocked()) {
+    const bool forceBackup = fields.contains("archived");
+    if (!m_demoMode && !saveGamesStoreLocked(forceBackup)) {
         m_games.insert(gid, oldEntry);
         refreshSelectionUiAfterFailure();
         return false;
     }
-    m_missingCache.remove(gid);
-    syncGamesModel();
+    if (fields.contains("archived"))
+        m_missingCache.remove(gid);
+    bool affectsSidebar = false;
+    for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
+        const QString &k = it.key();
+        if (k == "archived" || k == "user_status" || k == "dev_status"
+            || k == "favorite" || k == "rating"
+            || k == "installed_version" || k == "latest_version" || k == "ignored_version"
+            || k == "added_at"
+            || (!m_searchQuery.trimmed().isEmpty()
+                && (k == "developer" || k == "notes" || k == "tags" || k == "sources"))) {
+            affectsSidebar = true;
+            break;
+        }
+    }
+    if (affectsSidebar)
+        syncGamesModel();
     rebuildSelectedGameCache(true);
     return true;
 }
@@ -5283,10 +5403,32 @@ bool Backend::markInstalledVersionCurrent() {
     const QString lat = cat.value("latest_version").toString().trimmed();
     if (lat.isEmpty())
         return false;
-    if (!updateCatalogField("installed_version", lat))
+    QVariantMap updates;
+    updates.insert("installed_version", lat);
+    updates.insert("ignored_version", QString());
+    if (!updateCatalogFields(updates))
         return false;
     showToast(tr("Marked version %1 as installed.").arg(lat));
     return true;
+}
+
+bool Backend::ignoreLatestUpdate() {
+    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
+        return false;
+    const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
+    const QString lat = cat.value("latest_version").toString().trimmed();
+    if (lat.isEmpty())
+        return false;
+    if (!updateCatalogField("ignored_version", lat))
+        return false;
+    showToast(tr("Update ignored."));
+    return true;
+}
+
+bool Backend::clearIgnoredUpdate() {
+    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
+        return false;
+    return updateCatalogField("ignored_version", QString());
 }
 
 bool Backend::addCatalogSource(const QString &provider, const QString &idOrUrl,

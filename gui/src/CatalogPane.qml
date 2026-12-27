@@ -27,15 +27,28 @@ Item {
 
     readonly property bool isArchived: Boolean(cat && cat.archived === "1")
     readonly property bool updateAvailable: Boolean(cat && cat.update_available)
+    readonly property bool updateIgnored: !updateAvailable
+                                          && Boolean(cat && cat.ignored_version && cat.latest_version
+                                                     && String(cat.ignored_version).trim().toLowerCase() === String(cat.latest_version).trim().toLowerCase())
     readonly property int curRating: cat && cat.rating !== undefined ? Math.max(0, Math.min(5, Number(cat.rating))) : 0
-    readonly property var curTags: (cat && cat.tags) ? cat.tags : []
-    readonly property var curSources: (cat && cat.sources) ? cat.sources : []
+    property var tagsModel: []
+    property string tagsSig: ""
+    property bool tagsExpanded: false
+    property var sourcesModel: []
+    property string sourcesSig: ""
+    property bool draftsDirty: false
+    readonly property var curTags: tagsModel
+    readonly property var visibleTags: (tagsExpanded || tagsModel.length <= 10) ? tagsModel : tagsModel.slice(0, 10)
+    readonly property int hiddenTagCount: Math.max(0, tagsModel.length - visibleTags.length)
+    readonly property var curSources: sourcesModel
 
     function syncDrafts() {
         const g = curGame || ({})
         const c = (g && g.catalog) ? g.catalog : ({})
+        const nextGid = g.gid || ""
+        const switchedGid = (nextGid !== notesGid)
         loadingFields = true
-        notesGid = g.gid || ""
+        notesGid = nextGid
         notesDraft = c.notes || ""
         devDraft = c.developer || ""
         instVerDraft = c.installed_version || ""
@@ -44,6 +57,23 @@ Item {
         updDateDraft = c.updated_date || ""
         synopsisDraft = c.synopsis || ""
         prefTitleDraft = c.preferred_title || ""
+        if (switchedGid)
+            tagsExpanded = false
+        const rawTags = Array.isArray(c.tags) ? c.tags : []
+        const nextTagsSig = nextGid + "|" + rawTags.join("\x1f")
+        if (nextTagsSig !== tagsSig) {
+            tagsSig = nextTagsSig
+            tagsModel = rawTags.slice()
+        }
+        const rawSources = Array.isArray(c.sources) ? c.sources : []
+        const nextSourcesSig = nextGid + "|" + rawSources.map(function(s) {
+            return [s.provider || "", s.id || "", s.url || "", s.title || "", s.version || "", s.dev_status || ""].join("\x1e")
+        }).join("\x1f")
+        if (nextSourcesSig !== sourcesSig) {
+            sourcesSig = nextSourcesSig
+            sourcesModel = rawSources.slice()
+        }
+        draftsDirty = false
         loadingFields = false
     }
 
@@ -80,15 +110,26 @@ Item {
     }
 
     onCurGameChanged: {
-        if ((curGame.gid || "") !== notesGid) {
-            if (notesTimer.running)
-                flushNotes()
-            syncDrafts()
-        } else if (!notesArea.activeFocus && !synopsisArea.activeFocus) {
-            syncDrafts()
+        const nextGid = curGame.gid || ""
+        if (nextGid !== notesGid && notesTimer.running)
+            flushNotes()
+        if (!pane.visible) {
+            draftsDirty = true
+            return
         }
+        if (nextGid !== notesGid || (!notesArea.activeFocus && !synopsisArea.activeFocus))
+            syncDrafts()
     }
-    Component.onCompleted: syncDrafts()
+    onVisibleChanged: {
+        if (visible && draftsDirty)
+            syncDrafts()
+    }
+    Component.onCompleted: {
+        if (visible)
+            syncDrafts()
+        else
+            draftsDirty = true
+    }
 
     Timer {
         id: notesTimer
@@ -319,7 +360,7 @@ Item {
                                 visible: pane.curTags.length > 0
                                 spacing: 6
                                 Repeater {
-                                    model: pane.curTags
+                                    model: pane.visibleTags
                                     Rectangle {
                                         required property var modelData
                                         required property int index
@@ -364,6 +405,26 @@ Item {
                                             }
                                         }
                                     }
+                                }
+                                Rectangle {
+                                    visible: pane.tagsModel.length > 10
+                                    implicitWidth: moreTagLbl.implicitWidth + 14
+                                    implicitHeight: 24
+                                    radius: 12
+                                    color: moreTagHover.hovered ? theme.surfaceHover : theme.surfaceElevated
+                                    border.width: 1
+                                    border.color: theme.borderStrong
+                                    Label {
+                                        id: moreTagLbl
+                                        anchors.centerIn: parent
+                                        text: pane.tagsExpanded
+                                              ? qsTr("Show less")
+                                              : qsTr("+%1 more").arg(pane.hiddenTagCount)
+                                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                                        color: theme.accent
+                                    }
+                                    HoverHandler { id: moreTagHover; cursorShape: Qt.PointingHandCursor }
+                                    TapHandler { onTapped: pane.tagsExpanded = !pane.tagsExpanded }
                                 }
                             }
                             RowLayout {
@@ -510,9 +571,12 @@ Item {
 
                                 Image {
                                     anchors.fill: parent
-                                    source: pane.cat.coverUrl || ""
+                                    source: pane.visible ? (pane.cat.coverUrl || "") : ""
+                                    sourceSize.width: 176
+                                    sourceSize.height: 224
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
+                                    cache: true
                                     smooth: true
                                     mipmap: true
                                     visible: status === Image.Ready
@@ -648,9 +712,36 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             AppButton {
+                                objectName: "catalogIgnoreUpdateBtn"
+                                compact: true
+                                ghost: true
+                                text: qsTr("Ignore Update")
+                                onClicked: backend.ignoreLatestUpdate()
+                            }
+                            AppButton {
                                 compact: true
                                 text: qsTr("Mark Installed")
                                 onClicked: backend.markInstalledVersionCurrent()
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: pane.updateIgnored
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Ignored: %1").arg(pane.cat.ignored_version || "")
+                                elide: Text.ElideRight
+                                font.pixelSize: theme.textSize - 2
+                                color: theme.muted
+                            }
+                            AppButton {
+                                objectName: "catalogClearIgnoredUpdateBtn"
+                                compact: true
+                                ghost: true
+                                text: qsTr("Clear")
+                                onClicked: backend.clearIgnoredUpdate()
                             }
                         }
 

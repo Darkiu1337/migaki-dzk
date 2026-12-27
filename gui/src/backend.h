@@ -69,6 +69,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString logText READ logText NOTIFY logChanged)
     Q_PROPERTY(QString commandPreview READ commandPreview NOTIFY previewChanged)
     Q_PROPERTY(bool previewActive READ previewActive WRITE setPreviewActive NOTIFY previewActiveChanged)
+    Q_PROPERTY(int activeTab READ activeTab WRITE setActiveTab NOTIFY activeTabChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchChanged)
     Q_PROPERTY(QString availabilityFilter READ availabilityFilter WRITE setAvailabilityFilter NOTIFY catalogFilterChanged)
     Q_PROPERTY(QString userStatusFilter READ userStatusFilter WRITE setUserStatusFilter NOTIFY catalogFilterChanged)
@@ -158,6 +159,8 @@ public:
     QString logText() const;
     QString commandPreview() const { return m_commandPreview; }
     bool previewActive() const { return m_previewActive; }
+    int activeTab() const { return m_activeTab; }
+    void setActiveTab(int tab);
     QString searchQuery() const { return m_searchQuery; }
     QString availabilityFilter() const { return m_availabilityFilter; }
     QString userStatusFilter() const { return m_userStatusFilter; }
@@ -209,6 +212,8 @@ public:
     Q_INVOKABLE bool archiveSelectedGame(bool archived = true, bool clearPath = false);
     Q_INVOKABLE void linkFolderToSelected();
     Q_INVOKABLE bool markInstalledVersionCurrent();
+    Q_INVOKABLE bool ignoreLatestUpdate();
+    Q_INVOKABLE bool clearIgnoredUpdate();
     Q_INVOKABLE bool addCatalogSource(const QString &provider, const QString &idOrUrl,
                                         const QString &title = {}, const QString &version = {},
                                         const QString &devStatus = {});
@@ -346,6 +351,7 @@ signals:
     void logChanged();
     void previewChanged();
     void previewActiveChanged();
+    void activeTabChanged();
     void searchChanged();
     void catalogFilterChanged();
     void catalogSearchChanged();
@@ -454,6 +460,9 @@ private:
     QSet<QString> m_corruptPaths;
     QHash<QString, QByteArray> m_diskHashes;
     mutable QHash<QString, DiskFileStat> m_diskStats;
+    mutable QHash<QString, QByteArray> m_lastValidatedRaw;
+    mutable QHash<QString, DiskFileStat> m_lastValidatedStat;
+    mutable QHash<QString, qint64> m_lastBackupMs;
     QString m_lastStoreError;
     QString m_runningName;
     QString m_runningModeLabel;
@@ -538,6 +547,8 @@ private:
     QString m_commandPreview;
     bool m_previewActive = false;
     bool m_previewDirty = true;
+    int m_activeTab = 0;
+    bool m_memoryContextDirty = false;
 
     QProcess *m_gameProc = nullptr;
     QString m_runningGid;

@@ -702,6 +702,7 @@ private slots:
         const QString exeB = makeExe(gameDir.path(), "B.exe");
         FakeFilePicker picker;
         Backend backend("", cfg.path(), &picker);
+        backend.setActiveTab(2);
         QVERIFY(addGameViaBackend(backend, "Alpha", exeA));
         const QString gidA = backend.selectedGid();
         QVERIFY(addGameViaBackend(backend, "Beta", exeB));
@@ -755,6 +756,7 @@ private slots:
         const QString exeB = makeExe(gameDir.path(), "B.exe");
         FakeFilePicker picker;
         Backend backend("", cfg.path(), &picker);
+        backend.setActiveTab(2);
         QVERIFY(addGameViaBackend(backend, "Alpha", exeA));
         const QString gidA = backend.selectedGid();
         QVERIFY(addGameViaBackend(backend, "Beta", exeB));
@@ -1645,6 +1647,7 @@ private slots:
         const QString exeB = makeExe(gameDir.path(), "B.exe");
         FakeFilePicker picker;
         Backend backend("", cfg.path(), &picker);
+        backend.setActiveTab(2);
         QVERIFY(addGameViaBackend(backend, "Glossary A", exeA));
         const QString gidA = backend.selectedGid();
         QVERIFY(addGameViaBackend(backend, "Glossary B", exeB));
@@ -2769,6 +2772,46 @@ private slots:
         QCOMPARE(backend.autoEnrichNewGames(), false);
         Backend reloaded("", cfgDir.path());
         QCOMPARE(reloaded.autoEnrichNewGames(), false);
+    }
+
+    void catalogVersionParityAndIgnoreUpdate() {
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        Backend backend("", cfgDir.path());
+        backend.resetAddDraft();
+        backend.setAddDraftField("catalog_only", true);
+        backend.setAddDraftField("name", "Heart Problems");
+        backend.setAddDraftField("runner", "proton");
+        QVERIFY(backend.commitAddGame());
+
+        // False-positive version labels must not report update_available.
+        backend.updateCatalogFields({{"installed_version", "Chapter10"}, {"latest_version", "Christmas Special"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+        backend.updateCatalogFields({{"installed_version", "1.0"}, {"latest_version", "Ch. 8 v1.0 Super Gamer"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+        backend.updateCatalogFields({{"installed_version", "Chapter_1"}, {"latest_version", "Ch.1"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+        backend.updateCatalogFields({{"installed_version", "V0.5"}, {"latest_version", "v0.5 Alpha"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+        backend.updateCatalogFields({{"installed_version", "3.6.5"}, {"latest_version", "Ch.3.6.5"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+
+        // Real update flagged, dismissed via ignoreLatestUpdate without altering installed_version.
+        backend.updateCatalogFields({{"installed_version", "v1.0"}, {"latest_version", "v1.1"}});
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), true);
+        QVERIFY(backend.ignoreLatestUpdate());
+        auto cat = backend.selectedGame().value("catalog").toMap();
+        QCOMPARE(cat.value("installed_version").toString(), QString("v1.0"));
+        QCOMPARE(cat.value("ignored_version").toString(), QString("v1.1"));
+        QCOMPARE(cat.value("update_available").toBool(), false);
+
+        // Newer release breaks through ignore; clearIgnoredUpdate restores flag.
+        backend.updateCatalogField("latest_version", "v1.2");
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), true);
+        backend.updateCatalogField("latest_version", "v1.1");
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), false);
+        QVERIFY(backend.clearIgnoredUpdate());
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("update_available").toBool(), true);
     }
 };
 

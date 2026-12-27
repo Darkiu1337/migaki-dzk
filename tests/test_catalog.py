@@ -816,6 +816,108 @@ class CatalogAutoEnrichTests(unittest.TestCase):
             self.assertEqual(det_skip["engine_title"], "")
             self.assertEqual(det_skip["name_title"], "RMAWH")
 
+    def test_f95_numeric_prefixes_and_tags_plus_repair(self):
+        from core import catalog_enrich
+        # Numeric prefix IDs decoded accurately.
+        completed_item = f95zone.parse_f95_latest_item({
+            "thread_id": 7030,
+            "title": "Dark Neighborhood",
+            "version": "Ch. 8 v1.0 Super Gamer",
+            "prefixes": [13, 7, 18],
+            "tags": [30, 75, 103, 999999],
+        })
+        self.assertEqual(completed_item["dev_status"], "completed")
+        self.assertEqual(completed_item["extra"]["prefixes"], ["VN", "Ren'Py", "Completed"])
+        self.assertEqual(completed_item["tags"], ["incest", "milf", "corruption"])
+
+        abandoned_item = f95zone.parse_f95_latest_item({
+            "thread_id": 63437,
+            "title": "Heart Problems",
+            "version": "Christmas Special",
+            "prefixes": [13, 7, 22],
+            "tags": [45, "custom-tag"],
+        })
+        self.assertEqual(abandoned_item["dev_status"], "abandoned")
+        self.assertEqual(abandoned_item["tags"], ["rpg", "custom-tag"])
+
+        onhold_item = f95zone.parse_f95_latest_item({
+            "thread_id": 100,
+            "title": "Paused Game",
+            "prefixes": [20],
+            "tags": [],
+        })
+        self.assertEqual(onhold_item["dev_status"], "on_hold")
+
+        ongoing_item = f95zone.parse_f95_latest_item({
+            "thread_id": 101,
+            "title": "Active Game",
+            "prefixes": [13, 7],
+            "tags": [],
+        })
+        self.assertEqual(ongoing_item["dev_status"], "ongoing")
+
+        # Offline migration repairs previously saved numeric prefixes/tags without losing custom tags.
+        with tempfile.TemporaryDirectory() as tmp:
+            games_file = os.path.join(tmp, "games.json")
+            with mock.patch.object(paths, "GAMES_JSON", games_file):
+                store.save_games({
+                    "dark": {
+                        "name": "Dark Neighborhood",
+                        "runner": "proton",
+                        "path": "",
+                        "catalog": {
+                            "dev_status": "ongoing",
+                            "tags": ["30", "75", "999999", "my-custom"],
+                            "sources": [{
+                                "provider": "f95zone", "id": "7030",
+                                "url": "https://f95zone.to/threads/7030/",
+                                "dev_status": "ongoing",
+                                "extra": {"prefixes": ["13", "7", "18"]},
+                            }],
+                        },
+                    },
+                    "manual-override": {
+                        "name": "Custom Status",
+                        "runner": "proton",
+                        "path": "",
+                        "catalog": {
+                            "dev_status": "on_hold",
+                            "tags": [],
+                            "sources": [{
+                                "provider": "f95zone", "id": "102",
+                                "url": "https://f95zone.to/threads/102/",
+                                "dev_status": "ongoing",
+                                "extra": {"prefixes": ["13", "7", "18"]},
+                            }],
+                        },
+                    },
+                })
+                rep = catalog_enrich.repair_f95_catalog_entries()
+                self.assertEqual(rep["status_fixed"], 1)
+                self.assertEqual(rep["tags_fixed"], 1)
+                saved = store.load_games()
+                self.assertEqual(saved["dark"]["catalog"]["dev_status"], "completed")
+                self.assertEqual(saved["dark"]["catalog"]["tags"], ["incest", "milf", "my-custom"])
+                self.assertEqual(saved["dark"]["catalog"]["sources"][0]["extra"]["prefixes"], ["VN", "Ren'Py", "Completed"])
+                # Explicit manual non-ongoing status preserved on catalog.dev_status.
+                self.assertEqual(saved["manual-override"]["catalog"]["dev_status"], "on_hold")
+
+    def test_versions_differ_smart_normalization_and_ignored(self):
+        # False positives now suppressed.
+        self.assertFalse(library.versions_differ("Chapter_1", "Ch.1"))
+        self.assertFalse(library.versions_differ("3.6.5", "Ch.3.6.5"))
+        self.assertFalse(library.versions_differ("1.0", "Ch. 8 v1.0 Super Gamer"))
+        self.assertFalse(library.versions_differ("V0.5", "v0.5 Alpha"))
+        self.assertFalse(library.versions_differ("Chapter10", "Christmas Special"))
+        # Ignored version suppresses matching latest, but flags newer releases.
+        self.assertFalse(library.versions_differ("v1.0", "Christmas Special", ignored="Christmas Special"))
+        self.assertTrue(library.versions_differ("v1.0", "v1.1", ignored="Christmas Special"))
+        # Real updates still flagged.
+        self.assertTrue(library.versions_differ("v1.0", "v1.0.1"))
+        self.assertTrue(library.versions_differ("0.6b", "v0.7"))
+        self.assertTrue(library.versions_differ("21.0.0", "v21.0.0 wip.8648"))
+        self.assertTrue(library.versions_differ("v0.15.0F", "v0.15.0F HF"))
+
 
 if __name__ == "__main__":
     unittest.main()

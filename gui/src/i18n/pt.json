@@ -964,5 +964,10 @@
   "umu-managed (UMU-Proton)": "Gerenciado pelo umu (UMU-Proton)",
   "unfiltered": "sem filtros",
   "unfiltered A/B (no shaders, no overlay, no upscale)": "A/B sem filtros (sem shaders, sem overlay, sem upscale)",
-  "● Connected": "● Conectado"
+  "● Connected": "● Conectado",
+  "+%1 more": "+%1 mais",
+  "Ignore Update": "Ignorar atualização",
+  "Ignored: %1": "Ignorada: %1",
+  "Show less": "Mostrar menos",
+  "Update ignored.": "Atualização ignorada."
 }

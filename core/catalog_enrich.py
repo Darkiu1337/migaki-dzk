@@ -637,3 +637,62 @@ def enrich_games(
         "by_provider": by_provider,
         "items": items,
     }
+
+
+def repair_f95_catalog_entries() -> dict:
+    """Offline migration repairing numeric F95zone prefixes and tag IDs in games.json."""
+    stats = {"processed": 0, "status_fixed": 0, "tags_fixed": 0, "prefixes_labeled": 0, "changes": []}
+
+    def _mutate(cur_games: dict) -> None:
+        for gid, game in sorted(cur_games.items()):
+            if not isinstance(game, dict):
+                continue
+            cat = game.get("catalog")
+            if not isinstance(cat, dict):
+                continue
+            sources = cat.get("sources") or []
+            f95_sources = [s for s in sources if isinstance(s, dict) and s.get("provider") == "f95zone"]
+            if not f95_sources:
+                continue
+            stats["processed"] += 1
+            changed_fields: list[str] = []
+            derived_status = ""
+            for src in sources:
+                if not isinstance(src, dict) or src.get("provider") != "f95zone":
+                    continue
+                extra = src.get("extra") if isinstance(src.get("extra"), dict) else {}
+                raw_prefixes = extra.get("prefixes")
+                if isinstance(raw_prefixes, list) and raw_prefixes:
+                    st = f95zone._map_prefixes_to_dev_status(raw_prefixes)
+                    if st and st != "unknown" and not derived_status:
+                        derived_status = st
+                    if src.get("dev_status") in ("", "unknown", "ongoing") and st and st != src.get("dev_status"):
+                        src["dev_status"] = st
+                    labels = f95zone.resolve_f95_prefixes(raw_prefixes)
+                    if labels != raw_prefixes:
+                        extra["prefixes"] = labels
+                        src["extra"] = extra
+                        stats["prefixes_labeled"] += 1
+                        changed_fields.append("prefixes")
+
+            cur_status = str(cat.get("dev_status") or "unknown")
+            if derived_status and cur_status in ("", "unknown", "ongoing") and derived_status != cur_status:
+                cat["dev_status"] = derived_status
+                stats["status_fixed"] += 1
+                changed_fields.append(f"dev_status:{cur_status}->{derived_status}")
+
+            raw_tags = cat.get("tags")
+            if isinstance(raw_tags, list) and any(str(t).strip().isdigit() for t in raw_tags):
+                new_tags = f95zone.resolve_f95_tags(raw_tags)
+                if new_tags != raw_tags:
+                    cat["tags"] = new_tags
+                    stats["tags_fixed"] += 1
+                    changed_fields.append("tags")
+
+            if changed_fields:
+                game["catalog"] = library.normalize_catalog(cat)
+                stats["changes"].append({"gid": gid, "name": game.get("name", gid), "fields": changed_fields})
+
+    store.mutate_games(_mutate)
+    stats["ok"] = True
+    return stats

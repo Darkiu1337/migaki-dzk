@@ -29,13 +29,13 @@ CATALOG_SOURCE_FIELDS = {
     "provider", "id", "url", "title", "version", "dev_status", "synced_at", "extra",
 }
 CATALOG_STRING_FIELDS = {
-    "installed_version", "latest_version", "last_checked_at",
+    "installed_version", "latest_version", "ignored_version", "last_checked_at",
     "developer", "release_date", "updated_date", "synopsis",
     "cover", "preferred_title", "original_name", "icon_source", "added_at",
 }
 CATALOG_FIELDS = {
     "archived", "dev_status", "user_status", "installed_version",
-    "latest_version", "last_checked_at", "rating", "favorite",
+    "latest_version", "ignored_version", "last_checked_at", "rating", "favorite",
     "tags", "notes", "developer", "release_date", "updated_date",
     "synopsis", "cover", "preferred_title", "original_name", "icon_source",
     "added_at", "sources",
@@ -112,6 +112,7 @@ def default_catalog():
         "user_status": "none",
         "installed_version": "",
         "latest_version": "",
+        "ignored_version": "",
         "last_checked_at": "",
         "rating": 0,
         "favorite": "0",
@@ -173,13 +174,29 @@ def has_catalog_data(data):
 
 
 _VER_PREFIX_RE = re.compile(r"^(?:v|ver\.?|version|build|ep\.?|episode)\s*", re.IGNORECASE)
+_CH_NUM_RE = re.compile(r"\b(?:chapter|ch\.?)[\s._-]*(\d+)\b", re.IGNORECASE)
+_CH_VER_PREFIX_RE = re.compile(r"^(?:chapter|ch\.?)[\s._-]*(?=\d+\.\d+)", re.IGNORECASE)
+_EMBEDDED_VER_RE = re.compile(r"(?:^|[\s._\-])v\s*(\d+(?:\.\d+)*)(?=$|[\s._\-])", re.IGNORECASE)
+_NON_UPDATE_STAGE_RE = re.compile(
+    r"^(?:alpha|beta|public|patreon|final|full|completed?|release|super\s+gamer|"
+    r"uncensored|extended|remake|edition|demo)(?:\s+(?:alpha|beta|public|patreon|"
+    r"final|full|completed?|release|super\s+gamer|uncensored|extended|remake|edition|demo))*$",
+    re.IGNORECASE,
+)
+_SEASONAL_SPECIAL_RE = re.compile(
+    r"\b(?:christmas|xmas|halloween|valentine'?s?|easter|april\s*fool'?s?|special|"
+    r"bonus|teaser|trailer|demo|ost|soundtrack|side\s+story|extra|prologue)\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_version(version):
     raw = str(version or "").strip()
     if not raw:
         return ""
-    cleaned = _VER_PREFIX_RE.sub("", raw).strip()
+    cleaned = _CH_VER_PREFIX_RE.sub("", raw).strip()
+    cleaned = _VER_PREFIX_RE.sub("", cleaned).strip()
+    cleaned = _CH_NUM_RE.sub(r"ch.\1", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.lower()
 
@@ -196,25 +213,49 @@ def _parse_version_tuple(version):
     return tuple(parts), tail
 
 
-def versions_differ(installed, latest):
-    """True when *latest* is non-empty and differs from/is newer than *installed*."""
-    lat = normalize_version(latest)
+def versions_differ(installed, latest, ignored=""):
+    """True when *latest* is non-empty, not ignored, and newer/different from *installed*."""
+    lat_raw = str(latest or "").strip()
+    lat = normalize_version(lat_raw)
     if not lat:
         return False
-    ins = normalize_version(installed)
+    ign_raw = str(ignored or "").strip()
+    if ign_raw and (ign_raw.lower() == lat_raw.lower() or normalize_version(ign_raw) == lat):
+        return False
+    ins_raw = str(installed or "").strip()
+    ins = normalize_version(ins_raw)
     if not ins:
         return False
     if ins == lat:
         return False
+
     pt_i = _parse_version_tuple(ins)
     pt_l = _parse_version_tuple(lat)
+
+    # Pure numeric installed (e.g. "1.0") vs chapter+embedded version (e.g. "Ch. 8 v1.0 Super Gamer")
+    if pt_i and not pt_l:
+        me = _EMBEDDED_VER_RE.search(lat_raw)
+        if me:
+            pt_l = _parse_version_tuple(me.group(1))
+            if pt_l and pt_l[0] == pt_i[0] and not pt_i[1]:
+                return False
+
     if pt_i and pt_l:
         if pt_l[0] > pt_i[0]:
             return True
         if pt_l[0] < pt_i[0]:
             return False
-        # Same numeric core (e.g. 1.0 vs 1.0a): treat different non-empty tail as update
-        return pt_l[1] != pt_i[1]
+        # Same numeric core: ignore purely cosmetic stage/edition tails on latest.
+        if pt_l[1] == pt_i[1]:
+            return False
+        if not pt_i[1] and pt_l[1] and _NON_UPDATE_STAGE_RE.fullmatch(pt_l[1]):
+            return False
+        return True
+
+    # Installed has digits (version/chapter) while latest is a non-numeric seasonal/special label.
+    if re.search(r"\d", ins) and not re.search(r"\d", lat) and _SEASONAL_SPECIAL_RE.search(lat):
+        return False
+
     return True
 
 
