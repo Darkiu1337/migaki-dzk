@@ -16,6 +16,7 @@ Item {
     property var doctorDialog: null
     property var promptDialog: null
     property var deleteDialog: null
+    property var archiveDialog: null
     property var helpDialog: null
     property var unrenDialog: null
     property var rpgLiveEditorDialog: null
@@ -29,6 +30,7 @@ Item {
                                     || Boolean(helpDialog && helpDialog.visible)
                                     || Boolean(promptDialog && promptDialog.visible)
                                     || Boolean(deleteDialog && deleteDialog.visible)
+                                    || Boolean(archiveDialog && archiveDialog.visible)
                                     || Boolean(unrenDialog && unrenDialog.visible)
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
@@ -97,6 +99,10 @@ Item {
         const d = ensureInlineDialog("deleteDialog", deleteComponent)
         if (d) d.open()
     }
+    function openArchiveConfirm() {
+        const d = ensureInlineDialog("archiveDialog", archiveComponent)
+        if (d) d.open()
+    }
     function openUnren() {
         const d = ensureDialog("unrenDialog", unrenComponent)
         if (d) d.open()
@@ -113,6 +119,7 @@ Item {
         if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
         if (catalogSearchDialog && catalogSearchDialog.visible) { catalogSearchDialog.close(); return }
         if (deleteDialog && deleteDialog.visible) { deleteDialog.close(); return }
+        if (archiveDialog && archiveDialog.visible) { archiveDialog.close(); return }
         if (rpgLiveEditorDialog && rpgLiveEditorDialog.visible) { rpgLiveEditorDialog.close(); return }
         if (rpgDecrypterDialog && rpgDecrypterDialog.visible) { rpgDecrypterDialog.close(); return }
         if (unrenDialog && unrenDialog.visible) { unrenDialog.close(); return }
@@ -1181,7 +1188,11 @@ Item {
         Dialog {
         id: deleteDialog
         objectName: "deleteDialog"
-        width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
+        readonly property bool curArchived: Boolean(backend.selectedGame.catalog && backend.selectedGame.catalog.archived === "1")
+        readonly property bool hasFiles: Boolean(backend.selectedGame.hasLocalFolder)
+        readonly property string folderPath: backend.selectedGame.gameFolder || ""
+        readonly property bool isThisRunning: backend.running && backend.runningGid === backend.selectedGid
+        width: Math.min(480, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
         anchors.centerIn: Overlay.overlay
         modal: true
         focus: true
@@ -1220,40 +1231,190 @@ Item {
                 wrapMode: Text.Wrap
                 font.pixelSize: theme.textSize
                 text: deleteDialog.visible
-                      ? qsTr("Remove \"%1\" from your library? Game files on disk are not deleted.")
-                            .arg(backend.selectedGame.name || "")
+                      ? (deleteDialog.curArchived
+                         ? qsTr("Permanently remove \"%1\" from your library? This cannot be undone.")
+                               .arg(backend.selectedGame.name || "")
+                         : qsTr("Remove \"%1\" from your installed games? It will be moved to your Archive.")
+                               .arg(backend.selectedGame.name || ""))
                       : ""
                 color: theme.foreground
             }
 
-            RowLayout {
+            Rectangle {
+                visible: deleteDialog.hasFiles && deleteDialog.folderPath.length > 0
                 Layout.fillWidth: true
+                implicitHeight: deleteFolderLbl.implicitHeight + 12
+                radius: theme.controlRadius
+                color: theme.surfaceRecessed
+                border.width: 1
+                border.color: theme.borderSubtle
+
+                Label {
+                    id: deleteFolderLbl
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    elide: Text.ElideMiddle
+                    font.family: theme.monoFont
+                    font.pixelSize: theme.textSize - 2
+                    color: theme.textSecondary
+                    text: deleteDialog.folderPath
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                layoutDirection: Qt.RightToLeft
                 spacing: 6
-                Item { Layout.fillWidth: true }
+
+                AppButton {
+                    objectName: "deleteWithFilesButton"
+                    visible: deleteDialog.hasFiles
+                    enabled: !deleteDialog.isThisRunning
+                    danger: true
+                    iconName: "trash"
+                    text: qsTr("Remove & Trash Files")
+                    tooltip: deleteDialog.isThisRunning
+                             ? qsTr("Stop the running game before removing its files.")
+                             : ""
+                    onClicked: {
+                        if (deleteDialog.curArchived)
+                            backend.trashAndRemoveSelectedGame()
+                        else
+                            backend.trashAndArchiveSelectedGame()
+                        deleteDialog.close()
+                    }
+                }
+                AppButton {
+                    objectName: "deleteConfirmButton"
+                    danger: deleteDialog.curArchived
+                    text: deleteDialog.curArchived ? qsTr("Remove Permanently") : qsTr("Remove")
+                    onClicked: {
+                        if (deleteDialog.curArchived) {
+                            if (backend.removeSelectedGame())
+                                deleteDialog.close()
+                        } else {
+                            if (backend.archiveSelectedGame(true, false))
+                                deleteDialog.close()
+                        }
+                    }
+                }
                 AppButton {
                     id: deleteCancelButton
                     objectName: "deleteCancelButton"
                     text: qsTr("Cancel")
                     onClicked: deleteDialog.close()
                 }
+            }
+        }
+        }
+    }
+
+    // --- Archive Confirmation ---
+    Component {
+        id: archiveComponent
+        Dialog {
+        id: archiveDialog
+        objectName: "archiveDialog"
+        readonly property string folderPath: backend.selectedGame.gameFolder || ""
+        readonly property bool isThisRunning: backend.running && backend.runningGid === backend.selectedGid
+        width: Math.min(480, (Overlay.overlay ? Overlay.overlay.width : 700) - 40)
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        padding: 22
+        implicitHeight: archiveCol.implicitHeight + topPadding + bottomPadding
+        height: implicitHeight
+        Material.roundedScale: theme.panelRadius
+        Overlay.modal: Rectangle { color: theme.scrim }
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 80; easing.type: Easing.OutCubic } }
+        exit: Transition { NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 55 } }
+        background: Rectangle {
+            color: theme.surface
+            border.width: 1
+            border.color: theme.borderStrong
+            radius: theme.panelRadius
+            clip: true
+        }
+        onOpened: Qt.callLater(function() { archiveCancelButton.forceActiveFocus() })
+
+        ColumnLayout {
+            id: archiveCol
+            width: archiveDialog.availableWidth
+            spacing: 14
+            LayoutMirroring.enabled: dialogs.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                text: qsTr("Archive Game")
+                font.pixelSize: theme.textSize + 3
+                font.weight: Font.DemiBold
+                color: theme.foreground
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: theme.textSize
+                text: archiveDialog.visible
+                      ? qsTr("Move \"%1\" to your Archive? Your catalog notes, ratings, and sources will be preserved. Do you also want to move the game files to Trash?")
+                            .arg(backend.selectedGame.name || "")
+                      : ""
+                color: theme.foreground
+            }
+
+            Rectangle {
+                visible: archiveDialog.folderPath.length > 0
+                Layout.fillWidth: true
+                implicitHeight: archiveFolderLbl.implicitHeight + 12
+                radius: theme.controlRadius
+                color: theme.surfaceRecessed
+                border.width: 1
+                border.color: theme.borderSubtle
+
+                Label {
+                    id: archiveFolderLbl
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    elide: Text.ElideMiddle
+                    font.family: theme.monoFont
+                    font.pixelSize: theme.textSize - 2
+                    color: theme.textSecondary
+                    text: archiveDialog.folderPath
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                layoutDirection: Qt.RightToLeft
+                spacing: 6
+
                 AppButton {
-                    objectName: "deleteArchiveButton"
-                    iconName: "archive"
-                    visible: !(backend.selectedGame.catalog && backend.selectedGame.catalog.archived === "1")
-                    text: qsTr("Archive")
+                    objectName: "archiveTrashFilesButton"
+                    enabled: !archiveDialog.isThisRunning
+                    danger: true
+                    iconName: "trash"
+                    text: qsTr("Archive & Trash Files")
+                    tooltip: archiveDialog.isThisRunning
+                             ? qsTr("Stop the running game before removing its files.")
+                             : ""
                     onClicked: {
-                        if (backend.archiveSelectedGame(true, false))
-                            deleteDialog.close()
+                        backend.trashAndArchiveSelectedGame()
+                        archiveDialog.close()
                     }
                 }
                 AppButton {
-                    objectName: "deleteConfirmButton"
-                    danger: true
-                    text: qsTr("Remove")
+                    objectName: "archiveKeepFilesButton"
+                    text: qsTr("Keep Files")
                     onClicked: {
-                        if (backend.removeSelectedGame())
-                            deleteDialog.close()
+                        if (backend.archiveSelectedGame(true, false))
+                            archiveDialog.close()
                     }
+                }
+                AppButton {
+                    id: archiveCancelButton
+                    objectName: "archiveCancelButton"
+                    text: qsTr("Cancel")
+                    onClicked: archiveDialog.close()
                 }
             }
         }

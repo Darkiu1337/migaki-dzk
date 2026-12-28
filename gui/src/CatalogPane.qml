@@ -24,6 +24,7 @@ Item {
     property bool loadingFields: false
 
     signal openSearchRequested(string initialQuery)
+    signal archiveRequested()
 
     readonly property bool isArchived: Boolean(cat && cat.archived === "1")
     readonly property bool updateAvailable: Boolean(cat && cat.update_available)
@@ -218,7 +219,14 @@ Item {
                     iconName: "archive"
                     enabled: Boolean(pane.curGame.gid)
                     text: pane.isArchived ? qsTr("Link Folder…") : qsTr("Archive")
-                    onClicked: pane.isArchived ? backend.linkFolderToSelected() : backend.archiveSelectedGame(true, false)
+                    onClicked: {
+                        if (pane.isArchived)
+                            backend.linkFolderToSelected()
+                        else if (pane.curGame.hasLocalFolder)
+                            pane.archiveRequested()
+                        else
+                            backend.archiveSelectedGame(true, false)
+                    }
                 }
             }
 

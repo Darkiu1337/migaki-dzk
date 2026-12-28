@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QEventLoopLocker>
+#include <QFile>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
@@ -188,6 +189,8 @@ public:
     Q_INVOKABLE bool updateCatalogFields(const QVariantMap &fields);
     bool updateCatalogFieldsForGid(const QString &gid, const QVariantMap &fields);
     Q_INVOKABLE bool archiveSelectedGame(bool archived = true, bool clearPath = false);
+    Q_INVOKABLE void trashAndArchiveSelectedGame();
+    Q_INVOKABLE void trashAndRemoveSelectedGame();
     Q_INVOKABLE void linkFolderToSelected();
     Q_INVOKABLE bool markInstalledVersionCurrent();
     Q_INVOKABLE bool ignoreLatestUpdate();
@@ -395,6 +398,8 @@ private:
     void runCoreJsonWithStdin(const QStringList &args, const QString &stdinData, JsonCallback cb);
     void probeSystemAsync();
     void fetchMissingIcons();
+    void pumpIconQueue();
+    void closeActiveLogFile();
     void enqueueAutoEnrichGids(const QStringList &gids, bool showSingleToast = false);
     void drainPendingAutoEnrich();
     void scheduleSelectionRefresh();
@@ -415,6 +420,7 @@ private:
     bool m_demoMode = false;
     QFileSystemWatcher *m_watcher = nullptr;
     QFileSystemWatcher *m_gameDirWatcher = nullptr;
+    QSet<QString> m_dirtyGameDirs;
     QTimer m_gameDirCheckTimer;
     QTimer m_reloadDebounce;
     qint64 m_saveGuardUntil = 0;
@@ -526,6 +532,9 @@ private:
     QTimer m_iconNotifyTimer;
     QTimer m_logFlushTimer;
 
+    void trashSelectedFolderThen(bool permanentDelete);
+    bool archiveGameById(const QString &gid, bool archived, bool clearPath, const QString &customToast = {});
+    bool removeGameById(const QString &gid, const QString &customToast = {});
     void refreshUpgradeMatchForDraft(const QString &target, const QString &runner);
     void runNextScanUpgradeTask(const QList<QStringList> &tasks, int idx, int upgradedCount,
                                 int savesCopied, int trashedCount, const QStringList &warnings,
@@ -550,6 +559,15 @@ private:
     QString m_scanUpscale = "0";
     int m_scanRequestId = 0;
     QSet<QString> m_iconAttempted;
+    QStringList m_iconQueue;
+    int m_iconInFlight = 0;
+    QSet<QString> m_toolsInFlight;
+    QSet<QString> m_upscaleInFlight;
+    QSet<QString> m_trashingGids;
+    QFile m_activeLogFile;
+    QString m_activeLogGid;
+    QString m_activeLogPath;
+    qint64 m_activeLogSize = 0;
     mutable QHash<QString, QPair<QString, bool>> m_missingCache;
     mutable QString m_ensuredLogDir;
 };

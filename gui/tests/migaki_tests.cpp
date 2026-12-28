@@ -2683,6 +2683,189 @@ private slots:
         QCOMPARE(backend.selectedGame().value("path").toString(), v05Dir);
         QCOMPARE(backend.selectedGame().value("catalog").toMap().value("archived").toString(), QString("0"));
     }
+
+    void gameListModelSingleMoveAndRpgSnapshotDedup() {
+        // Single-row move emits rowsMoved without modelReset.
+        GameListModel model;
+        auto makeRow = [](const QString &gid, const QString &name) {
+            GameRow r;
+            r.gid = gid;
+            r.name = name;
+            r.nameLower = name.toLower();
+            return r;
+        };
+        model.sync({makeRow("a", "A"), makeRow("b", "B"), makeRow("c", "C")});
+        QSignalSpy moveSpy(&model, &QAbstractItemModel::rowsMoved);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        model.sync({makeRow("b", "B"), makeRow("c", "C"), makeRow("a", "A")});
+        QCOMPARE(moveSpy.count(), 1);
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.gidAt(0), QString("b"));
+        QCOMPARE(model.gidAt(2), QString("a"));
+
+        // Identical second RpgEditorServer snapshot emits zero redundant notify signals.
+        EnvGuard tokenGuard("MIGAKI_LIVE_EDITOR_TOKEN");
+        tokenGuard.set("test-token-dedup-1234567890");
+        RpgEditorServer server;
+        QVERIFY(server.start(0));
+        QTcpSocket client;
+        client.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(server.port()));
+        QVERIFY(client.waitForConnected(2000));
+        client.write(
+            "GET /?token=test-token-dedup-1234567890 HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n");
+        client.flush();
+        QTRY_VERIFY_WITH_TIMEOUT(server.connected(), 2000);
+        auto makeMasked = [](const QByteArray &payload) {
+            QByteArray frame;
+            frame.append(static_cast<char>(0x81));
+            const quint64 len = static_cast<quint64>(payload.size());
+            if (len < 126) {
+                frame.append(static_cast<char>(0x80 | len));
+            } else {
+                frame.append(static_cast<char>(0x80 | 126));
+                frame.append(static_cast<char>((len >> 8) & 0xFF));
+                frame.append(static_cast<char>(len & 0xFF));
+            }
+            const unsigned char mask[4] = {0x11, 0x22, 0x33, 0x44};
+            frame.append(reinterpret_cast<const char *>(mask), 4);
+            for (qsizetype i = 0; i < payload.size(); ++i)
+                frame.append(static_cast<char>(static_cast<unsigned char>(payload[i]) ^ mask[i & 3]));
+            return frame;
+        };
+        const QByteArray snap = R"({"type":"snapshot","ready":true,"engine":"MZ","gameTitle":"T","inBattle":false,"gold":50,"mapId":1,"mapName":"Town","playerX":2,"playerY":3,"party":[{"id":1,"name":"Hero"}],"enemies":[],"cheats":{"godMode":false}})";
+        client.write(makeMasked(snap));
+        client.flush();
+        QTRY_COMPARE_WITH_TIMEOUT(server.gold(), 50, 2000);
+        QSignalSpy snapSpy(&server, &RpgEditorServer::snapshotChanged);
+        QSignalSpy partySpy(&server, &RpgEditorServer::partyChanged);
+        QSignalSpy enemiesSpy(&server, &RpgEditorServer::enemiesChanged);
+        QSignalSpy cheatsSpy(&server, &RpgEditorServer::cheatsChanged);
+        client.write(makeMasked(snap));
+        client.flush();
+        QTest::qWait(80);
+        QCOMPARE(snapSpy.count(), 0);
+        QCOMPARE(partySpy.count(), 0);
+        QCOMPARE(enemiesSpy.count(), 0);
+        QCOMPARE(cheatsSpy.count(), 0);
+    }
+
+    void removeAndArchiveDialogFlows() {
+        QTemporaryDir cfgDir;
+        QTemporaryDir gameRoot;
+        QTemporaryDir xdgData;
+        QVERIFY(cfgDir.isValid() && gameRoot.isValid() && xdgData.isValid());
+        EnvGuard xdgGuard("XDG_DATA_HOME");
+        xdgGuard.set(xdgData.path().toUtf8());
+        // Force core's _freedesktop_trash_move fallback so we never touch the user's Trash.
+        EnvGuard pathGuard("PATH");
+        const QString origPath = qEnvironmentVariable("PATH");
+        QTemporaryDir emptyBin;
+        QVERIFY(emptyBin.isValid());
+        const QString pyPath = QStandardPaths::findExecutable("python3");
+        QVERIFY(!pyPath.isEmpty());
+        QFile::link(pyPath, emptyBin.path() + "/python3");
+        pathGuard.set(emptyBin.path().toUtf8());
+
+        const QString folder1 = gameRoot.path() + "/AlphaRPG";
+        const QString folder2 = gameRoot.path() + "/BetaRPG";
+        const QString folder3 = gameRoot.path() + "/GammaRPG";
+        for (const QString &f : {folder1, folder2, folder3}) {
+            QVERIFY(QDir().mkpath(f));
+            QVERIFY(writeTextFile(f + "/index.html", "<html></html>"));
+        }
+
+        const QString langFile = cfgDir.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "en\n"));
+        FakeFilePicker picker;
+        Backend backend("", cfgDir.path(), &picker);
+        auto addRpg = [&](const QString &name, const QString &dir) {
+            backend.resetAddDraft();
+            backend.setAddDraftField("name", name);
+            backend.setAddDraftField("runner", "rpgmaker");
+            backend.setAddDraftField("path", dir);
+            return backend.commitAddGame();
+        };
+        QVERIFY(addRpg("Alpha", folder1));
+        const QString gid1 = backend.selectedGid();
+        QVERIFY(addRpg("Beta", folder2));
+        const QString gid2 = backend.selectedGid();
+        QVERIFY(addRpg("Gamma", folder3));
+        const QString gid3 = backend.selectedGid();
+
+        Theme theme(cfgDir.path());
+        Translator translator(langFile);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        auto *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+
+        // 1. Installed game Remove dialog: no separate Archive button; Remove archives and keeps files.
+        backend.selectGame(gid1);
+        QVERIFY(backend.selectedGame().value("hasLocalFolder").toBool());
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openDeleteConfirm"));
+        QObject *delDlg = win->findChild<QObject *>("deleteDialog");
+        QVERIFY(delDlg != nullptr);
+        QTRY_VERIFY(delDlg->property("visible").toBool());
+        QVERIFY(win->findChild<QQuickItem *>("deleteArchiveButton") == nullptr);
+        auto *delConfirm = win->findChild<QQuickItem *>("deleteConfirmButton");
+        auto *delWithFiles = win->findChild<QQuickItem *>("deleteWithFilesButton");
+        QVERIFY(delConfirm != nullptr && delWithFiles != nullptr);
+        QVERIFY(delWithFiles->isVisible());
+        QCOMPARE(delConfirm->property("text").toString(), QString("Remove"));
+        QVERIFY(QMetaObject::invokeMethod(delConfirm, "clicked"));
+        QTRY_VERIFY(!delDlg->property("visible").toBool());
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("archived").toString(), QString("1"));
+        QVERIFY(QDir(folder1).exists());
+
+        // 2. Archived game Remove dialog: Remove Permanently deletes the library entry.
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openDeleteConfirm"));
+        QTRY_VERIFY(delDlg->property("visible").toBool());
+        QCOMPARE(delConfirm->property("text").toString(), QString("Remove Permanently"));
+        QVERIFY(QMetaObject::invokeMethod(delConfirm, "clicked"));
+        QTRY_VERIFY(!delDlg->property("visible").toBool());
+        QVERIFY(backend.selectedGid() != gid1);
+
+        // 3. Remove & Trash Files on installed game moves folder to Trash and archives with cleared path.
+        backend.selectGame(gid2);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openDeleteConfirm"));
+        QTRY_VERIFY(delDlg->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(delWithFiles, "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(!QDir(folder2).exists(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.selectedGame().value("catalog").toMap().value("archived").toString(),
+            QString("1"), 5000);
+        QCOMPARE(backend.selectedGame().value("path").toString(), QString());
+
+        // 4. Archive dialog (CatalogPane prompt when files exist): Archive & Trash Files works.
+        backend.selectGame(gid3);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openArchiveConfirm"));
+        QObject *archDlg = win->findChild<QObject *>("archiveDialog");
+        QVERIFY(archDlg != nullptr);
+        QTRY_VERIFY(archDlg->property("visible").toBool());
+        auto *archKeep = win->findChild<QQuickItem *>("archiveKeepFilesButton");
+        auto *archTrash = win->findChild<QQuickItem *>("archiveTrashFilesButton");
+        QVERIFY(archKeep != nullptr && archTrash != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(archTrash, "clicked"));
+        QTRY_VERIFY_WITH_TIMEOUT(!QDir(folder3).exists(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(
+            backend.selectedGame().value("catalog").toMap().value("archived").toString(),
+            QString("1"), 5000);
+        QCOMPARE(backend.selectedGame().value("path").toString(), QString());
+        QVERIFY(QDir(xdgData.path() + "/Trash/files").exists());
+        Q_UNUSED(origPath);
+    }
 };
 
 QTEST_MAIN(MigakiTests)

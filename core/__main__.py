@@ -10,7 +10,6 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import os
 import sys
@@ -147,7 +146,8 @@ def _set(args):
             return
         candidate = dict(games[args.gid])
         candidate[args.field] = value
-        reason = library.validate_entry(candidate, games=games, gid=args.gid)
+        check_dups = games if args.field == "path" else None
+        reason = library.validate_entry(candidate, games=check_dups, gid=args.gid)
         if reason:
             result["error"] = reason
             return
@@ -239,6 +239,7 @@ def _trash_folder(args):
         args.old_folder,
         new_folder=args.new_folder or args.migrate_saves_to or "",
         games=store.load_games(),
+        skip_gids=set(args.skip_gid) if args.skip_gid else None,
         protected_dirs=args.protected_dir or None,
     )
     res["saves_copied"] = saves_copied
@@ -372,8 +373,19 @@ def _tools_status(args):
     }
     root = det.get("root") or (path if os.path.isdir(path) else os.path.dirname(path))
     if det.get("supports_rpgmaker_tools") and root:
-        updated_plugins = tools_rpgmaker.sync_installed_plugins(root, game_id=gid)
-        rpg = tools_rpgmaker.status(root, game_id=gid)
+        js_dir = tools_rpgmaker.find_js_dir(root)
+        plugins_text = None
+        if js_dir is not None:
+            try:
+                plugins_text, _enc, _bom = tools_rpgmaker._read_plugins_text(js_dir / "plugins.js")
+            except OSError:
+                plugins_text = ""
+        updated_plugins = tools_rpgmaker.sync_installed_plugins(
+            root, game_id=gid, js_dir=js_dir, plugins_text=plugins_text,
+        )
+        rpg = tools_rpgmaker.status(
+            root, game_id=gid, js_dir=js_dir, plugins_text=plugins_text,
+        )
         rpg["updated_plugins"] = updated_plugins
         rpg["decrypter"] = tools_rpgmaker_decrypt.scan_game(root)
     else:
@@ -568,7 +580,7 @@ def _catalog_set(args):
         cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
         cat[args.field] = val
         cand["catalog"] = library.normalize_catalog(cat)
-        err = library.validate_entry(cand, games=games, gid=args.gid)
+        err = library.validate_entry(cand, games=None, gid=args.gid)
         if err:
             result["error"] = err
             return
@@ -837,8 +849,10 @@ def _worker(_args):
             _TLS.capture = None
             _TLS.stdin_data = None
 
+    import concurrent.futures
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as local_pool, \
-         concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool:
+         concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool, \
+         concurrent.futures.ThreadPoolExecutor(max_workers=2) as icon_pool:
         futures: set[concurrent.futures.Future] = set()
         for raw_line in sys.stdin:
             line = raw_line.strip()
@@ -857,7 +871,13 @@ def _worker(_args):
             stdin_data = req.get("stdin")
             if stdin_data is not None:
                 stdin_data = str(stdin_data)
-            pool = net_pool if (str_argv and str_argv[0] in _NET_SUBCOMMANDS) else local_pool
+            cmd = str_argv[0] if str_argv else ""
+            if cmd == "icon":
+                pool = icon_pool
+            elif cmd in _NET_SUBCOMMANDS:
+                pool = net_pool
+            else:
+                pool = local_pool
             fut = pool.submit(_handle, req_id, str_argv, stdin_data)
             futures.add(fut)
             futures = {f for f in futures if not f.done()}
@@ -951,6 +971,7 @@ def build_parser():
     p.add_argument("--old-runner", default="")
     p.add_argument("--new-runner", default="")
     p.add_argument("--gid", default="game")
+    p.add_argument("--skip-gid", action="append", default=[])
     p.add_argument("--protected-dir", action="append", default=[])
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_trash_folder)
@@ -1134,13 +1155,15 @@ def build_parser():
 
 
 def main():
-    from . import store
     args = build_parser().parse_args()
     try:
         return args.fn(args)
-    except (store.StoreError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    except Exception as exc:
+        _store = sys.modules.get("core.store")
+        if isinstance(exc, ValueError) or (_store is not None and isinstance(exc, _store.StoreError)):
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        raise
 
 
 if __name__ == "__main__":

@@ -56,17 +56,25 @@ ApplicationWindow {
 
     function closeMemoryPopout() {
         memoryPopoutOpen = false
-        if (memoryPopoutWindow)
-            memoryPopoutWindow.hide()
-        if (backend.memoryScanner)
+        if (memoryPopoutWindow) {
+            memoryPopoutWindow.destroy()
+            memoryPopoutWindow = null
+        }
+        if (backend.memoryScanner) {
             backend.memoryScanner.refreshActive = (activeTab === 4)
+            if (activeTab !== 4)
+                backend.memoryScanner.hexViewVisible = false
+        }
     }
 
     onActiveTabChanged: {
         backend.activeTab = activeTab
         backend.previewActive = (activeTab === 3)
-        if (backend.memoryScanner)
+        if (backend.memoryScanner) {
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
+            if (activeTab !== 4 && !memoryPopoutOpen)
+                backend.memoryScanner.hexViewVisible = false
+        }
         Qt.callLater(function() {
             if (!tabStripFlick || !tabRow || tabStripFlick.contentWidth <= tabStripFlick.width)
                 return
@@ -88,8 +96,11 @@ ApplicationWindow {
     Component.onCompleted: {
         backend.activeTab = activeTab
         backend.previewActive = (activeTab === 3)
-        if (backend.memoryScanner)
+        if (backend.memoryScanner) {
             backend.memoryScanner.refreshActive = (activeTab === 4 || memoryPopoutOpen)
+            if (activeTab !== 4 && !memoryPopoutOpen)
+                backend.memoryScanner.hexViewVisible = false
+        }
     }
 
     // Preload secondary tabs asynchronously after first frame so tab switching
@@ -2682,7 +2693,14 @@ ApplicationWindow {
                                                         font.pixelSize: theme.textSize - 1
                                                         color: theme.foreground
                                                     }
+                                                    Timer {
+                                                        id: logSearchDebounce
+                                                        interval: 80
+                                                        repeat: false
+                                                        onTriggered: win.logSearch = logSearchField.text
+                                                    }
                                                     AppTextField {
+                                                        id: logSearchField
                                                         objectName: "logSearchField"
                                                         Layout.fillWidth: true
                                                         Layout.minimumWidth: 80
@@ -2690,7 +2708,7 @@ ApplicationWindow {
                                                         implicitHeight: 30
                                                         placeholderText: qsTr("Search log…")
                                                         text: win.logSearch
-                                                        onTextEdited: win.logSearch = text
+                                                        onTextEdited: logSearchDebounce.restart()
                                                     }
                                                     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                                 }
@@ -2787,32 +2805,30 @@ ApplicationWindow {
                             // =================================================
                             // TAB 4: Memory Scanner & Cheat Table (lazy-loaded)
                             // =================================================
-                            Loader {
-                                active: win.activeTab === 4 || win.preloadTabs
-                                asynchronous: win.activeTab !== 4
-                                sourceComponent: Component {
-                                    Item {
+                            Item {
+                                Loader {
+                                    anchors.fill: parent
+                                    active: win.activeTab === 4 && !win.memoryPopoutOpen
+                                    sourceComponent: Component {
                                         MemoryScannerPane {
-                                            anchors.fill: parent
-                                            visible: !win.memoryPopoutOpen
                                             onPopOutRequested: win.openMemoryPopout()
                                         }
-                                        ColumnLayout {
-                                            anchors.centerIn: parent
-                                            visible: win.memoryPopoutOpen
-                                            spacing: 10
-                                            Label {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                text: qsTr("Memory Scanner is open in a separate window.")
-                                                color: theme.muted
-                                            }
-                                            AppButton {
-                                                Layout.alignment: Qt.AlignHCenter
-                                                primary: true
-                                                text: qsTr("Dock Back Here")
-                                                onClicked: win.closeMemoryPopout()
-                                            }
-                                        }
+                                    }
+                                }
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    visible: win.memoryPopoutOpen
+                                    spacing: 10
+                                    Label {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        text: qsTr("Memory Scanner is open in a separate window.")
+                                        color: theme.muted
+                                    }
+                                    AppButton {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        primary: true
+                                        text: qsTr("Dock Back Here")
+                                        onClicked: win.closeMemoryPopout()
                                     }
                                 }
                             }
@@ -2828,6 +2844,7 @@ ApplicationWindow {
                                         onOpenSearchRequested: function(initialQuery) {
                                             dialogs.openCatalogSearch(initialQuery)
                                         }
+                                        onArchiveRequested: dialogs.openArchiveConfirm()
                                     }
                                 }
                             }

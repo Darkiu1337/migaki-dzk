@@ -337,6 +337,73 @@ class UpgradeIntegrationTests(unittest.TestCase):
         self.assertIn("mysummerjob-0-6b-pc", up_by_gid)
         self.assertEqual(up_by_gid["mysummerjob-0-6b-pc"]["merge_remove_gid"], "mysummerjob-0-7-pc")
 
+    def test_build_library_index_matches_linear_match_existing_game(self):
+        new_mv = self._make_rpgmaker_mv("Village Tale v0.4")
+        old_mv = self._make_rpgmaker_mv("Village Tale v0.3")
+        games = {
+            "g-alpha": {
+                "name": "Alpha",
+                "runner": "proton",
+                "path": str(self.parent / "alpha" / "Game.exe"),
+                "catalog": {"sources": [{"provider": "dlsite", "id": "RJ123456"}]},
+            },
+            "g-village": {
+                "name": "Village Tale",
+                "runner": "rpgmaker",
+                "path": str(old_mv),
+                "catalog": {"installed_version": "0.3"},
+            },
+        }
+        lib_index = upgrade.build_library_index(games)
+        linear = upgrade.match_existing_game(str(new_mv), runner="rpgmaker", name="Village Tale v0.4", games=games)
+        indexed = upgrade.match_existing_game(
+            str(new_mv), runner="rpgmaker", name="Village Tale v0.4",
+            games=games, library_index=lib_index,
+        )
+        self.assertEqual(indexed, linear)
+        self.assertTrue(indexed["matched"])
+        self.assertEqual(indexed["gid"], "g-village")
+
+    def test_trash_folder_cli_skip_gid(self):
+        import json
+        import subprocess
+        import sys
+        # Put a deep folder (>=3 parts) inside self.parent so safety checks pass.
+        shared = self._make_rpgmaker_mv("SharedGame")
+        single = self._make_rpgmaker_mv("SingleGame")
+        games_file = self.tmp / "games.json"
+        games_file.write_text(json.dumps({
+            "games": {
+                "g-shared-1": {"name": "Shared 1", "runner": "rpgmaker", "path": str(shared)},
+                "g-shared-2": {"name": "Shared 2", "runner": "rpgmaker", "path": str(shared)},
+                "g-single": {"name": "Single", "runner": "rpgmaker", "path": str(single)},
+            }
+        }), encoding="utf-8")
+        xdg_data = self.tmp / "xdg-data"
+        xdg_data.mkdir()
+        env = dict(
+            os.environ,
+            MIGAKI_GAMES_JSON=str(games_file),
+            XDG_DATA_HOME=str(xdg_data),
+            PATH="/nonexistent-trash-bin",
+        )
+        # Skipping only one of two games sharing the folder must still refuse.
+        res_block = subprocess.run(
+            [sys.executable, "-m", "core", "trash-folder", str(shared), "--skip-gid", "g-shared-1", "--json"],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertNotEqual(res_block.returncode, 0)
+        self.assertTrue(shared.is_dir())
+        # Skipping the sole owning game succeeds and moves it to the isolated XDG Trash.
+        res_ok = subprocess.run(
+            [sys.executable, "-m", "core", "trash-folder", str(single), "--skip-gid", "g-single", "--json"],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        self.assertTrue(json.loads(res_ok.stdout)["ok"])
+        self.assertFalse(single.exists())
+        self.assertTrue((xdg_data / "Trash" / "files").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
