@@ -308,34 +308,63 @@ def scan_game(
 
     safe_sub = sanitize_output_subdir(output_subdir)
     out_dir = game_root / safe_sub
+    resolved_skip = os.path.realpath(str(out_dir))
+    skip_name = out_dir.name
 
     buckets: dict[str, dict] = {}
     sample_png: Path | None = None
     total_img = 0
     total_aud = 0
 
-    for fpath, rel_folder, is_img in _iter_encrypted_files(asset_root, skip_dir=out_dir):
-        if is_img and sample_png is None:
-            sample_png = fpath
-        if is_img:
-            total_img += 1
-        else:
-            total_aud += 1
-        row = buckets.get(rel_folder)
-        if row is None:
-            cat = "img" if (is_img or rel_folder.startswith("img")) else "audio"
-            row = buckets[rel_folder] = {
-                "path": rel_folder,
-                "category": cat,
-                "image_count": 0,
-                "audio_count": 0,
-                "total_count": 0,
-            }
-        if is_img:
-            row["image_count"] += 1
-        else:
-            row["audio_count"] += 1
-        row["total_count"] += 1
+    stack: list[tuple[str, str]] = [(str(asset_root), ".")]
+    while stack:
+        dir_str, rel_folder = stack.pop()
+        try:
+            with os.scandir(dir_str) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        if name == skip_name and os.path.realpath(entry.path) == resolved_skip:
+                            continue
+                        sub_rel = name if rel_folder == "." else f"{rel_folder}/{name}"
+                        stack.append((entry.path, sub_rel))
+                        continue
+                    dot = name.rfind(".")
+                    if dot == -1:
+                        continue
+                    ext = name[dot:].lower()
+                    if ext not in ALL_EXT_MAP:
+                        continue
+                    is_img = ext in IMAGE_EXT_MAP
+                    if is_img and sample_png is None:
+                        sample_png = Path(entry.path)
+                    if is_img:
+                        total_img += 1
+                    else:
+                        total_aud += 1
+                    row = buckets.get(rel_folder)
+                    if row is None:
+                        cat = "img" if (is_img or rel_folder.startswith("img")) else "audio"
+                        row = buckets[rel_folder] = {
+                            "path": rel_folder,
+                            "category": cat,
+                            "image_count": 0,
+                            "audio_count": 0,
+                            "total_count": 0,
+                        }
+                    if is_img:
+                        row["image_count"] += 1
+                    else:
+                        row["audio_count"] += 1
+                    row["total_count"] += 1
+        except OSError:
+            continue
 
     key, source = detect_encryption_key(asset_root, sample_png=sample_png)
 
@@ -391,15 +420,54 @@ def decrypt_folders(
     # Collect matching files first so we can also auto-recover the key if needed.
     matched: list[tuple[Path, str, bool]] = []
     sample_png: Path | None = None
-    for fpath, rel_folder, is_img in _iter_encrypted_files(asset_root, skip_dir=out_dir):
-        if is_img and sample_png is None:
-            sample_png = fpath
-        if images_only and not is_img:
-            continue
-        norm_rel = rel_folder.strip("/")
-        if selected_set and norm_rel not in selected_set:
-            continue
-        matched.append((fpath, rel_folder, is_img))
+    if selected_set:
+        resolved_asset = os.path.realpath(str(asset_root))
+        resolved_skip = os.path.realpath(str(out_dir))
+        for norm_rel in sorted(selected_set):
+            target_dir = asset_root if norm_rel == "." else (asset_root / norm_rel)
+            if not target_dir.is_dir():
+                continue
+            real_target = os.path.realpath(str(target_dir))
+            if real_target != resolved_asset and not real_target.startswith(resolved_asset + os.sep):
+                continue
+            if real_target == resolved_skip or real_target.startswith(resolved_skip + os.sep):
+                continue
+            rel_folder = "." if real_target == resolved_asset else os.path.relpath(real_target, resolved_asset).replace(os.sep, "/")
+            try:
+                with os.scandir(target_dir) as it:
+                    files = []
+                    for entry in it:
+                        name = entry.name
+                        if name.startswith("."):
+                            continue
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        dot = name.rfind(".")
+                        if dot == -1:
+                            continue
+                        ext = name[dot:].lower()
+                        if ext in ALL_EXT_MAP:
+                            files.append((name, entry.path, ext in IMAGE_EXT_MAP))
+            except OSError:
+                continue
+            files.sort(key=lambda item: item[0])
+            for _, fpath_str, is_img in files:
+                fpath = Path(fpath_str)
+                if is_img and sample_png is None:
+                    sample_png = fpath
+                if images_only and not is_img:
+                    continue
+                matched.append((fpath, rel_folder, is_img))
+    else:
+        for fpath, rel_folder, is_img in _iter_encrypted_files(asset_root, skip_dir=out_dir):
+            if is_img and sample_png is None:
+                sample_png = fpath
+            if images_only and not is_img:
+                continue
+            matched.append((fpath, rel_folder, is_img))
 
     if not matched:
         return {
@@ -426,6 +494,11 @@ def decrypt_folders(
             "logs": [],
         }
     if not hex_key:
+        if sample_png is None and selected_set:
+            for fpath, _rel, is_img in _iter_encrypted_files(asset_root, skip_dir=out_dir):
+                if is_img:
+                    sample_png = fpath
+                    break
         hex_key, _src = detect_encryption_key(asset_root, sample_png=sample_png)
 
     decrypted = 0
@@ -433,13 +506,15 @@ def decrypt_folders(
     failed = 0
     per_folder: dict[str, list[int]] = {}
     errors: list[str] = []
+    created_dirs: set[Path] = set()
 
     for fpath, rel_folder, _is_img in matched:
         counts = per_folder.setdefault(rel_folder, [0, 0, 0])  # [dec, skip, fail]
         ext = fpath.suffix.lower()
         out_ext = ALL_EXT_MAP[ext]
         rel_dir = Path() if rel_folder == "." else Path(rel_folder)
-        dest_file = out_dir / rel_dir / (fpath.stem + out_ext)
+        dest_dir = out_dir / rel_dir
+        dest_file = dest_dir / (fpath.stem + out_ext)
 
         if dest_file.is_file() and not overwrite:
             skipped += 1
@@ -447,6 +522,9 @@ def decrypt_folders(
             continue
 
         try:
+            if dest_dir not in created_dirs:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                created_dirs.add(dest_dir)
             decrypt_file(
                 fpath,
                 dest_file,

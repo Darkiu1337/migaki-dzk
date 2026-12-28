@@ -3,7 +3,7 @@
 #include <QCoreApplication>
 #include <QDBusArgument>
 #include <QDBusConnection>
-#include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusMetaType>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
@@ -154,8 +154,10 @@ void PortalFilePicker::openChooser(const QString &method, const QString &title,
         options.insert("filters", QVariant::fromValue(filters));
     }
 
-    QDBusInterface iface(kPortalService, kPortalPath, kFileChooserIface, bus);
-    QDBusPendingCall call = iface.asyncCall(method, QString(), title, options);
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        kPortalService, kPortalPath, kFileChooserIface, method);
+    msg.setArguments({QString(), title, options});
+    QDBusPendingCall call = bus.asyncCall(msg);
     auto *watcher = new QDBusPendingCallWatcher(call, this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
         watcher->deleteLater();

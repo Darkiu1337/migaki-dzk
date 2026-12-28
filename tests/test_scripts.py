@@ -349,6 +349,40 @@ class DoctorJsonTests(unittest.TestCase):
         self.assertEqual(proc3.returncode, 0, proc3.stdout + proc3.stderr)
         self.assertIs(data3["ok"], True)
 
+    def test_ak_discrete_gpu_name_uses_cached_details_without_vulkaninfo(self):
+        home = self.tmp / "home-gpu"
+        cache_dir = home / ".cache" / "migaki"
+        cache_dir.mkdir(parents=True)
+        # Compute real DRM fingerprint in the same 0x/| format as core.system.
+        fp_proc = subprocess.run(
+            [sys.executable, "-c", "from core import system; print(system.gpu_fingerprint())"],
+            capture_output=True, text=True, cwd=str(ROOT), timeout=10,
+        )
+        self.assertEqual(fp_proc.returncode, 0, fp_proc.stderr)
+        fp = fp_proc.stdout.strip()
+        if not fp:
+            self.skipTest("no DRM PCI devices on host")
+        (cache_dir / "gpus.json").write_text(json.dumps({
+            "fingerprint": fp,
+            "gpus": ["auto (discrete GPU preferred)", "NVIDIA Cached Test GPU"],
+            "details": [{"name": "NVIDIA Cached Test GPU", "type": "DISCRETE_GPU", "pci_id": "10de:0000"}],
+        }), encoding="utf-8")
+        # Provide a poison vulkaninfo on PATH to fail if invoked.
+        bin_dir = self.tmp / "gpu-bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake_vk = bin_dir / "vulkaninfo"
+        fake_vk.write_text("#!/bin/sh\necho SHOULD_NOT_RUN >&2\nexit 99\n", encoding="utf-8")
+        fake_vk.chmod(0o755)
+        env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ.get('PATH', '')}")
+        lib = ROOT / "scripts" / "migaki-lib.sh"
+        res = subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_discrete_gpu_name'],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, "NVIDIA Cached Test GPU")
+        self.assertNotIn("SHOULD_NOT_RUN", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

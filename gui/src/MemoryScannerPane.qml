@@ -17,6 +17,14 @@ Item {
 
     readonly property var mem: backend.memoryScanner
 
+    Binding {
+        target: root.mem
+        property: "hexViewVisible"
+        value: root.visible && root.subTab === 2
+        when: root.mem !== null
+        restoreMode: Binding.RestoreNone
+    }
+
     // Scanner options state
     property string scanTypeKey: "int32"
     property string scanModeKey: "exact"
@@ -1715,7 +1723,7 @@ Item {
                 clip: true
                 spacing: 3
                 boundsBehavior: Flickable.StopAtBounds
-                model: root.filteredProcesses()
+                model: processPickerDialog.visible ? root.filteredProcesses() : []
                 ScrollBar.vertical: AppScrollBar { id: pickerSb }
 
                 Label {

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+import os
 import re
 import shutil
 import time
@@ -200,6 +201,8 @@ def resolve_best_metadata(
     *,
     provider_order: tuple[str, ...] | list[str] | None = None,
     threshold: float = MATCH_THRESHOLD,
+    f95_has_cookie: bool | None = None,
+    prechecked_f95_versions: dict[str, str] | None = None,
 ) -> dict:
     """Search providers in preference order and return the best confident match."""
     order = tuple(str(p).strip().lower() for p in (provider_order or DEFAULT_ENRICH_ORDER) if str(p).strip())
@@ -238,7 +241,8 @@ def resolve_best_metadata(
     if not dlsite_code and "dlsite" in linked:
         dlsite_code = dlsite.parse_dlsite_code(linked["dlsite"].get("id") or linked["dlsite"].get("url") or "")
 
-    f95_has_cookie = bool(auth.get_provider_cookie("f95zone"))
+    if f95_has_cookie is None:
+        f95_has_cookie = bool(auth.get_provider_cookie("f95zone"))
     f95_version_only = ""
     errors: dict[str, str] = {}
     notes: list[str] = []
@@ -261,8 +265,11 @@ def resolve_best_metadata(
                     notes.append("f95zone_version_only")
                     continue
                 elif tid:
-                    vers = prov.check_updates([tid])
-                    f95_version_only = vers.get(tid, "")
+                    if prechecked_f95_versions is not None:
+                        f95_version_only = prechecked_f95_versions.get(tid, "")
+                    else:
+                        vers = prov.check_updates([tid])
+                        f95_version_only = vers.get(tid, "")
                     notes.append("f95zone_version_only")
                     continue
                 if not f95_has_cookie:
@@ -439,12 +446,24 @@ def apply_enrichment(
         cover_url = str(match.get("cover_url") or "").strip()
         local_cover_path = ""
         if cover_url and not dry_run:
-            try:
-                local_cover_path = covers.download_cover(cover_url)
-                cat["cover"] = local_cover_path
+            existing_cover = str(cat.get("cover") or "").strip()
+            same_source_cover = any(
+                isinstance(s, dict)
+                and str(s.get("provider") or "").lower() == str(match.get("provider") or "").lower()
+                and str(s.get("id") or "") == str(match.get("id") or "")
+                and str(s.get("cover_url") or "").strip() == cover_url
+                for s in (cat.get("sources") or [])
+            )
+            if existing_cover and same_source_cover and os.path.isfile(existing_cover):
+                local_cover_path = existing_cover
                 summary["cover_saved"] = True
-            except base.ProviderError:
-                local_cover_path = ""
+            else:
+                try:
+                    local_cover_path = covers.download_cover(cover_url)
+                    cat["cover"] = local_cover_path
+                    summary["cover_saved"] = True
+                except base.ProviderError:
+                    local_cover_path = ""
 
         if update_icon:
             has_cached_local = (cat.get("icon_source") == "local" and bool(icons.cached_icon(gid)))
@@ -579,11 +598,37 @@ def enrich_games(
             if _gid in save_errors:
                 _summary["save_error"] = save_errors[_gid]
 
+    has_f95_cookie = bool(auth.get_provider_cookie("f95zone"))
+    prechecked_f95_versions: dict[str, str] | None = None
+    if not has_f95_cookie and "f95zone" in order and len(targets) > 1:
+        f95_prov = registry.get_provider("f95zone")
+        if f95_prov is not None:
+            tids: list[str] = []
+            seen_tids: set[str] = set()
+            for gid in targets:
+                linked = _linked_source_map(games[gid])
+                f95_src = linked.get("f95zone")
+                if not f95_src:
+                    continue
+                tid = f95zone.parse_thread_id(f95_src.get("id") or f95_src.get("url") or "")
+                if tid and tid not in seen_tids:
+                    seen_tids.add(tid)
+                    tids.append(tid)
+            if tids:
+                try:
+                    prechecked_f95_versions = f95_prov.check_updates(tids)
+                except base.ProviderError:
+                    prechecked_f95_versions = None
+
     for idx, gid in enumerate(targets):
         game = games[gid]
         if idx > 0 and rate_delay > 0:
             time.sleep(rate_delay)
-        res = resolve_best_metadata(game, gid, provider_order=order)
+        res = resolve_best_metadata(
+            game, gid, provider_order=order,
+            f95_has_cookie=has_f95_cookie,
+            prechecked_f95_versions=prechecked_f95_versions,
+        )
         match = res.get("match")
         f95_ver = str(res.get("f95_version") or "").strip()
         det_ver = str(res["local_hints"].get("detected_version") or "").strip()
@@ -649,7 +694,7 @@ def enrich_games(
         "ok": True,
         "dry_run": dry_run,
         "provider_order": list(order),
-        "f95_cookie_configured": bool(auth.get_provider_cookie("f95zone")),
+        "f95_cookie_configured": has_f95_cookie,
         "processed": len(targets),
         "matched": matched,
         "renamed": renamed,

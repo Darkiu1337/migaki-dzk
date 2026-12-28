@@ -402,13 +402,18 @@ cmd_upscale() {
   state="$(lib_get upscale "$id")"
   [ "$state" = "1" ] || state="0"
   local render output obs_in obs_cnn verdict note engine
-  render="$(json_get render <<<"$js")"
-  output="$(json_get output <<<"$js")"
-  obs_in="$(json_get observed_input <<<"$js")"
-  obs_cnn="$(json_get observed_cnn <<<"$js")"
-  verdict="$(json_get recommend.verdict <<<"$js")"
-  note="$(json_get recommend.note <<<"$js")"
-  engine="$(json_get engine <<<"$js")"
+  IFS=$'\x1f' read -r render output obs_in obs_cnn verdict note engine < <(
+    python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+rec = d.get("recommend") or {}
+vals = [
+    d.get("render"), d.get("output"), d.get("observed_input"),
+    d.get("observed_cnn"), rec.get("verdict"), rec.get("note"), d.get("engine"),
+]
+print("\x1f".join("" if v is None else str(v).replace("\n", " ").replace("\x1f", " ") for v in vals))
+' <<<"$js"
+  )
   echo "upscale for '$id': $([ "$state" = "1" ] && echo on || echo off)"
   if [ -n "$engine" ]; then echo "  engine    $engine"; fi
   echo "  render    $render   (virtual mode: the game's ceiling)"

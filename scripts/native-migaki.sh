@@ -113,12 +113,13 @@ fi
 # match the game directory as well (never a bare basename shared by games).
 _EXE_DIR="$(dirname "$EXE")"
 _EXE_ABS_DIR="$(cd "$_EXE_DIR" 2>/dev/null && pwd -P || true)"
-ak_kill_strays "$EXE"
+_STRAY_TOKENS=("$EXE")
 if [ -n "$_EXE_ABS_DIR" ] && [ "$_EXE_ABS_DIR" != "$_EXE_DIR" ]; then
-  ak_kill_strays "$_EXE_ABS_DIR/$(basename "$EXE")"
+  _STRAY_TOKENS+=("$_EXE_ABS_DIR/$(basename "$EXE")")
 fi
 case "$EXE" in
-  *.sh) [ -n "$_EXE_ABS_DIR" ] && ak_kill_strays "$_EXE_ABS_DIR" ;;
+  *.sh) [ -n "$_EXE_ABS_DIR" ] && _STRAY_TOKENS+=("$_EXE_ABS_DIR") ;;
 esac
-unset _EXE_DIR _EXE_ABS_DIR
+ak_kill_strays_multi "${_STRAY_TOKENS[@]}"
+unset _EXE_DIR _EXE_ABS_DIR _STRAY_TOKENS
 exec "$EXE" "${ARGS[@]}"

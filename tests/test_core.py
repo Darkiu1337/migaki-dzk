@@ -464,6 +464,23 @@ class FolderScanTests(unittest.TestCase):
             self.assertEqual(len(payload["ready"]), 1)
             self.assertEqual(payload["ready"][0]["runner"], "rpgmaker")
 
+    def test_gpu_pci_id_skips_probe_when_fingerprint_cached(self):
+        from unittest import mock
+        from core import paths, system
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "gpus.json"
+            cache.write_text(json.dumps({
+                "fingerprint": "0x10de:0x1234",
+                "gpus": ["auto (discrete GPU preferred)", "NVIDIA Test GPU"],
+                "details": [{"name": "NVIDIA Test GPU", "type": "DISCRETE_GPU", "pci_id": "10de:1234"}],
+            }), encoding="utf-8")
+            with mock.patch.object(paths, "GPU_CACHE", str(cache)), \
+                 mock.patch.object(system, "gpu_fingerprint", return_value="0x10de:0x1234"), \
+                 mock.patch.object(system, "_drm_pci_ids_by_vendor", return_value={}), \
+                 mock.patch.object(system, "list_gpu_details") as probe:
+                self.assertEqual(system.gpu_pci_id("Unknown Renamed GPU"), "")
+                probe.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1019,6 +1019,40 @@ def _entry_json(name: str = PLUGIN_NAME, description: str = PLUGIN_DESCRIPTION) 
     )
 
 
+def _parse_plugins_status_map(text: str) -> dict[str, bool]:
+    """Parse ``$plugins`` once into ``{name: enabled_bool}`` with a fast JSON path."""
+    # Fast path: standard RPG Maker MV/MZ plugins.js stores a JSON array literal.
+    m = re.match(
+        r"^\s*(?://[^\n]*\n\s*|/\*[\s\S]*?\*/\s*)*(?:(?:var|let|const)\s+)?\$plugins\s*=\s*\[",
+        text,
+    )
+    if m:
+        bopen = m.end() - 1
+        bclose = text.rfind("]")
+        if bclose > bopen:
+            try:
+                parsed = json.loads(text[bopen:bclose + 1])
+                if isinstance(parsed, list):
+                    out: dict[str, bool] = {}
+                    for item in parsed:
+                        if isinstance(item, dict) and isinstance(item.get("name"), str):
+                            name = item["name"]
+                            out[name] = out.get(name, False) or bool(item.get("status"))
+                    return out
+            except (ValueError, TypeError):
+                pass
+    # Fallback: JS-aware scanner for comments, trailing commas, or extra brackets.
+    span = _find_plugins_array(text)
+    if span is None:
+        return {}
+    out = {}
+    for start, end in _scan_array_elements(text, *span):
+        entry_name, status = _element_meta(text[start:end])
+        if entry_name:
+            out[entry_name] = out.get(entry_name, False) or bool(status)
+    return out
+
+
 def has_plugin_entry(text: str, name: str = PLUGIN_NAME) -> bool:
     span = _find_plugins_array(text)
     if span is None:
@@ -1901,6 +1935,9 @@ def sync_installed_plugins(
     game_id: str = "",
     state_path: str | Path | None = None,
     backup_dir: str | Path | None = None,
+    *,
+    js_dir: Path | None = None,
+    plugins_text: str | None = None,
 ) -> list[str]:
     """Refresh any enabled Migaki-managed plugins whose on-disk copy is outdated.
 
@@ -1909,14 +1946,22 @@ def sync_installed_plugins(
     Returns the list of plugin keys that were updated.
     """
     root = Path(game_dir)
-    js_dir = find_js_dir(root)
+    if js_dir is None:
+        js_dir = find_js_dir(root)
     if js_dir is None:
         return []
 
     plugins_js = js_dir / "plugins.js"
-    try:
-        text, _encoding, _bom = _read_plugins_text(plugins_js)
-    except OSError:
+    if plugins_text is None:
+        try:
+            text, _encoding, _bom = _read_plugins_text(plugins_js)
+        except OSError:
+            return []
+    else:
+        text = plugins_text
+
+    status_map = _parse_plugins_status_map(text)
+    if not any(status_map.get(spec.name, False) for spec in PLUGINS.values()):
         return []
 
     _store.ensure_object_state(str(_state_path(state_path)))
@@ -1935,7 +1980,7 @@ def sync_installed_plugins(
     include_user_lang = backup_dir is None and state_path is None
 
     for key, spec in PLUGINS.items():
-        if not is_plugin_enabled(text, spec.name):
+        if not status_map.get(spec.name, False):
             continue
         plugin_target = js_dir / "plugins" / spec.filename
         expected_bytes = _expected_plugin_bytes(key, include_user_lang=include_user_lang)
@@ -2169,10 +2214,14 @@ def status(
     game_dir: str | Path,
     game_id: str = "",
     state_path: str | Path | None = None,
+    *,
+    js_dir: Path | None = None,
+    plugins_text: str | None = None,
 ) -> dict:
     """Return a JSON-serialisable snapshot of RPG Maker tool state for a game."""
     root = Path(game_dir)
-    js_dir = find_js_dir(root)
+    if js_dir is None:
+        js_dir = find_js_dir(root)
     package_issues = inspect_package_json(root)
 
     state = _load_state(state_path)
@@ -2192,14 +2241,18 @@ def status(
                 "description": spec.description,
             }
     else:
-        try:
-            text, _encoding, _bom = _read_plugins_text(js_dir / "plugins.js")
-        except OSError:
-            text = ""
+        if plugins_text is None:
+            try:
+                text, _encoding, _bom = _read_plugins_text(js_dir / "plugins.js")
+            except OSError:
+                text = ""
+        else:
+            text = plugins_text
+        status_map = _parse_plugins_status_map(text) if text else {}
         for key, spec in PLUGINS.items():
             legacy_name = LEGACY_PLUGIN_NAMES.get(key, "")
-            active = is_plugin_enabled(text, spec.name) or (
-                bool(legacy_name) and is_plugin_enabled(text, legacy_name)
+            active = status_map.get(spec.name, False) or (
+                bool(legacy_name) and status_map.get(legacy_name, False)
             )
             plugins[key] = {
                 "active": active,

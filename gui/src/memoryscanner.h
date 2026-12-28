@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
@@ -158,6 +159,7 @@ class MemoryScanner : public QObject {
     Q_PROPERTY(QVariantList hexRows READ hexRows NOTIFY hexViewChanged)
     Q_PROPERTY(QString hexError READ hexError NOTIFY hexViewChanged)
     Q_PROPERTY(bool hexAutoRefresh READ hexAutoRefresh WRITE setHexAutoRefresh NOTIFY hexViewChanged)
+    Q_PROPERTY(bool hexViewVisible READ hexViewVisible WRITE setHexViewVisible NOTIFY hexViewVisibleChanged)
 
     Q_PROPERTY(QString structBaseAddress READ structBaseAddress NOTIFY structViewChanged)
     Q_PROPERTY(QVariantList structRows READ structRows NOTIFY structViewChanged)
@@ -207,6 +209,8 @@ public:
     QString hexError() const { return m_hexError; }
     bool hexAutoRefresh() const { return m_hexAutoRefresh; }
     void setHexAutoRefresh(bool on);
+    bool hexViewVisible() const { return m_hexViewVisible; }
+    void setHexViewVisible(bool visible);
 
     QString structBaseAddress() const { return mem::formatHexAddress(m_structBaseAddr); }
     QVariantList structRows() const { return m_structRows; }
@@ -225,6 +229,7 @@ public:
 
     // QML invokables
     Q_INVOKABLE void refreshProcesses();
+    void refreshProcessesAsync();
     Q_INVOKABLE bool autoAttach();
     Q_INVOKABLE bool attachPid(qint64 pid);
     Q_INVOKABLE void detach();
@@ -274,12 +279,14 @@ signals:
     void refreshActiveChanged();
     void pointerStateChanged();
     void hexViewChanged();
+    void hexViewVisibleChanged();
     void structViewChanged();
     void toastRequested(const QString &message, bool isError);
 
 private:
     void joinScanThread();
     void joinPointerThread();
+    void joinProcThread();
     void stopTimers();
     void updateTimerState();
     void refreshLiveValues();
@@ -329,9 +336,9 @@ private:
     mem::ValueType m_activeType = mem::ValueType::Int32;
     bool m_activeHex = false;
     bool m_activeSigned = true;
-    std::vector<mem::ScanHit> m_hits;
+    std::shared_ptr<const std::vector<mem::ScanHit>> m_hits;
     std::vector<mem::RegionSnapshot> m_snapshots;
-    std::vector<mem::ScanHit> m_undoHits;
+    std::shared_ptr<const std::vector<mem::ScanHit>> m_undoHits;
     std::vector<mem::RegionSnapshot> m_undoSnapshots;
     bool m_undoSnapshotActive = false;
     int m_undoStringMatchLen = 0;
@@ -340,6 +347,19 @@ private:
     std::atomic<bool> m_scanCancel{false};
     quint64 m_scanGeneration = 0;
     std::thread m_scanThread;
+
+    std::atomic<quint64> m_procGen{0};
+    std::atomic<bool> m_procBusy{false};
+    std::thread m_procThread;
+
+    struct CachedFreeze {
+        QString freezeValue;
+        mem::ValueType type = mem::ValueType::Int32;
+        bool hex = false;
+        bool signedDisplay = true;
+        QByteArray bytes;
+    };
+    QHash<QString, CachedFreeze> m_freezeCache;
 
     // Models
     ScanResultModel *m_scanResultsModel = nullptr;
@@ -369,6 +389,9 @@ private:
     QVariantList m_hexRows;
     QString m_hexError;
     bool m_hexAutoRefresh = false;
+    bool m_hexViewVisible = false;
+    bool m_hexHasHighlights = false;
+    QVector<bool> m_hexLastValidMask;
 
     // Struct dissector
     quint64 m_structBaseAddr = 0;

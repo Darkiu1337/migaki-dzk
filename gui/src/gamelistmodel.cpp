@@ -141,6 +141,52 @@ bool GameListModel::sync(QList<GameRow> nextRows) {
             }
             return anyChanged;
         }
+
+        // Fast path 4: single row moved (e.g. rating/status/name edit changes sort position).
+        int firstDiff = -1;
+        int lastDiff = -1;
+        for (int i = 0; i < m_rows.size(); ++i) {
+            if (m_rows.at(i).gid != nextRows.at(i).gid) {
+                if (firstDiff < 0)
+                    firstDiff = i;
+                lastDiff = i;
+            }
+        }
+        if (firstDiff >= 0 && lastDiff > firstDiff) {
+            bool fwdMatch = (m_rows.at(firstDiff).gid == nextRows.at(lastDiff).gid);
+            if (fwdMatch) {
+                for (int i = firstDiff; i < lastDiff; ++i) {
+                    if (m_rows.at(i + 1).gid != nextRows.at(i).gid) {
+                        fwdMatch = false;
+                        break;
+                    }
+                }
+            }
+            bool bwdMatch = !fwdMatch && (m_rows.at(lastDiff).gid == nextRows.at(firstDiff).gid);
+            if (bwdMatch) {
+                for (int i = firstDiff; i < lastDiff; ++i) {
+                    if (m_rows.at(i).gid != nextRows.at(i + 1).gid) {
+                        bwdMatch = false;
+                        break;
+                    }
+                }
+            }
+            if (fwdMatch || bwdMatch) {
+                const int src = fwdMatch ? firstDiff : lastDiff;
+                const int dst = fwdMatch ? lastDiff : firstDiff;
+                beginMoveRows(QModelIndex(), src, src, QModelIndex(), dst > src ? dst + 1 : dst);
+                m_rows.move(src, dst);
+                endMoveRows();
+                for (int i = 0; i < m_rows.size(); ++i) {
+                    if (!(m_rows.at(i) == nextRows.at(i))) {
+                        m_rows[i] = std::move(nextRows[i]);
+                        const QModelIndex idx = index(i);
+                        emit dataChanged(idx, idx);
+                    }
+                }
+                return true;
+            }
+        }
     }
 
     // Fast path 2: single row inserted (e.g. Add Game).

@@ -73,6 +73,7 @@ struct ModuleInfo {
     QString path;
     quint64 base = 0;
     quint64 end = 0;
+    quint64 prefixMaxEnd = 0;
 };
 
 struct ScanHit {
@@ -193,11 +194,17 @@ bool setProcessPaused(qint64 pid, bool paused, QString *errorMessage = nullptr);
 
 // Memory I/O & region/module parsing
 bool readMemory(qint64 pid, quint64 addr, void *buf, size_t len, int *errNo = nullptr);
+void readMemoryBatch(qint64 pid, const QVector<quint64> &addrs, size_t elemSize,
+                     QVector<QByteArray> *outBufs, QVector<bool> *outOk);
 bool writeMemory(qint64 pid, quint64 addr, const void *buf, size_t len, int *errNo = nullptr);
 QVector<MemoryRegion> readRegions(qint64 pid, bool writableOnly, bool includeExecutable,
                                   quint64 startAddr = 0, quint64 endAddr = ~0ULL,
                                   QString *errorMessage = nullptr);
 QVector<ModuleInfo> readModules(qint64 pid);
+void readRegionsAndModules(qint64 pid, QVector<MemoryRegion> *outRegions,
+                           QVector<ModuleInfo> *outModules,
+                           bool writableOnly = false, bool includeExecutable = true,
+                           QString *errorMessage = nullptr);
 QString formatHexAddress(quint64 addr);
 QString formatAddressWithModule(quint64 addr, const QVector<ModuleInfo> &modules);
 QString formatPointerExpr(const PointerChain &chain);

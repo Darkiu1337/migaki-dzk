@@ -141,7 +141,7 @@ Dialog {
 
             BusyIndicator {
                 visible: backend.decryptBusy
-                running: backend.decryptBusy
+                running: visible && root.visible && backend.decryptBusy
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
             }

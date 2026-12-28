@@ -51,34 +51,35 @@ def _ancestor_pids():
     return spared
 
 
-def _is_nw_runtime(pid):
+def _is_nw_runtime(pid, raw_cmd=None):
     """True only for NW.js/Electron processes whose cwd may identify the game.
     Guards against unrelated editors/terminals opened in the game directory."""
     names = {"nw", "nwjs", "nw.exe", "nwjs.exe", "electron", "electron.exe"}
+    if raw_cmd is None:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw_cmd = f.read()
+        except OSError:
+            raw_cmd = b""
+    argv0 = raw_cmd.split(b"\x00", 1)[0].decode("utf-8", "replace") if raw_cmd else ""
+    argv0_norm = argv0.replace("\\", "/").lower()
+    if argv0_norm:
+        if os.path.basename(argv0_norm) in names or "/rpgmaker-linux/" in argv0_norm:
+            return True
     try:
         with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
             comm = f.read().strip().lower()
     except OSError:
         comm = ""
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            raw = f.read()
-        argv0 = raw.split(b"\x00", 1)[0].decode("utf-8", "replace")
-    except OSError:
-        argv0 = ""
+    if comm in names:
+        return True
     try:
         exe = os.readlink(f"/proc/{pid}/exe")
     except OSError:
         exe = ""
-    bases = {
-        comm,
-        os.path.basename(argv0.replace("\\", "/")).lower(),
-        os.path.basename(exe.replace("\\", "/")).lower(),
-    }
-    if bases & names:
-        return True
-    for path in (argv0, exe):
-        if path and "/rpgmaker-linux/" in path.replace("\\", "/").lower():
+    if exe:
+        exe_norm = exe.replace("\\", "/").lower()
+        if os.path.basename(exe_norm) in names or "/rpgmaker-linux/" in exe_norm:
             return True
     return False
 
@@ -112,9 +113,11 @@ def find_strays(token):
                 raw_cmd = f.read()
         except OSError:
             continue
+        if not raw_cmd:
+            continue
         cmd = raw_cmd.replace(b"\x00", b" ").decode("utf-8", "replace")
         matched = bool(regex is not None and regex.search(cmd))
-        if not matched and check_cwd and _is_nw_runtime(pid):
+        if not matched and check_cwd and _is_nw_runtime(pid, raw_cmd=raw_cmd):
             try:
                 cwd = os.readlink(f"/proc/{pid}/cwd")
                 if os.path.realpath(cwd) == real_token:
@@ -265,6 +268,8 @@ def _pid_prefix_state(pid, prefix, argv=None):
 
 
 def _descendants(roots):
+    if not roots:
+        return set()
     parent_map = {}
     children = {}
     for pid in _iter_pids():
@@ -367,8 +372,18 @@ def prefix_has_other_session(prefix, ignore_pids=()):
     for pid in _iter_pids():
         if pid in ignored:
             continue
-        env = _proc_environ(pid)
-        wp = env.get("WINEPREFIX")
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                raw = f.read()
+        except OSError:
+            continue
+        if b"WINEPREFIX=" not in raw:
+            continue
+        wp = ""
+        for item in raw.split(b"\x00"):
+            if item.startswith(b"WINEPREFIX="):
+                wp = item[11:].decode("utf-8", "replace")
+                break
         if not wp:
             continue
         try:

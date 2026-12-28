@@ -1022,11 +1022,14 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
                 best = cand
         return best
 
+    item_metas: dict[int, dict] = {}
+
     def _item_group_key(it: dict) -> str:
         folder = str(it.get("folder") or "")
         runner = str(it.get("runner") or "proton")
         name = str(it.get("name") or "")
         meta = _cat_local.detect_local_metadata(it.get("target") or folder, runner, name)
+        item_metas[id(it)] = meta
         it["version"] = str(meta.get("detected_version") or "").strip()
         if meta.get("dlsite_code"):
             return "dlsite:" + str(meta["dlsite_code"]).upper()
@@ -1075,6 +1078,7 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
     ready = collapsed_ready
 
     # Match discovered items against existing library entries (including archived and removed).
+    lib_index = _upgrade.build_library_index(games)
     upgrades: list[dict] = []
     upgraded_gids: set[str] = set()
     final_ready: list[dict] = []
@@ -1083,7 +1087,10 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
         target = str(it.get("target") or it.get("folder") or "")
         runner = str(it.get("runner") or "proton")
         name = str(it.get("name") or "")
-        m = _upgrade.match_existing_game(target, runner=runner, name=name, games=games, skip_gids=upgraded_gids)
+        m = _upgrade.match_existing_game(
+            target, runner=runner, name=name, games=games, skip_gids=upgraded_gids,
+            library_index=lib_index, local_meta=item_metas.get(id(it)),
+        )
         if m.get("matched") and (
             m.get("relation") in ("upgrade", "relink", "possible_upgrade")
             or m.get("existing_archived")
@@ -1124,7 +1131,10 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
         rec_path = cands[0]["path"] if cands else str(it.get("folder") or "")
         rec_runner = cands[0].get("runner", "proton") if cands else str(it.get("runner") or "proton")
         name = str(it.get("name") or "")
-        m = _upgrade.match_existing_game(rec_path, runner=rec_runner, name=name, games=games, skip_gids=upgraded_gids)
+        m = _upgrade.match_existing_game(
+            rec_path, runner=rec_runner, name=name, games=games, skip_gids=upgraded_gids,
+            library_index=lib_index,
+        )
         if m.get("matched") and (
             m.get("relation") in ("upgrade", "relink", "possible_upgrade")
             or m.get("existing_archived")
@@ -1159,28 +1169,42 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
     needs_selection = final_needs_sel
 
     # Detect existing duplicate-version pairs already in the library (e.g. archived v0.6b + installed v0.7).
-    lib_items = []
-    for gid, g in sorted(((k, v) for k, v in games.items() if isinstance(v, dict)), key=lambda kv: kv[0]):
+    lib_by_gid: dict[str, tuple] = {}
+    ordered_gids: list[str] = []
+    records = lib_index["records"]
+    for gid in sorted(records.keys()):
         if gid in upgraded_gids or gid in dup_gids:
             continue
-        ef = _entry_key_folder(g)
-        ep = _entry_key_path(g)
-        cat = g.get("catalog") if isinstance(g.get("catalog"), dict) else {}
-        archived = str(cat.get("archived") or "0") == "1"
+        rec = records[gid]
+        g = rec["game"]
+        ef = rec["ef_real"]
+        ep = rec["ep_real"]
+        archived = rec["archived"]
         exists = bool(ep) and os.path.exists(ep)
         under = bool(ef) and _is_under_dir(ef, norm_parent)
-        ident = _upgrade.entry_identity(gid, g)
-        lib_items.append((gid, g, ef, ep, archived, exists, under, ident))
+        lib_by_gid[gid] = (gid, g, ef, ep, archived, exists, under, rec["identity"], rec["version"], rec["richness"])
+        ordered_gids.append(gid)
 
+    by_dlsite = lib_index["by_dlsite"]
+    by_provider_id = lib_index["by_provider_id"]
+    by_title_key = lib_index["by_title_key"]
     paired_gids: set[str] = set()
-    for i in range(len(lib_items)):
-        gid_a, ga, ef_a, ep_a, arch_a, ex_a, under_a, id_a = lib_items[i]
+    for gid_a in ordered_gids:
         if gid_a in paired_gids:
             continue
-        for j in range(i + 1, len(lib_items)):
-            gid_b, gb, ef_b, ep_b, arch_b, ex_b, under_b, id_b = lib_items[j]
-            if gid_b in paired_gids:
-                continue
+        item_a = lib_by_gid[gid_a]
+        _, ga, ef_a, ep_a, arch_a, ex_a, under_a, id_a, ver_a, rich_a = item_a
+        peer_gids: set[str] = set()
+        for code in id_a["dlsite_codes"]:
+            peer_gids.update(by_dlsite.get(code, ()))
+        for pid in id_a["provider_ids"]:
+            peer_gids.update(by_provider_id.get(pid, ()))
+        for tk in id_a["title_keys"]:
+            peer_gids.update(by_title_key.get(tk, ()))
+        peers = sorted(p for p in peer_gids if p > gid_a and p in lib_by_gid and p not in paired_gids)
+        for gid_b in peers:
+            item_b = lib_by_gid[gid_b]
+            _, gb, ef_b, ep_b, arch_b, ex_b, under_b, id_b, ver_b, rich_b = item_b
             if not (under_a or under_b):
                 continue
             if ef_a and ef_b and ef_a == ef_b:
@@ -1195,8 +1219,6 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
             if not reason:
                 continue
 
-            ver_a = _upgrade._entry_version(ga)
-            ver_b = _upgrade._entry_version(gb)
             vcmp = _upgrade.compare_versions(ver_a, ver_b)
             # Only pair when one is missing/archived while the other exists, or versions strictly differ.
             if not ((ex_a != ex_b) or (arch_a != arch_b) or (vcmp in (1, -1))):
@@ -1204,34 +1226,32 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
 
             # Determine which entry holds the NEWER installed path on disk.
             if ex_a and not ex_b:
-                new_item, old_item = lib_items[i], lib_items[j]
+                new_item, old_item = item_a, item_b
                 new_ver, old_ver = ver_a, ver_b
             elif ex_b and not ex_a:
-                new_item, old_item = lib_items[j], lib_items[i]
+                new_item, old_item = item_b, item_a
                 new_ver, old_ver = ver_b, ver_a
             elif arch_a and not arch_b and ex_b:
-                new_item, old_item = lib_items[j], lib_items[i]
+                new_item, old_item = item_b, item_a
                 new_ver, old_ver = ver_b, ver_a
             elif arch_b and not arch_a and ex_a:
-                new_item, old_item = lib_items[i], lib_items[j]
+                new_item, old_item = item_a, item_b
                 new_ver, old_ver = ver_a, ver_b
             elif vcmp == 1:
-                new_item, old_item = lib_items[j], lib_items[i]
+                new_item, old_item = item_b, item_a
                 new_ver, old_ver = ver_b, ver_a
             elif vcmp == -1:
-                new_item, old_item = lib_items[i], lib_items[j]
+                new_item, old_item = item_a, item_b
                 new_ver, old_ver = ver_a, ver_b
             else:
                 continue
 
-            new_gid, new_g, new_ef, _new_ep, _new_arch, new_ex, _new_under, _ = new_item
-            old_gid, old_g, old_ef, _old_ep, old_arch, _old_ex, _old_under, _ = old_item
+            new_gid, new_g, new_ef, _new_ep, _new_arch, new_ex, _new_under, _, _, rich_new = new_item
+            old_gid, old_g, old_ef, _old_ep, old_arch, _old_ex, _old_under, _, _, rich_old = old_item
             if not new_ex:
                 continue
 
             # Keep the richer-catalog gid (e.g. archived game with F95zone metadata) and remove the redundant one.
-            rich_new = _upgrade._entry_catalog_richness(new_g)
-            rich_old = _upgrade._entry_catalog_richness(old_g)
             if rich_old > rich_new:
                 keep_gid, keep_g, merge_remove = old_gid, old_g, new_gid
             else:

@@ -118,6 +118,7 @@ export PATH="$(dirname "$GS"):$PATH"
 
 # --probe measures what the game wants: a mode as large as the monitor, so the
 # game's own window size is what reaches the filter.
+_GS_SAFE_GID=""
 if [ "$PROBE" = "1" ]; then
   mon="$(env PYTHONPATH="$REPO" python3 -c \
     'from core import upscale; print("%dx%d" % upscale.monitor_size())' 2>/dev/null || true)"
@@ -125,13 +126,27 @@ if [ "$PROBE" = "1" ]; then
   RENDER="$mon"
   OUTPUT="$mon"
 elif [ -n "$GAMEID" ]; then
-  if pair="$(core_cmd upscale-render --gid "$GAMEID" 2>/dev/null)"; then
-    read -r prof_render prof_output <<< "$pair"
+  _want_refresh=0
+  [ -z "$REFRESH" ] && _want_refresh=1
+  if _gs_meta="$(env PYTHONPATH="$REPO" python3 - "$GAMEID" "$_want_refresh" <<'PY' 2>/dev/null
+import sys
+from core import upscale
+from core.library import sanitize_id
+gid = sys.argv[1]
+want_refresh = sys.argv[2] == "1"
+prof = upscale.profile(gid)
+hz = upscale.monitor_refresh() if want_refresh else 0
+print(f"{prof['render']}\x1f{prof['output']}\x1f{hz}\x1f{sanitize_id(gid, 'game')}")
+PY
+)"; then
+    IFS=$'\x1f' read -r prof_render prof_output prof_refresh _GS_SAFE_GID <<< "$_gs_meta"
     [ -n "$RENDER" ] || RENDER="$prof_render"
     [ -n "$OUTPUT" ] || OUTPUT="$prof_output"
+    [ -z "$REFRESH" ] && [ "$_want_refresh" = "1" ] && REFRESH="$prof_refresh"
   else
     echo "gamescope-migaki: could not read the upscale profile for '$GAMEID'" >&2
   fi
+  unset _gs_meta _want_refresh prof_render prof_output prof_refresh
 fi
 
 RENDER="${RENDER:-960x720}"
@@ -201,15 +216,17 @@ gs_cmd+=(-w "$RW" -h "$RH" -W "$OW" -H "$OH" -F "$FILTER" "${extra[@]}" -- "$inn
 
 # A run with a game id keeps a log to read the filter's observation from.
 if [ -z "$LOGFILE" ] && [ -n "$GAMEID" ]; then
-  _SAFE_GID="$(env PYTHONPATH="$REPO" python3 - "$GAMEID" <<'PY'
+  if [ -z "$_GS_SAFE_GID" ]; then
+    _GS_SAFE_GID="$(env PYTHONPATH="$REPO" python3 - "$GAMEID" <<'PY'
 import sys
 from core.library import sanitize_id
 print(sanitize_id(sys.argv[1], "game"))
 PY
 )"
-  LOGFILE="${UPSCALE_LOG_DIR:-$HOME/.cache/migaki/upscale}/$_SAFE_GID.log"
-  unset _SAFE_GID
+  fi
+  LOGFILE="${UPSCALE_LOG_DIR:-$HOME/.cache/migaki/upscale}/$_GS_SAFE_GID.log"
 fi
+unset _GS_SAFE_GID
 if [ -n "$LOGFILE" ]; then
   mkdir -p "$(dirname "$LOGFILE")"
 fi

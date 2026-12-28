@@ -24,9 +24,9 @@ class RpgEditorServer : public QObject {
     Q_PROPERTY(QString mapName READ mapName NOTIFY snapshotChanged)
     Q_PROPERTY(int playerX READ playerX NOTIFY snapshotChanged)
     Q_PROPERTY(int playerY READ playerY NOTIFY snapshotChanged)
-    Q_PROPERTY(QVariantList party READ party NOTIFY snapshotChanged)
-    Q_PROPERTY(QVariantList enemies READ enemies NOTIFY snapshotChanged)
-    Q_PROPERTY(QVariantMap cheats READ cheats NOTIFY snapshotChanged)
+    Q_PROPERTY(QVariantList party READ party NOTIFY partyChanged)
+    Q_PROPERTY(QVariantList enemies READ enemies NOTIFY enemiesChanged)
+    Q_PROPERTY(QVariantMap cheats READ cheats NOTIFY cheatsChanged)
     Q_PROPERTY(QVariantList items READ items NOTIFY inventoryChanged)
     Q_PROPERTY(QVariantList weapons READ weapons NOTIFY inventoryChanged)
     Q_PROPERTY(QVariantList armors READ armors NOTIFY inventoryChanged)
@@ -104,6 +104,9 @@ public:
 signals:
     void connectionChanged();
     void snapshotChanged();
+    void partyChanged();
+    void enemiesChanged();
+    void cheatsChanged();
     void inventoryChanged();
     void switchesChanged();
     void variablesChanged();

@@ -33,6 +33,10 @@ ak_config_load_once() {
   fi
   _MIGAKI_CFG_CACHE_PATH="$MIGAKI_CONFIG"
   _MIGAKI_CFG_LOADED=1
+  if [ ! -f "$MIGAKI_CONFIG" ]; then
+    _MIGAKI_CFG_KV=""
+    return 0
+  fi
   _MIGAKI_CFG_KV="$(python3 - "$MIGAKI_CONFIG" <<'PY' 2>/dev/null || true
 import json, sys
 try:
@@ -75,6 +79,8 @@ ak_config_get() {
 
 # Shader dir: explicit env wins, then config shader_dir, then the repo checkout
 # (always fresh after git pull), then the deployed XDG dir (standalone installs).
+# Preload config in the parent shell so every $(ak_config_get ...) inherits the cache.
+ak_config_load_once
 _MIGAKI_XDG_SHADERS="$HOME/.local/share/gamescope/reshade/Shaders"
 _MIGAKI_CFG_SHADERS="$(ak_config_get shader_dir "")"
 if [ -n "${MIGAKI_SHADER_DIR:-}" ]; then
@@ -242,6 +248,38 @@ PY
   return 0
 }
 
+ak_kill_strays_multi() {
+  local -a tokens=()
+  local tok seen t
+  for tok in "$@"; do
+    [ -n "$tok" ] || continue
+    case "$tok" in
+      "nw --ozone-platform") continue ;;
+    esac
+    seen=0
+    for t in "${tokens[@]}"; do
+      if [ "$t" = "$tok" ]; then seen=1; break; fi
+    done
+    [ "$seen" = "0" ] && tokens+=("$tok")
+  done
+  [ "${#tokens[@]}" -gt 0 ] || return 0
+  local _killed
+  _killed="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "${tokens[@]}" <<'PY' 2>/dev/null || true
+import sys
+from core import process
+for tok in sys.argv[1:]:
+    if process.kill_strays(tok):
+        print(tok)
+PY
+)"
+  if [ -n "$_killed" ]; then
+    while IFS= read -r tok; do
+      [ -n "$tok" ] && ak_log "cleaned stray processes matching '$tok'"
+    done <<< "$_killed"
+  fi
+  return 0
+}
+
 # Locate the vkBasalt layer manifest in effect: explicit layer_dir first,
 # then the system implicit-layer dirs (case-insensitive: the source build
 # installs vkBasalt.json, which exact-case globs miss). Prints the path,
@@ -316,14 +354,14 @@ try:
     for d in sorted(glob.glob("/sys/class/drm/card*/device")):
         vp, dp = os.path.join(d, "vendor"), os.path.join(d, "device")
         if os.path.isfile(vp) and os.path.isfile(dp):
-            v = open(vp).read().strip().lower().removeprefix("0x")
-            dev = open(dp).read().strip().lower().removeprefix("0x")
+            v = open(vp).read().strip().lower()
+            dev = open(dp).read().strip().lower()
             parts.append(f"{v}:{dev}")
-    fp = ",".join(parts)
+    fp = "|".join(parts)
     data = json.load(open(cache_path, encoding="utf-8"))
     if isinstance(data, dict) and data.get("fingerprint") == fp:
-        gpus = data.get("gpus") or []
-        disc = [g.get("name", "") for g in gpus if isinstance(g, dict) and g.get("type") == "DISCRETE_GPU" and g.get("name")]
+        details = data.get("details") or []
+        disc = [g.get("name", "") for g in details if isinstance(g, dict) and g.get("type") == "DISCRETE_GPU" and g.get("name")]
         nvidia = [n for n in disc if "NVIDIA" in n]
         if nvidia or disc:
             print((nvidia or disc)[0])
@@ -431,6 +469,10 @@ ak_output_gpu_vendor() {
   local vs glx
   vs="$(ak_connector_gpu_vendors)"
   if [ -z "$vs" ]; then ak_display_gpu_vendor; return $?; fi
+  case "$vs" in
+    *$'\n'*) ;;
+    *) printf '%s' "$vs"; return 0 ;;
+  esac
   glx="$(ak_display_gpu_vendor 2>/dev/null || true)"
   if [ -n "$glx" ] && printf '%s\n' "$vs" | grep -qx "$glx"; then
     printf '%s' "$glx"; return 0
@@ -453,6 +495,9 @@ ak_preset_json() {
 ak_is_preset() {
   local name="$1" manifest
   [ -n "$name" ] || return 1
+  case "$name" in
+    S|M|L|Soft_S|Soft_M|Soft_L|VL|UL|Soft_VL|Soft_UL) return 1 ;;
+  esac
   manifest="$(ak_preset_json)"
   [ -f "$manifest" ] || return 1
   python3 - "$manifest" "$name" <<'EOF' 2>/dev/null

@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024 * 1024  # 5 GiB
@@ -32,22 +33,43 @@ def _clean_parts(name: str) -> list[str]:
     return parts
 
 
-def _target(dest: str, parts: list[str]) -> str:
-    root = os.path.realpath(dest)
-    path = os.path.realpath(os.path.join(root, *parts))
-    if path != root and not path.startswith(root + os.sep):
-        raise ValueError(f"archive member escapes destination: {'/'.join(parts)!r}")
-    return path
+def _inside(root: str, path: str) -> bool:
+    return path == root or path.startswith(root + os.sep)
 
 
-def _link_ok(dest: str, member_parts: list[str], target: str) -> None:
+def _target_cached(root: str, parts: list[str], dir_cache: dict[str, str]) -> str:
+    parent_key = os.path.join(*parts[:-1]) if len(parts) > 1 else ""
+    if parent_key:
+        real_parent = dir_cache.get(parent_key)
+        if real_parent is None:
+            real_parent = os.path.realpath(os.path.join(root, parent_key))
+            if not _inside(root, real_parent):
+                raise ValueError(f"archive member escapes destination: {'/'.join(parts)!r}")
+            dir_cache[parent_key] = real_parent
+    else:
+        real_parent = root
+    candidate = os.path.join(real_parent, parts[-1])
+    if os.path.islink(candidate):
+        resolved = os.path.realpath(candidate)
+        if not _inside(root, resolved):
+            raise ValueError(f"archive member escapes destination: {'/'.join(parts)!r}")
+        return resolved
+    return candidate
+
+
+def _link_ok_cached(root: str, member_parts: list[str], target: str) -> None:
     if not target or os.path.isabs(target):
         raise ValueError(f"unsafe link target: {target!r}")
-    base = os.path.dirname(os.path.join(dest, *member_parts))
+    base = os.path.dirname(os.path.join(root, *member_parts))
     resolved = os.path.realpath(os.path.join(base, target))
-    root = os.path.realpath(dest)
-    if resolved != root and not resolved.startswith(root + os.sep):
+    if not _inside(root, resolved):
         raise ValueError(f"link escapes destination: {target!r}")
+
+
+def _ensure_dir_cached(path: str, created_dirs: set[str]) -> None:
+    if path and path not in created_dirs:
+        os.makedirs(path, exist_ok=True)
+        created_dirs.add(path)
 
 
 def extract_zip(path: str, dest: str, max_bytes: int) -> None:
@@ -70,9 +92,12 @@ def extract_zip(path: str, dest: str, max_bytes: int) -> None:
                 raise ValueError(f"symlink entry rejected: {info.filename!r}")
             pending.append((info, parts))
         os.makedirs(dest, exist_ok=True)
+        root = os.path.realpath(dest)
+        dir_cache: dict[str, str] = {}
+        created_dirs: set[str] = {root}
         for info, parts in pending:
-            out = _target(dest, parts)
-            os.makedirs(os.path.dirname(out), exist_ok=True)
+            out = _target_cached(root, parts, dir_cache)
+            _ensure_dir_cached(os.path.dirname(out), created_dirs)
             with zf.open(info) as src, open(out, "wb") as dst:
                 while True:
                     chunk = src.read(1024 * 1024)
@@ -81,76 +106,109 @@ def extract_zip(path: str, dest: str, max_bytes: int) -> None:
                     dst.write(chunk)
 
 
+def _merge_staging_into_dest(stage_root: str, dest: str) -> None:
+    if not os.path.exists(dest):
+        os.replace(stage_root, dest)
+        return
+    for entry in os.scandir(stage_root):
+        src = entry.path
+        dst = os.path.join(dest, entry.name)
+        if entry.is_dir(follow_symlinks=False) and os.path.isdir(dst) and not os.path.islink(dst):
+            _merge_staging_into_dest(src, dst)
+        else:
+            if os.path.isdir(dst) and not os.path.islink(dst):
+                shutil.rmtree(dst)
+            elif entry.is_dir(follow_symlinks=False) and os.path.lexists(dst):
+                os.unlink(dst)
+            os.replace(src, dst)
+
+
 def extract_tar(path: str, dest: str, max_bytes: int) -> None:
-    with tarfile.open(path) as tf:
-        members = tf.getmembers()
-        if len(members) > MAX_MEMBERS:
-            raise ValueError("archive has too many members")
-        total = sum(m.size for m in members if m.isfile())
-        if total > max_bytes:
-            raise ValueError("archive expands beyond size limit")
-        for m in members:
-            parts = _clean_parts(m.name)
-            if m.isdev() or m.isfifo():
-                raise ValueError(f"special file rejected: {m.name!r}")
-            if not parts:
-                if not m.isdir():
-                    raise ValueError(f"unsafe archive member path: {m.name!r}")
-                continue
-            if m.issym():
-                _link_ok(dest, parts, m.linkname)
-            elif m.islnk():
-                link_parts = _clean_parts(m.linkname)
-                if not link_parts:
-                    raise ValueError(f"unsafe link target: {m.linkname!r}")
-                _target(dest, link_parts)
-            elif not (m.isdir() or m.isfile()):
-                raise ValueError(f"unsupported entry rejected: {m.name!r}")
-        os.makedirs(dest, exist_ok=True)
-        for m in members:
-            parts = _clean_parts(m.name)
-            if not parts:
-                continue
-            out = _target(dest, parts)
-            if m.isdir():
-                os.makedirs(out, exist_ok=True)
-                continue
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            if m.issym():
-                try:
-                    os.unlink(out)
-                except OSError:
-                    pass
-                os.symlink(m.linkname, out)
-                continue
-            if m.islnk():
-                src = _target(dest, _clean_parts(m.linkname))
-                if not os.path.isfile(src):
-                    raise ValueError(f"hardlink target missing: {m.linkname!r}")
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                try:
-                    os.unlink(out)
-                except OSError:
-                    pass
-                try:
-                    os.link(src, out)
-                except OSError:
-                    shutil.copyfile(src, out)
-                continue
-            src_f = tf.extractfile(m)
-            if src_f is None:
-                raise ValueError(f"cannot read member: {m.name!r}")
-            with src_f, open(out, "wb") as dst:
-                while True:
-                    chunk = src_f.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    dst.write(chunk)
-            if m.mode:
-                try:
-                    os.chmod(out, m.mode & 0o777)
-                except OSError:
-                    pass
+    abs_dest = os.path.abspath(dest)
+    parent_dir = os.path.dirname(abs_dest) or "."
+    os.makedirs(parent_dir, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".safe-extract-", dir=parent_dir)
+    moved_stage = False
+    try:
+        stage_root = os.path.realpath(stage)
+        dir_cache: dict[str, str] = {}
+        created_dirs: set[str] = {stage_root}
+        count = 0
+        total = 0
+        with tarfile.open(path) as tf:
+            for m in tf:
+                count += 1
+                if count > MAX_MEMBERS:
+                    raise ValueError("archive has too many members")
+                parts = _clean_parts(m.name)
+                if m.isdev() or m.isfifo():
+                    raise ValueError(f"special file rejected: {m.name!r}")
+                if not parts:
+                    if not m.isdir():
+                        raise ValueError(f"unsafe archive member path: {m.name!r}")
+                    continue
+                if m.isfile():
+                    total += m.size
+                    if total > max_bytes:
+                        raise ValueError("archive expands beyond size limit")
+                out = _target_cached(stage_root, parts, dir_cache)
+                if m.isdir():
+                    _ensure_dir_cached(out, created_dirs)
+                    continue
+                if m.issym():
+                    _link_ok_cached(stage_root, parts, m.linkname)
+                    _ensure_dir_cached(os.path.dirname(out), created_dirs)
+                    try:
+                        os.unlink(out)
+                    except OSError:
+                        pass
+                    os.symlink(m.linkname, out)
+                    dir_cache.clear()
+                    continue
+                if m.islnk():
+                    link_parts = _clean_parts(m.linkname)
+                    if not link_parts:
+                        raise ValueError(f"unsafe link target: {m.linkname!r}")
+                    src = _target_cached(stage_root, link_parts, dir_cache)
+                    if not os.path.isfile(src):
+                        raise ValueError(f"hardlink target missing: {m.linkname!r}")
+                    _ensure_dir_cached(os.path.dirname(out), created_dirs)
+                    try:
+                        os.unlink(out)
+                    except OSError:
+                        pass
+                    try:
+                        os.link(src, out)
+                    except OSError:
+                        shutil.copyfile(src, out)
+                    continue
+                if not m.isfile():
+                    raise ValueError(f"unsupported entry rejected: {m.name!r}")
+                _ensure_dir_cached(os.path.dirname(out), created_dirs)
+                src_f = tf.extractfile(m)
+                if src_f is None:
+                    raise ValueError(f"cannot read member: {m.name!r}")
+                with src_f, open(out, "wb") as dst:
+                    while True:
+                        chunk = src_f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                if m.mode:
+                    try:
+                        os.chmod(out, m.mode & 0o777)
+                    except OSError:
+                        pass
+        if os.path.islink(abs_dest) and not os.path.exists(abs_dest):
+            os.unlink(abs_dest)
+        if not os.path.exists(abs_dest):
+            os.replace(stage_root, abs_dest)
+            moved_stage = True
+        else:
+            _merge_staging_into_dest(stage_root, abs_dest)
+    finally:
+        if not moved_stage:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def main(argv: list[str]) -> int:

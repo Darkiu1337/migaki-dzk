@@ -527,6 +527,30 @@ class RpgMakerTests(TempDirTestCase):
         self.assertFalse(off["active"])
         self.assertFalse((js / "plugins" / "Migaki_LiveEditor.js").exists())
 
+    def test_parse_plugins_status_map_json_and_js_fallback(self) -> None:
+        json_text = (
+            'var $plugins = [\n'
+            '  {"name":"Alpha","status":true,"description":"a","parameters":{}},\n'
+            '  {"name":"Beta","status":false,"description":"b","parameters":{}}\n'
+            '];\n'
+        )
+        self.assertEqual(
+            rpg_tools._parse_plugins_status_map(json_text),
+            {"Alpha": True, "Beta": False},
+        )
+        js_text = (
+            '/* header */\n'
+            'var $plugins = [\n'
+            '  // comment\n'
+            '  {"name":"Gamma","status":true,"description":"g","parameters":{}},\n'
+            '  {"name":"Delta","status":false,"description":"d","parameters":{}},\n'
+            '];\n'
+        )
+        self.assertEqual(
+            rpg_tools._parse_plugins_status_map(js_text),
+            {"Gamma": True, "Delta": False},
+        )
+
 
 # ---------------------------------------------------------------------------
 # Ren'Py

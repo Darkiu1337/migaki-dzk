@@ -157,7 +157,7 @@ def load_json(path: str, default=None, *, strict: bool = False, recover: bool = 
 
 
 def _rotate_backup(path: str, raw: bytes, *, validated: bool = False) -> None:
-    """Write validated existing bytes into ``.bak`` and rotate older copies."""
+    """Save validated existing bytes into ``.bak`` and rotate older copies."""
     if not raw:
         return
     if not validated:
@@ -174,17 +174,36 @@ def _rotate_backup(path: str, raw: bytes, *, validated: bool = False) -> None:
                 os.replace(src, dst)
             elif os.path.isfile(dst):
                 os.remove(dst)
-        with open(bak, "wb") as f:
-            f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
+        # Prefer zero-copy hardlink of the already-fsynced inode; _write_json_locked
+        # atomically replaces `path` with a new inode via os.replace().
+        linked = False
+        if os.path.isfile(path) and not os.path.islink(path):
+            parent = os.path.dirname(os.path.abspath(path)) or "."
+            tmp_bak = os.path.join(parent, f".{os.path.basename(bak)}.{os.getpid()}.tmp")
+            try:
+                if os.path.exists(tmp_bak):
+                    os.unlink(tmp_bak)
+                os.link(path, tmp_bak)
+                os.replace(tmp_bak, bak)
+                linked = True
+            except OSError:
+                try:
+                    os.unlink(tmp_bak)
+                except OSError:
+                    pass
+        if not linked:
+            with open(bak, "wb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
     except OSError:
         pass
 
 
 def _write_json_locked(path: str, data, *, backup: bool = True,
                        existing_raw: bytes | None = None,
-                       existing_validated: bool = False) -> None:
+                       existing_validated: bool = False,
+                       payload: bytes | None = None) -> None:
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
     if backup:
@@ -196,7 +215,8 @@ def _write_json_locked(path: str, data, *, backup: bool = True,
                 existing_raw = None
         if existing_raw is not None:
             _rotate_backup(path, existing_raw, validated=existing_validated)
-    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if payload is None:
+        payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
                                suffix=".tmp", dir=parent)
     try:
@@ -245,20 +265,30 @@ def mutate_json(path: str, mutator, default=None, *, backup: bool = True):
     with file_lock(path):
         raw, parsed, err, _ = _read_parsed(path)
         if raw is None:
-            existing = None
             data = copy.deepcopy(default)
         elif err is not None:
             raise StoreError(f"{err} — restore {path}.bak or fix the file before continuing")
         else:
-            existing = parsed
-            data = copy.deepcopy(existing)
+            data = parsed
         mutator(data)
         # A rejected/no-op mutation must neither rewrite the file nor rotate
         # the backup history (and must not create a brand-new state file).
-        if data == existing or (existing is None and data == default):
-            return data
+        if raw is None:
+            if data == default:
+                return data
+            payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        else:
+            payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            if payload == raw:
+                return data
+            try:
+                if data == json.loads(raw.decode("utf-8")):
+                    return data
+            except (UnicodeDecodeError, ValueError):
+                pass
         _write_json_locked(
-            path, data, backup=backup, existing_raw=raw, existing_validated=(raw is not None)
+            path, data, backup=backup, existing_raw=raw,
+            existing_validated=(raw is not None), payload=payload,
         )
         return data
 

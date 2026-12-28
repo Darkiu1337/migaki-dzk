@@ -195,8 +195,10 @@ def gpu_pci_id(gpu_name: str) -> str:
         with open(paths.GPU_CACHE, encoding="utf-8") as f:
             cached = json.load(f)
         cached_details = cached.get("details") or []
+        cached_fp = cached.get("fingerprint") or ""
     except (OSError, ValueError, TypeError):
         cached_details = []
+        cached_fp = ""
 
     if is_auto:
         # Prefer a discrete GPU from cached Vulkan details (NVIDIA first).
@@ -231,10 +233,16 @@ def gpu_pci_id(gpu_name: str) -> str:
         if len(drm_ids) == 1:
             return drm_ids[0]
 
+    # Never re-probe vulkaninfo if cache already has details for the current
+    # hardware fingerprint (avoids waking a suspended dGPU on stale GPU names).
+    cur_fp = gpu_fingerprint()
+    if cached_details and cached_fp == cur_fp:
+        return ""
+
     details = list_gpu_details()
     if details:
         gpus = ["auto (discrete GPU preferred)"] + [g["name"] for g in details]
-        save_gpu_cache(gpus, gpu_fingerprint(), details=details)
+        save_gpu_cache(gpus, cur_fp, details=details)
     for g in details:
         if g["name"] == gpu_name or gpu_name in g["name"]:
             if g.get("pci_id"):

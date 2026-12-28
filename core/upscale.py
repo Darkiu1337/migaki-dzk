@@ -103,8 +103,10 @@ def _size(text):
 def _hyprland_monitors():
     """Query Hyprland monitors JSON via UNIX socket (0.2ms, zero fork), fallback to hyprctl."""
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not sig:
+        return None
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")
-    if sig and xdg:
+    if xdg:
         sock_path = os.path.join(xdg, "hypr", sig, ".socket.sock")
         if os.path.exists(sock_path):
             try:
@@ -151,6 +153,8 @@ def _monitor_from_hyprctl():
 
 
 def _monitor_from_xrandr():
+    if not os.environ.get("DISPLAY"):
+        return None
     try:
         out = subprocess.run(
             ["xrandr", "--current"], capture_output=True, text=True, timeout=5,

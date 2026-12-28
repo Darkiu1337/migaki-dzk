@@ -5,6 +5,7 @@
 #include <QMetaObject>
 #include <QUuid>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 // ---------------------------------------------------------------------------
@@ -244,14 +245,21 @@ MemoryScanner::MemoryScanner(QObject *parent)
     connect(&m_freezeTimer, &QTimer::timeout, this, &MemoryScanner::enforceFreezes);
 
     m_processPollTimer.setInterval(2000);
-    connect(&m_processPollTimer, &QTimer::timeout, this, &MemoryScanner::refreshProcesses);
+    connect(&m_processPollTimer, &QTimer::timeout, this, &MemoryScanner::refreshProcessesAsync);
 }
 
 MemoryScanner::~MemoryScanner() {
     stopTimers();
     joinScanThread();
     joinPointerThread();
+    joinProcThread();
     unpauseIfNeeded();
+}
+
+void MemoryScanner::joinProcThread() {
+    m_procGen.fetch_add(1, std::memory_order_relaxed);
+    if (m_procThread.joinable())
+        m_procThread.join();
 }
 
 void MemoryScanner::joinScanThread() {
@@ -322,6 +330,13 @@ void MemoryScanner::setHexAutoRefresh(bool on) {
         return;
     m_hexAutoRefresh = on;
     emit hexViewChanged();
+}
+
+void MemoryScanner::setHexViewVisible(bool visible) {
+    if (m_hexViewVisible == visible)
+        return;
+    m_hexViewVisible = visible;
+    emit hexViewVisibleChanged();
 }
 
 void MemoryScanner::updateTimerState() {
@@ -478,13 +493,7 @@ QVariantMap MemoryScanner::suggestedProcess() const {
     return {};
 }
 
-void MemoryScanner::refreshProcesses() {
-    if (m_demoMode)
-        return;
-    const qint64 effectiveRoot = m_runningGameRootPid > 0 ? m_runningGameRootPid : m_gameRootPid;
-    const QString effectivePath = !m_runningGamePath.isEmpty() ? m_runningGamePath : m_gamePath;
-    const QString effectiveRunner = !m_runningRunner.isEmpty() ? m_runningRunner : m_runner;
-    const QVector<mem::ProcessInfo> list = mem::listUserProcesses(effectiveRoot, effectivePath, effectiveRunner);
+static QVariantList buildProcessVariantList(const QVector<mem::ProcessInfo> &list) {
     QVariantList out;
     out.reserve(list.size());
     for (const mem::ProcessInfo &p : list) {
@@ -504,8 +513,44 @@ void MemoryScanner::refreshProcesses() {
             {"label", label},
         });
     }
-    m_processes = std::move(out);
+    return out;
+}
+
+void MemoryScanner::refreshProcesses() {
+    if (m_demoMode)
+        return;
+    m_procGen.fetch_add(1, std::memory_order_relaxed);
+    const qint64 effectiveRoot = m_runningGameRootPid > 0 ? m_runningGameRootPid : m_gameRootPid;
+    const QString effectivePath = !m_runningGamePath.isEmpty() ? m_runningGamePath : m_gamePath;
+    const QString effectiveRunner = !m_runningRunner.isEmpty() ? m_runningRunner : m_runner;
+    m_processes = buildProcessVariantList(mem::listUserProcesses(effectiveRoot, effectivePath, effectiveRunner));
     emit processesChanged();
+}
+
+void MemoryScanner::refreshProcessesAsync() {
+    if (m_demoMode)
+        return;
+    if (m_procBusy.exchange(true, std::memory_order_acq_rel))
+        return;
+    if (m_procThread.joinable())
+        m_procThread.join();
+    const quint64 gen = m_procGen.fetch_add(1, std::memory_order_relaxed) + 1;
+    const qint64 effectiveRoot = m_runningGameRootPid > 0 ? m_runningGameRootPid : m_gameRootPid;
+    const QString effectivePath = !m_runningGamePath.isEmpty() ? m_runningGamePath : m_gamePath;
+    const QString effectiveRunner = !m_runningRunner.isEmpty() ? m_runningRunner : m_runner;
+    m_procThread = std::thread([this, gen, effectiveRoot, effectivePath, effectiveRunner]() {
+        QVector<mem::ProcessInfo> list = mem::listUserProcesses(effectiveRoot, effectivePath, effectiveRunner);
+        if (gen == m_procGen.load(std::memory_order_relaxed)) {
+            QVariantList out = buildProcessVariantList(list);
+            QMetaObject::invokeMethod(this, [this, gen, out = std::move(out)]() mutable {
+                if (gen != m_procGen.load(std::memory_order_relaxed))
+                    return;
+                m_processes = std::move(out);
+                emit processesChanged();
+            }, Qt::QueuedConnection);
+        }
+        m_procBusy.store(false, std::memory_order_release);
+    });
 }
 
 bool MemoryScanner::autoAttach() {
@@ -584,9 +629,21 @@ bool MemoryScanner::attachPid(qint64 pid) {
     }
     m_attachedName = foundName;
 
-    const QVector<mem::MemoryRegion> regs = mem::readRegions(pid, false, true);
+    QVector<mem::MemoryRegion> regs;
+    mem::readRegionsAndModules(pid, &regs, &m_modules, false, true);
     m_pointerSize = mem::detectPointerSize(pid, regs);
-    refreshModulesInternal();
+    QVariantList mods;
+    mods.reserve(m_modules.size());
+    for (const mem::ModuleInfo &m : m_modules) {
+        mods.append(QVariantMap{
+            {"name", m.name},
+            {"path", m.path},
+            {"base", mem::formatHexAddress(m.base)},
+            {"end", mem::formatHexAddress(m.end)},
+            {"label", QStringLiteral("%1 (%2)").arg(m.name, mem::formatHexAddress(m.base))},
+        });
+    }
+    m_modulesVariant = std::move(mods);
     resetScan();
     clearPointerResults();
 
@@ -668,21 +725,29 @@ mem::ScanOptions MemoryScanner::parseScanOptions(const QVariantMap &map) const {
 
 void MemoryScanner::populateScanPreview() {
     QVector<ScanResultModel::Row> rows;
-    const int n = std::min<int>(static_cast<int>(m_hits.size()), kMaxPreviewRows);
+    const int n = m_hits ? std::min<int>(static_cast<int>(m_hits->size()), kMaxPreviewRows) : 0;
     rows.reserve(n);
     const size_t dispLen = mem::isStringOrAobType(m_activeType)
                                ? static_cast<size_t>(std::clamp(m_stringMatchLen, 1, 128))
                                : static_cast<size_t>(mem::valueTypeByteSize(m_activeType));
-    QByteArray liveBuf(static_cast<int>(dispLen), '\0');
+    QVector<quint64> addrs;
+    QVector<QByteArray> bufs;
+    QVector<bool> oks;
+    if (m_attached && !m_demoMode && n > 0) {
+        addrs.reserve(n);
+        for (int i = 0; i < n; ++i)
+            addrs.append((*m_hits)[static_cast<size_t>(i)].address);
+        mem::readMemoryBatch(m_attachedPid, addrs, dispLen, &bufs, &oks);
+    }
 
     for (int i = 0; i < n; ++i) {
-        const mem::ScanHit &h = m_hits[static_cast<size_t>(i)];
+        const mem::ScanHit &h = (*m_hits)[static_cast<size_t>(i)];
         ScanResultModel::Row r;
         r.address = h.address;
         r.displayAddress = mem::formatAddressWithModule(h.address, m_modules);
         r.prevValue = mem::formatBytes(h.prevBytes.data(), h.byteLen, m_activeType, m_activeHex, m_activeSigned);
-        if (m_attached && !m_demoMode && mem::readMemory(m_attachedPid, h.address, liveBuf.data(), dispLen)) {
-            r.value = mem::formatBytes(reinterpret_cast<const uint8_t *>(liveBuf.constData()),
+        if (m_attached && !m_demoMode && i < oks.size() && oks[i]) {
+            r.value = mem::formatBytes(reinterpret_cast<const uint8_t *>(bufs[i].constData()),
                                        dispLen, m_activeType, m_activeHex, m_activeSigned);
         } else {
             r.value = r.prevValue;
@@ -716,7 +781,17 @@ void MemoryScanner::firstScan(const QVariantMap &optsMap) {
     emit scanStateChanged();
 
     m_scanThread = std::thread([this, pid, opts, gen]() {
-        auto progressCb = [this, gen](double frac, const QString &st) {
+        auto lastEmit = std::chrono::steady_clock::time_point{};
+        QString lastStatus;
+        auto progressCb = [this, gen, lastEmit, lastStatus](double frac, const QString &st) mutable {
+            const auto now = std::chrono::steady_clock::now();
+            if (frac < 1.0 && st == lastStatus
+                && lastEmit.time_since_epoch().count() != 0
+                && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() < 40) {
+                return;
+            }
+            lastEmit = now;
+            lastStatus = st;
             QMetaObject::invokeMethod(this, [this, gen, frac, st]() {
                 if (gen != m_scanGeneration || !m_scanning)
                     return;
@@ -744,14 +819,14 @@ void MemoryScanner::firstScan(const QVariantMap &optsMap) {
                 return;
             }
             m_hasUndo = false;
-            m_undoHits.clear();
+            m_undoHits.reset();
             m_undoSnapshots.clear();
 
             m_hasScan = true;
             m_scanProgress = 1.0;
             if (opts.mode == mem::ScanMode::UnknownInitial) {
                 m_snapshotActive = true;
-                m_hits.clear();
+                m_hits.reset();
                 m_snapshots = std::move(res.snapshots);
                 m_totalHitCount = 0;
                 m_scanResultsModel->clear();
@@ -762,9 +837,9 @@ void MemoryScanner::firstScan(const QVariantMap &optsMap) {
             } else {
                 m_snapshotActive = false;
                 m_snapshots.clear();
-                m_hits = std::move(res.hits);
+                m_hits = std::make_shared<const std::vector<mem::ScanHit>>(std::move(res.hits));
                 m_stringMatchLen = res.stringMatchLen;
-                m_totalHitCount = static_cast<int>(m_hits.size());
+                m_totalHitCount = static_cast<int>(m_hits->size());
                 populateScanPreview();
                 m_scanStatus = res.hitLimitReached
                                    ? tr("Found %1+ addresses (limit reached). Narrow with Next Scan.").arg(m_totalHitCount)
@@ -797,7 +872,7 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
     const qint64 pid = m_attachedPid;
     const bool fromSnapshot = m_snapshotActive;
 
-    // Save undo state before mutating
+    // Save undo state before mutating (O(1) shared_ptr refcount copy)
     m_undoHits = m_hits;
     m_undoSnapshots = m_snapshots;
     m_undoSnapshotActive = m_snapshotActive;
@@ -809,9 +884,20 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
     m_scanStatus = tr("Filtering results…");
     emit scanStateChanged();
 
+    static const std::vector<mem::ScanHit> kEmptyHits;
     m_scanThread = std::thread([this, pid, opts, gen, fromSnapshot,
-                                hitsCopy = m_hits, snapsCopy = m_snapshots]() {
-        auto progressCb = [this, gen](double frac, const QString &st) {
+                                hitsPtr = m_hits, snapsCopy = m_snapshots]() {
+        auto lastEmit = std::chrono::steady_clock::time_point{};
+        QString lastStatus;
+        auto progressCb = [this, gen, lastEmit, lastStatus](double frac, const QString &st) mutable {
+            const auto now = std::chrono::steady_clock::now();
+            if (frac < 1.0 && st == lastStatus
+                && lastEmit.time_since_epoch().count() != 0
+                && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() < 40) {
+                return;
+            }
+            lastEmit = now;
+            lastStatus = st;
             QMetaObject::invokeMethod(this, [this, gen, frac, st]() {
                 if (gen != m_scanGeneration || !m_scanning)
                     return;
@@ -823,7 +909,7 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
 
         mem::ScanResult result = fromSnapshot
                                      ? mem::nextScanFromSnapshots(pid, snapsCopy, opts, m_scanCancel, progressCb)
-                                     : mem::nextScanFromHits(pid, hitsCopy, opts, m_scanCancel, progressCb);
+                                     : mem::nextScanFromHits(pid, hitsPtr ? *hitsPtr : kEmptyHits, opts, m_scanCancel, progressCb);
 
         QMetaObject::invokeMethod(this, [this, gen, res = std::move(result)]() mutable {
             if (gen != m_scanGeneration)
@@ -843,10 +929,10 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
             m_hasUndo = true;
             m_snapshotActive = false;
             m_snapshots.clear();
-            m_hits = std::move(res.hits);
+            m_hits = std::make_shared<const std::vector<mem::ScanHit>>(std::move(res.hits));
             if (res.stringMatchLen > 0)
                 m_stringMatchLen = res.stringMatchLen;
-            m_totalHitCount = static_cast<int>(m_hits.size());
+            m_totalHitCount = static_cast<int>(m_hits->size());
             m_scanProgress = 1.0;
             populateScanPreview();
             m_scanStatus = res.hitLimitReached
@@ -866,7 +952,7 @@ void MemoryScanner::undoScan() {
     m_stringMatchLen = m_undoStringMatchLen;
     m_activeType = m_undoType;
     m_hasUndo = false;
-    m_totalHitCount = static_cast<int>(m_hits.size());
+    m_totalHitCount = m_hits ? static_cast<int>(m_hits->size()) : 0;
     if (m_snapshotActive) {
         m_scanResultsModel->clear();
         m_scanStatus = tr("Restored previous memory snapshot.");
@@ -886,9 +972,9 @@ void MemoryScanner::resetScan() {
     m_stringMatchLen = 0;
     m_scanProgress = 0.0;
     m_scanStatus.clear();
-    m_hits.clear();
+    m_hits.reset();
     m_snapshots.clear();
-    m_undoHits.clear();
+    m_undoHits.reset();
     m_undoSnapshots.clear();
     m_scanResultsModel->clear();
     emit scanStateChanged();
@@ -1138,18 +1224,24 @@ void MemoryScanner::refreshLiveValues() {
     if (!verifyAttachedAlive())
         return;
 
-    // 1. Scan preview rows
+    // 1. Scan preview rows (batched in a single process_vm_readv syscall)
     const auto &scanRows = m_scanResultsModel->rows();
     if (!scanRows.isEmpty() && !m_scanning) {
         const size_t dispLen = mem::isStringOrAobType(m_activeType)
                                    ? static_cast<size_t>(std::clamp(m_stringMatchLen, 1, 128))
                                    : static_cast<size_t>(mem::valueTypeByteSize(m_activeType));
-        QByteArray buf(static_cast<int>(dispLen), '\0');
+        QVector<quint64> addrs;
+        addrs.reserve(scanRows.size());
+        for (const auto &r : scanRows)
+            addrs.append(r.address);
+        QVector<QByteArray> bufs;
+        QVector<bool> oks;
+        mem::readMemoryBatch(m_attachedPid, addrs, dispLen, &bufs, &oks);
         QVector<QString> vals;
         vals.reserve(scanRows.size());
-        for (const auto &r : scanRows) {
-            if (mem::readMemory(m_attachedPid, r.address, buf.data(), dispLen)) {
-                vals.append(mem::formatBytes(reinterpret_cast<const uint8_t *>(buf.constData()),
+        for (int i = 0; i < scanRows.size(); ++i) {
+            if (oks[i]) {
+                vals.append(mem::formatBytes(reinterpret_cast<const uint8_t *>(bufs[i].constData()),
                                              dispLen, m_activeType, m_activeHex, m_activeSigned));
             } else {
                 vals.append(QStringLiteral("??"));
@@ -1168,8 +1260,8 @@ void MemoryScanner::refreshLiveValues() {
         m_cheatTableModel->updateDynamic(i, ok ? mem::formatAddressWithModule(resolved, m_modules) : e.addressExpr, val, ok);
     }
 
-    // 3. Optional Hex Viewer auto-refresh
-    if (m_hexAutoRefresh && m_hexBaseAddr != 0)
+    // 3. Optional Hex Viewer auto-refresh (only when visible)
+    if (m_hexAutoRefresh && m_hexViewVisible && m_hexBaseAddr != 0)
         refreshHexView();
 }
 
@@ -1189,8 +1281,18 @@ void MemoryScanner::enforceFreezes() {
         if (!ok)
             continue;
         QByteArray targetBytes;
-        if (!mem::parseWriteValue(e.freezeValue, e.type, e.hex, e.signedDisplay, &targetBytes))
-            continue;
+        auto cit = m_freezeCache.constFind(e.id);
+        if (cit != m_freezeCache.constEnd()
+            && cit->freezeValue == e.freezeValue
+            && cit->type == e.type
+            && cit->hex == e.hex
+            && cit->signedDisplay == e.signedDisplay) {
+            targetBytes = cit->bytes;
+        } else {
+            if (!mem::parseWriteValue(e.freezeValue, e.type, e.hex, e.signedDisplay, &targetBytes))
+                continue;
+            m_freezeCache.insert(e.id, CachedFreeze{e.freezeValue, e.type, e.hex, e.signedDisplay, targetBytes});
+        }
         const size_t sz = static_cast<size_t>(targetBytes.size());
         if (e.freezeMode != mem::FreezeMode::Exact && !mem::isStringOrAobType(e.type)) {
             QByteArray curBytes(static_cast<int>(sz), '\0');
@@ -1255,7 +1357,17 @@ void MemoryScanner::startPointerScan(const QString &targetAddr, int maxDepth,
     emit pointerStateChanged();
 
     m_pointerThread = std::thread([this, pid, addr, maxDepth, maxOff, ptrSz, maxResults, gen]() {
-        auto progressCb = [this, gen](double frac, const QString &st) {
+        auto lastEmit = std::chrono::steady_clock::time_point{};
+        QString lastStatus;
+        auto progressCb = [this, gen, lastEmit, lastStatus](double frac, const QString &st) mutable {
+            const auto now = std::chrono::steady_clock::now();
+            if (frac < 1.0 && st == lastStatus
+                && lastEmit.time_since_epoch().count() != 0
+                && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() < 40) {
+                return;
+            }
+            lastEmit = now;
+            lastStatus = st;
             QMetaObject::invokeMethod(this, [this, gen, frac, st]() {
                 if (gen != m_pointerGeneration || !m_pointerScanning)
                     return;
@@ -1396,9 +1508,16 @@ void MemoryScanner::refreshHexView() {
     if (!m_attached || m_demoMode || m_hexBaseAddr == 0)
         return;
     const mem::HexPage page = mem::readHexPage(m_attachedPid, m_hexBaseAddr, m_hexPageBytes);
+    const bool errorChanged = (page.error != m_hexError);
     m_hexError = page.error;
 
     const bool canDiff = (m_hexPrevBaseAddr == m_hexBaseAddr && m_hexPrevBytes.size() == page.bytes.size());
+    if (canDiff && !errorChanged && !m_hexHasHighlights && !m_hexRows.isEmpty()
+        && page.bytes == m_hexPrevBytes
+        && page.validMask == m_hexLastValidMask) {
+        return;
+    }
+    bool anyChanged = false;
     QVariantList rows;
     const int numRows = (page.bytes.size() + 15) / 16;
     rows.reserve(numRows);
@@ -1413,6 +1532,8 @@ void MemoryScanner::refreshHexView() {
             const bool valid = page.validMask[idx];
             const uint8_t b = static_cast<uint8_t>(page.bytes[idx]);
             const bool changed = valid && canDiff && (static_cast<uint8_t>(m_hexPrevBytes[idx]) != b);
+            if (changed)
+                anyChanged = true;
             byteCells.append(QVariantMap{
                 {"addr", mem::formatHexAddress(m_hexBaseAddr + static_cast<quint64>(idx))},
                 {"hex", valid ? QString::number(b, 16).toUpper().rightJustified(2, '0') : QStringLiteral("??")},
@@ -1429,6 +1550,8 @@ void MemoryScanner::refreshHexView() {
     }
     m_hexPrevBaseAddr = m_hexBaseAddr;
     m_hexPrevBytes = page.bytes;
+    m_hexLastValidMask = page.validMask;
+    m_hexHasHighlights = anyChanged;
     m_hexRows = std::move(rows);
     emit hexViewChanged();
 }

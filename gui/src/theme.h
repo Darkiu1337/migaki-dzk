@@ -166,6 +166,10 @@ private:
     QStringList m_availableFonts;
     QString m_uiFont;
     QString m_monoFont;
+    QStringList m_installedFontsCache;
+    qint64 m_fontconfigMtime = -1;
+    qint64 m_fontconfigSize = -1;
+    bool m_fontsInitialized = false;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;

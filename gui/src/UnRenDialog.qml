@@ -71,7 +71,7 @@ Dialog {
 
             BusyIndicator {
                 visible: backend.unrenBusy || backend.toolsBusy
-                running: backend.unrenBusy || backend.toolsBusy
+                running: visible && root.visible && (backend.unrenBusy || backend.toolsBusy)
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
             }

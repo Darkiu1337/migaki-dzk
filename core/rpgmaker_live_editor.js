@@ -105,6 +105,7 @@
 
     var ws = null;
     var reconnectTimer = null;
+    var reconnectDelay = 2500;
     var snapshotTimer = null;
     var speedAccum = 0;
     var autoWinPending = false;
@@ -916,6 +917,12 @@
     function getActorDetails(actorId) {
         var actor = (typeof $gameActors !== "undefined" && $gameActors) ? $gameActors.actor(actorId) : null;
         if (!actor) return { id: actorId, name: "", skills: [] };
+        var learnedSet = Object.create(null);
+        if (actor._skills && actor._skills.length) {
+            for (var li = 0; li < actor._skills.length; li++) {
+                learnedSet[actor._skills[li]] = true;
+            }
+        }
         var skills = [];
         if (typeof $dataSkills !== "undefined" && $dataSkills) {
             for (var i = 1; i < $dataSkills.length; i++) {
@@ -926,7 +933,7 @@
                     name: String(sk.name),
                     description: String(sk.description || "").replace(/\s+/g, " ").trim(),
                     mpCost: Number(sk.mpCost || 0),
-                    learned: actor.isLearnedSkill(sk.id)
+                    learned: !!learnedSet[sk.id]
                 });
             }
         }
@@ -1204,10 +1211,17 @@
             } else if (action === "learn_all_skills") {
                 var sActor = (typeof $gameActors !== "undefined" && $gameActors) ? $gameActors.actor(Number(p.id) || 0) : null;
                 if (sActor && typeof $dataSkills !== "undefined" && $dataSkills) {
+                    var sLearnedSet = Object.create(null);
+                    if (sActor._skills && sActor._skills.length) {
+                        for (var sl = 0; sl < sActor._skills.length; sl++) {
+                            sLearnedSet[sActor._skills[sl]] = true;
+                        }
+                    }
                     var learned = 0;
                     for (var si = 1; si < $dataSkills.length; si++) {
-                        if ($dataSkills[si] && $dataSkills[si].name && !sActor.isLearnedSkill(si)) {
+                        if ($dataSkills[si] && $dataSkills[si].name && !sLearnedSet[si]) {
                             sActor.learnSkill(si);
+                            sLearnedSet[si] = true;
                             learned++;
                         }
                     }
@@ -1381,10 +1395,12 @@
 
     function scheduleReconnect() {
         if (reconnectTimer) return;
+        var delay = reconnectDelay;
+        reconnectDelay = Math.min(Math.round(reconnectDelay * 1.5), 30000);
         reconnectTimer = setTimeout(function() {
             reconnectTimer = null;
             connectWs();
-        }, 2500);
+        }, delay);
     }
 
     function connectWs() {
@@ -1396,6 +1412,7 @@
             return;
         }
         ws.onopen = function() {
+            reconnectDelay = 2500;
             pushSnapshot();
             if (!snapshotTimer) {
                 snapshotTimer = setInterval(function() {

@@ -15,17 +15,23 @@
 #include <QXmlStreamWriter>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <iconv.h>
 #include <limits>
+#include <mutex>
 #include <queue>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <thread>
+#include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
 
@@ -289,13 +295,17 @@ bool matchNumericBytes(const uint8_t *cur, const uint8_t *prev,
     return false;
 }
 
-bool bytesEqualCI(const uint8_t *hay, const uint8_t *needle, size_t len, bool isUtf16) {
+static inline uint8_t asciiLower(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 32) : c;
+}
+
+bool bytesEqualCI(const uint8_t *hay, const uint8_t *needleLower, size_t len, bool isUtf16) {
     if (isUtf16) {
         for (size_t i = 0; i + 1 < len; i += 2) {
             const uint16_t a = static_cast<uint16_t>(hay[i] | (hay[i + 1] << 8));
-            const uint16_t b = static_cast<uint16_t>(needle[i] | (needle[i + 1] << 8));
+            const uint16_t b = static_cast<uint16_t>(needleLower[i] | (needleLower[i + 1] << 8));
             if (a < 128 && b < 128) {
-                if (std::tolower(static_cast<unsigned char>(a)) != std::tolower(static_cast<unsigned char>(b)))
+                if (asciiLower(static_cast<uint8_t>(a)) != static_cast<uint8_t>(b))
                     return false;
             } else if (a != b) {
                 return false;
@@ -304,10 +314,26 @@ bool bytesEqualCI(const uint8_t *hay, const uint8_t *needle, size_t len, bool is
         return true;
     }
     for (size_t i = 0; i < len; ++i) {
-        if (std::tolower(hay[i]) != std::tolower(needle[i]))
+        if (asciiLower(hay[i]) != needleLower[i])
             return false;
     }
     return true;
+}
+
+static QByteArray prelowerNeedle(const QByteArray &needle, bool isUtf16) {
+    QByteArray out = needle;
+    uint8_t *p = reinterpret_cast<uint8_t *>(out.data());
+    const size_t len = static_cast<size_t>(out.size());
+    if (isUtf16) {
+        for (size_t i = 0; i + 1 < len; i += 2) {
+            if (p[i + 1] == 0 && p[i] < 128)
+                p[i] = asciiLower(p[i]);
+        }
+    } else {
+        for (size_t i = 0; i < len; ++i)
+            p[i] = asciiLower(p[i]);
+    }
+    return out;
 }
 
 bool bytesEqualMask(const uint8_t *hay, const uint8_t *needle, const uint8_t *mask, size_t len) {
@@ -334,9 +360,14 @@ bool addrInRegions(quint64 addr, const QVector<MemoryRegion> &regions) {
 }
 
 const ModuleInfo *findModuleForAddr(quint64 addr, const QVector<ModuleInfo> &modules) {
-    for (const ModuleInfo &m : modules) {
-        if (addr >= m.base && addr < m.end)
-            return &m;
+    auto it = std::upper_bound(modules.cbegin(), modules.cend(), addr,
+                               [](quint64 v, const ModuleInfo &m) { return v < m.base; });
+    while (it != modules.cbegin()) {
+        --it;
+        if (addr >= it->base && addr < it->end)
+            return &(*it);
+        if (it->prefixMaxEnd <= addr)
+            break;
     }
     return nullptr;
 }
@@ -658,12 +689,18 @@ QVector<ProcessInfo> listUserProcesses(qint64 rootPid,
         ProcessInfo info;
         info.pid = pid;
         info.ppid = ppid;
-        info.name = QString::fromUtf8(readProcFile(QStringLiteral("/proc/%1/comm").arg(pid))).trimmed();
         const QByteArray cmdRaw = readProcFile(QStringLiteral("/proc/%1/cmdline").arg(pid));
+        if (cmdRaw.isEmpty())
+            continue;
+        info.rssKb = parseStatusRssKb(readProcFile(QStringLiteral("/proc/%1/status").arg(pid)));
+        if (info.rssKb == 0)
+            continue;
+        info.name = QString::fromUtf8(readProcFile(QStringLiteral("/proc/%1/comm").arg(pid))).trimmed();
         QList<QByteArray> parts = cmdRaw.split('\0');
         while (!parts.isEmpty() && parts.last().isEmpty())
             parts.removeLast();
         QStringList args;
+        args.reserve(parts.size());
         for (const QByteArray &p : parts)
             args.append(QString::fromUtf8(p));
         info.cmdline = args.join(' ');
@@ -673,9 +710,6 @@ QVector<ProcessInfo> listUserProcesses(qint64 rootPid,
                 info.name = argv0Base;
         }
         info.exePath = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(pid));
-        info.rssKb = parseStatusRssKb(readProcFile(QStringLiteral("/proc/%1/status").arg(pid)));
-        if (info.rssKb == 0)
-            continue;
         list.append(std::move(info));
     }
 
@@ -951,6 +985,44 @@ bool readMemory(qint64 pid, quint64 addr, void *buf, size_t len, int *errNo) {
     return true;
 }
 
+void readMemoryBatch(qint64 pid, const QVector<quint64> &addrs, size_t elemSize,
+                     QVector<QByteArray> *outBufs, QVector<bool> *outOk) {
+    const int count = static_cast<int>(addrs.size());
+    outBufs->resize(count);
+    outOk->assign(count, false);
+    if (pid <= 0 || elemSize == 0 || count == 0)
+        return;
+    for (int i = 0; i < count; ++i)
+        (*outBufs)[i].resize(static_cast<int>(elemSize));
+
+    constexpr int kBatch = 256;
+    struct iovec local[kBatch];
+    struct iovec remote[kBatch];
+    for (int base = 0; base < count; base += kBatch) {
+        const int n = std::min(kBatch, count - base);
+        for (int j = 0; j < n; ++j) {
+            local[j].iov_base = (*outBufs)[base + j].data();
+            local[j].iov_len = elemSize;
+            remote[j].iov_base = reinterpret_cast<void *>(addrs[base + j]);
+            remote[j].iov_len = elemSize;
+        }
+        const ssize_t got = ::process_vm_readv(static_cast<pid_t>(pid), local,
+                                                 static_cast<unsigned long>(n),
+                                                 remote, static_cast<unsigned long>(n), 0);
+        const ssize_t expected = static_cast<ssize_t>(n) * static_cast<ssize_t>(elemSize);
+        if (got == expected) {
+            for (int j = 0; j < n; ++j)
+                (*outOk)[base + j] = true;
+        } else {
+            // Partial read or error: retry individually so valid entries still succeed.
+            for (int j = 0; j < n; ++j) {
+                (*outOk)[base + j] = readMemory(pid, addrs[base + j],
+                                                (*outBufs)[base + j].data(), elemSize);
+            }
+        }
+    }
+}
+
 bool writeMemory(qint64 pid, quint64 addr, const void *buf, size_t len, int *errNo) {
     if (pid <= 0 || len == 0 || !buf)
         return false;
@@ -973,6 +1045,175 @@ bool writeMemory(qint64 pid, quint64 addr, const void *buf, size_t len, int *err
     return true;
 }
 
+static bool parseHexSpan(const char *p, const char *end, quint64 *out) {
+    quint64 val = 0;
+    const auto rc = std::from_chars(p, end, val, 16);
+    if (rc.ec != std::errc() || rc.ptr == p)
+        return false;
+    *out = val;
+    return true;
+}
+
+static void parseMapsBuffer(const QByteArray &all,
+                            QVector<MemoryRegion> *outRegions,
+                            QVector<ModuleInfo> *outModules,
+                            bool writableOnly, bool includeExecutable,
+                            quint64 startAddr, quint64 endAddr) {
+    QHash<QByteArray, int> modByPath;
+    const char *data = all.constData();
+    const qsizetype total = all.size();
+    qsizetype pos = 0;
+    while (pos < total) {
+        qsizetype nl = all.indexOf('\n', pos);
+        if (nl < 0)
+            nl = total;
+        const char *line = data + pos;
+        const char *lineEnd = data + nl;
+        pos = nl + 1;
+        while (line < lineEnd && (*line == ' ' || *line == '\t'))
+            ++line;
+        while (lineEnd > line && (*(lineEnd - 1) == ' ' || *(lineEnd - 1) == '\t' || *(lineEnd - 1) == '\r'))
+            --lineEnd;
+        if (line >= lineEnd)
+            continue;
+
+        // Col 0: start-end
+        const char *c0 = line;
+        const char *p = c0;
+        while (p < lineEnd && *p != ' ' && *p != '\t')
+            ++p;
+        const char *dash = static_cast<const char *>(std::memchr(c0, '-', static_cast<size_t>(p - c0)));
+        if (!dash || dash <= c0 || dash + 1 >= p)
+            continue;
+        quint64 s = 0, e = 0;
+        if (!parseHexSpan(c0, dash, &s) || !parseHexSpan(dash + 1, p, &e) || e <= s)
+            continue;
+
+        // Col 1: perms
+        while (p < lineEnd && (*p == ' ' || *p == '\t'))
+            ++p;
+        const char *c1 = p;
+        while (p < lineEnd && *p != ' ' && *p != '\t')
+            ++p;
+        if (p - c1 < 4)
+            continue;
+        const bool readable = (c1[0] == 'r');
+        const bool writable = (c1[1] == 'w');
+        const bool executable = (c1[2] == 'x');
+        const bool isPrivate = (c1[3] == 'p');
+
+        // Col 2: offset
+        while (p < lineEnd && (*p == ' ' || *p == '\t'))
+            ++p;
+        const char *c2 = p;
+        while (p < lineEnd && *p != ' ' && *p != '\t')
+            ++p;
+        quint64 mapOffset = 0;
+        parseHexSpan(c2, p, &mapOffset);
+
+        // Skip col 3 (dev) and col 4 (inode)
+        int skipped = 0;
+        for (int k = 0; k < 2; ++k) {
+            while (p < lineEnd && (*p == ' ' || *p == '\t'))
+                ++p;
+            const char *cs = p;
+            while (p < lineEnd && *p != ' ' && *p != '\t')
+                ++p;
+            if (p > cs)
+                ++skipped;
+        }
+        if (skipped < 2)
+            continue;
+
+        // Col 5+: pathname (optional)
+        while (p < lineEnd && (*p == ' ' || *p == '\t'))
+            ++p;
+        const QByteArray rawPath = (p < lineEnd)
+                                       ? QByteArray(p, static_cast<qsizetype>(lineEnd - p))
+                                       : QByteArray();
+
+        if (outRegions) {
+            if (readable && (!writableOnly || writable) && (includeExecutable || !executable || writable)) {
+                if (rawPath != "[vvar]" && rawPath != "[vsyscall]" && !rawPath.startsWith("/dev/")) {
+                    quint64 rs = s;
+                    quint64 re = e;
+                    if ((endAddr == ~0ULL || rs < endAddr) && re > startAddr) {
+                        if (rs < startAddr)
+                            rs = startAddr;
+                        if (endAddr != ~0ULL && re > endAddr)
+                            re = endAddr;
+                        if (re > rs) {
+                            MemoryRegion r;
+                            r.start = rs;
+                            r.end = re;
+                            r.readable = readable;
+                            r.writable = writable;
+                            r.executable = executable;
+                            r.isPrivate = isPrivate;
+                            r.offset = mapOffset;
+                            if (!rawPath.isEmpty())
+                                r.pathname = QString::fromUtf8(rawPath);
+                            outRegions->append(std::move(r));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (outModules && !rawPath.isEmpty() && !rawPath.startsWith('[')
+            && !rawPath.startsWith("/dev/") && !rawPath.startsWith("memfd:")
+            && !rawPath.endsWith(" (deleted)")) {
+            const auto it = modByPath.constFind(rawPath);
+            if (it == modByPath.constEnd()) {
+                const QString pathStr = QString::fromUtf8(rawPath);
+                const qsizetype slash = pathStr.lastIndexOf('/');
+                const QString name = (slash >= 0) ? pathStr.mid(slash + 1) : pathStr;
+                if (!name.isEmpty()) {
+                    ModuleInfo m;
+                    m.name = name;
+                    m.path = pathStr;
+                    m.base = s;
+                    m.end = e;
+                    modByPath.insert(rawPath, outModules->size());
+                    outModules->append(std::move(m));
+                }
+            } else {
+                ModuleInfo &m = (*outModules)[it.value()];
+                m.base = std::min(m.base, s);
+                m.end = std::max(m.end, e);
+            }
+        }
+    }
+    if (outModules) {
+        std::sort(outModules->begin(), outModules->end(), [](const ModuleInfo &a, const ModuleInfo &b) {
+            return a.base < b.base;
+        });
+        quint64 runningMax = 0;
+        for (ModuleInfo &m : *outModules) {
+            runningMax = std::max(runningMax, m.end);
+            m.prefixMaxEnd = runningMax;
+        }
+    }
+}
+
+void readRegionsAndModules(qint64 pid, QVector<MemoryRegion> *outRegions,
+                           QVector<ModuleInfo> *outModules,
+                           bool writableOnly, bool includeExecutable,
+                           QString *errorMessage) {
+    if (outRegions)
+        outRegions->clear();
+    if (outModules)
+        outModules->clear();
+    QFile f(QStringLiteral("/proc/%1/maps").arg(pid));
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errorMessage)
+            *errorMessage = QStringLiteral("Cannot open /proc/%1/maps: %2").arg(pid).arg(f.errorString());
+        return;
+    }
+    const QByteArray all = f.readAll();
+    parseMapsBuffer(all, outRegions, outModules, writableOnly, includeExecutable, 0, ~0ULL);
+}
+
 QVector<MemoryRegion> readRegions(qint64 pid, bool writableOnly, bool includeExecutable,
                                   quint64 startAddr, quint64 endAddr, QString *errorMessage) {
     QVector<MemoryRegion> out;
@@ -983,117 +1224,17 @@ QVector<MemoryRegion> readRegions(qint64 pid, bool writableOnly, bool includeExe
         return out;
     }
     const QByteArray all = f.readAll();
-    const QList<QByteArray> lines = all.split('\n');
-    for (const QByteArray &rawLine : lines) {
-        const QString line = QString::fromUtf8(rawLine).trimmed();
-        if (line.isEmpty())
-            continue;
-        const QStringList cols = line.split(QRegularExpression("\\s+"));
-        if (cols.size() < 5)
-            continue;
-        const int dash = cols[0].indexOf('-');
-        if (dash <= 0)
-            continue;
-        bool okS = false;
-        bool okE = false;
-        quint64 s = cols[0].left(dash).toULongLong(&okS, 16);
-        quint64 e = cols[0].mid(dash + 1).toULongLong(&okE, 16);
-        if (!okS || !okE || e <= s)
-            continue;
-        const QString perms = cols[1];
-        if (perms.size() < 4)
-            continue;
-        const bool readable = perms[0] == 'r';
-        const bool writable = perms[1] == 'w';
-        const bool executable = perms[2] == 'x';
-        const bool isPrivate = perms[3] == 'p';
-        if (!readable)
-            continue;
-        if (writableOnly && !writable)
-            continue;
-        if (!includeExecutable && executable && !writable)
-            continue;
-
-        QString pathname;
-        if (cols.size() >= 6)
-            pathname = line.section(QRegularExpression("\\s+"), 5).trimmed();
-        if (pathname == "[vvar]" || pathname == "[vsyscall]" || pathname.startsWith("/dev/"))
-            continue;
-
-        if (endAddr != ~0ULL && s >= endAddr)
-            continue;
-        if (e <= startAddr)
-            continue;
-        if (s < startAddr)
-            s = startAddr;
-        if (endAddr != ~0ULL && e > endAddr)
-            e = endAddr;
-        if (e <= s)
-            continue;
-
-        MemoryRegion r;
-        r.start = s;
-        r.end = e;
-        r.readable = readable;
-        r.writable = writable;
-        r.executable = executable;
-        r.isPrivate = isPrivate;
-        r.offset = cols[2].toULongLong(nullptr, 16);
-        r.pathname = pathname;
-        out.append(std::move(r));
-    }
+    parseMapsBuffer(all, &out, nullptr, writableOnly, includeExecutable, startAddr, endAddr);
     return out;
 }
 
 QVector<ModuleInfo> readModules(qint64 pid) {
     QVector<ModuleInfo> out;
-    QHash<QString, int> byKey;
     QFile f(QStringLiteral("/proc/%1/maps").arg(pid));
     if (!f.open(QIODevice::ReadOnly))
         return out;
-    const QList<QByteArray> lines = f.readAll().split('\n');
-    for (const QByteArray &rawLine : lines) {
-        const QString line = QString::fromUtf8(rawLine).trimmed();
-        if (line.isEmpty())
-            continue;
-        const QStringList cols = line.split(QRegularExpression("\\s+"));
-        if (cols.size() < 6)
-            continue;
-        const QString path = line.section(QRegularExpression("\\s+"), 5).trimmed();
-        if (path.isEmpty() || path.startsWith('[') || path.startsWith("/dev/")
-            || path.startsWith("memfd:") || path.endsWith(" (deleted)"))
-            continue;
-        const int dash = cols[0].indexOf('-');
-        if (dash <= 0)
-            continue;
-        bool okS = false;
-        bool okE = false;
-        const quint64 s = cols[0].left(dash).toULongLong(&okS, 16);
-        const quint64 e = cols[0].mid(dash + 1).toULongLong(&okE, 16);
-        if (!okS || !okE || e <= s)
-            continue;
-
-        const QString name = QFileInfo(path).fileName();
-        if (name.isEmpty())
-            continue;
-        const auto it = byKey.constFind(path);
-        if (it == byKey.constEnd()) {
-            ModuleInfo m;
-            m.name = name;
-            m.path = path;
-            m.base = s;
-            m.end = e;
-            byKey.insert(path, out.size());
-            out.append(std::move(m));
-        } else {
-            ModuleInfo &m = out[it.value()];
-            m.base = std::min(m.base, s);
-            m.end = std::max(m.end, e);
-        }
-    }
-    std::sort(out.begin(), out.end(), [](const ModuleInfo &a, const ModuleInfo &b) {
-        return a.base < b.base;
-    });
+    const QByteArray all = f.readAll();
+    parseMapsBuffer(all, nullptr, &out, false, true, 0, ~0ULL);
     return out;
 }
 
@@ -1545,6 +1686,293 @@ int compareBytes(const uint8_t *a, const uint8_t *b, ValueType type, bool signed
 // Scanner algorithms
 // ---------------------------------------------------------------------------
 
+static void scanStringChunk(const uint8_t *buf, size_t scanEnd, quint64 chunkBase,
+                            ValueType type, bool hasWildcard, bool caseSensitive, bool isUtf16,
+                            const uint8_t *patData, const uint8_t *maskData, size_t patLen,
+                            size_t step, std::vector<ScanHit> &hits, bool *hitLimitReached) {
+    if (patLen == 0)
+        return;
+    const bool useExactMemchr = (type == ValueType::ByteArray && !hasWildcard)
+                                || (type != ValueType::ByteArray && caseSensitive);
+    size_t anchorIdx = 0;
+    uint8_t anchorByte = patData[0];
+    bool hasAnchor = false;
+    if (type == ValueType::ByteArray && hasWildcard) {
+        for (size_t k = 0; k < patLen; ++k) {
+            if (maskData[k]) {
+                anchorIdx = k;
+                anchorByte = patData[k];
+                hasAnchor = true;
+                break;
+            }
+        }
+    }
+
+    if (useExactMemchr && step == 1) {
+        size_t i = 0;
+        while (i < scanEnd) {
+            const void *p = std::memchr(buf + i, patData[0], scanEnd - i);
+            if (!p)
+                break;
+            const size_t pos = static_cast<size_t>(static_cast<const uint8_t *>(p) - buf);
+            if (patLen == 1 || std::memcmp(buf + pos, patData, patLen) == 0) {
+                ScanHit h;
+                h.address = chunkBase + pos;
+                h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
+                std::memcpy(h.prevBytes.data(), buf + pos, h.byteLen);
+                hits.push_back(h);
+                if (hits.size() >= kMaxScanHits) {
+                    *hitLimitReached = true;
+                    return;
+                }
+            }
+            i = pos + 1;
+        }
+        return;
+    }
+
+    if (type == ValueType::ByteArray && hasWildcard && hasAnchor) {
+        size_t i = 0;
+        while (i < scanEnd) {
+            const void *p = std::memchr(buf + i + anchorIdx, anchorByte, scanEnd - i);
+            if (!p)
+                break;
+            const size_t pos = static_cast<size_t>(static_cast<const uint8_t *>(p) - buf) - anchorIdx;
+            if (bytesEqualMask(buf + pos, patData, maskData, patLen)) {
+                ScanHit h;
+                h.address = chunkBase + pos;
+                h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
+                std::memcpy(h.prevBytes.data(), buf + pos, h.byteLen);
+                hits.push_back(h);
+                if (hits.size() >= kMaxScanHits) {
+                    *hitLimitReached = true;
+                    return;
+                }
+            }
+            i = pos + 1;
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < scanEnd; i += step) {
+        bool hit = false;
+        if (type == ValueType::ByteArray && hasWildcard)
+            hit = bytesEqualMask(buf + i, patData, maskData, patLen);
+        else if (type != ValueType::ByteArray && !caseSensitive)
+            hit = bytesEqualCI(buf + i, patData, patLen, isUtf16);
+        else
+            hit = (std::memcmp(buf + i, patData, patLen) == 0);
+        if (hit) {
+            ScanHit h;
+            h.address = chunkBase + i;
+            h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
+            std::memcpy(h.prevBytes.data(), buf + i, h.byteLen);
+            hits.push_back(h);
+            if (hits.size() >= kMaxScanHits) {
+                *hitLimitReached = true;
+                return;
+            }
+        }
+    }
+}
+
+template <typename T>
+static void scanNumericChunkTyped(const uint8_t *cur, const uint8_t *prev,
+                                  size_t startI, size_t len, size_t align,
+                                  quint64 baseAddr, ScanMode mode,
+                                  T v1, T v2,
+                                  std::vector<ScanHit> &hits, bool *hitLimitReached,
+                                  size_t maxHits) {
+    constexpr size_t sz = sizeof(T);
+    const T lo = (v1 < v2) ? v1 : v2;
+    const T hi = (v1 < v2) ? v2 : v1;
+    auto pushHit = [&](size_t i, T val) {
+        ScanHit h;
+        h.address = baseAddr + i;
+        h.byteLen = static_cast<uint8_t>(sz);
+        std::memcpy(h.prevBytes.data(), &val, sz);
+        hits.push_back(h);
+        if (hits.size() >= maxHits) {
+            *hitLimitReached = true;
+            return false;
+        }
+        return true;
+    };
+    switch (mode) {
+    case ScanMode::Exact:
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c;
+            std::memcpy(&c, cur + i, sz);
+            if (c == v1 && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::GreaterThan:
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c;
+            std::memcpy(&c, cur + i, sz);
+            if (c > v1 && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::LessThan:
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c;
+            std::memcpy(&c, cur + i, sz);
+            if (c < v1 && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::Between:
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c;
+            std::memcpy(&c, cur + i, sz);
+            if (c >= lo && c <= hi && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::Changed:
+        if (!prev)
+            return;
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c, p;
+            std::memcpy(&c, cur + i, sz);
+            std::memcpy(&p, prev + i, sz);
+            if (c != p && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::Unchanged:
+        if (!prev)
+            return;
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c, p;
+            std::memcpy(&c, cur + i, sz);
+            std::memcpy(&p, prev + i, sz);
+            if (c == p && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::Increased:
+        if (!prev)
+            return;
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c, p;
+            std::memcpy(&c, cur + i, sz);
+            std::memcpy(&p, prev + i, sz);
+            if (c > p && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::Decreased:
+        if (!prev)
+            return;
+        for (size_t i = startI; i + sz <= len; i += align) {
+            T c, p;
+            std::memcpy(&c, cur + i, sz);
+            std::memcpy(&p, prev + i, sz);
+            if (c < p && !pushHit(i, c))
+                return;
+        }
+        return;
+    case ScanMode::IncreasedBy:
+        if (!prev)
+            return;
+        if constexpr (std::is_signed_v<T>) {
+            if (v1 < 0)
+                return;
+        }
+        {
+            using U = std::make_unsigned_t<T>;
+            const U targetDelta = static_cast<U>(v1);
+            for (size_t i = startI; i + sz <= len; i += align) {
+                T c, p;
+                std::memcpy(&c, cur + i, sz);
+                std::memcpy(&p, prev + i, sz);
+                if (c >= p && static_cast<U>(static_cast<U>(c) - static_cast<U>(p)) == targetDelta && !pushHit(i, c))
+                    return;
+            }
+        }
+        return;
+    case ScanMode::DecreasedBy:
+        if (!prev)
+            return;
+        if constexpr (std::is_signed_v<T>) {
+            if (v1 < 0)
+                return;
+        }
+        {
+            using U = std::make_unsigned_t<T>;
+            const U targetDelta = static_cast<U>(v1);
+            for (size_t i = startI; i + sz <= len; i += align) {
+                T c, p;
+                std::memcpy(&c, cur + i, sz);
+                std::memcpy(&p, prev + i, sz);
+                if (p >= c && static_cast<U>(static_cast<U>(p) - static_cast<U>(c)) == targetDelta && !pushHit(i, c))
+                    return;
+            }
+        }
+        return;
+    case ScanMode::UnknownInitial:
+        return;
+    }
+}
+
+static void scanNumericChunkFast(const uint8_t *cur, const uint8_t *prev,
+                                 size_t startI, size_t len, size_t align,
+                                 quint64 baseAddr, ValueType type, ScanMode mode,
+                                 bool signedValues, bool hasV1, bool hasV2,
+                                 const QByteArray &v1Bytes, const QByteArray &v2Bytes,
+                                 double f1, double f1Tol, double f2,
+                                 std::vector<ScanHit> &hits, bool *hitLimitReached,
+                                 size_t maxHits) {
+    if (!isFloatType(type)) {
+        auto runInt = [&](auto tag) {
+            using T = decltype(tag);
+            T v1 = 0, v2 = 0;
+            if (hasV1 && static_cast<size_t>(v1Bytes.size()) >= sizeof(T))
+                std::memcpy(&v1, v1Bytes.constData(), sizeof(T));
+            if (hasV2 && static_cast<size_t>(v2Bytes.size()) >= sizeof(T))
+                std::memcpy(&v2, v2Bytes.constData(), sizeof(T));
+            scanNumericChunkTyped<T>(cur, prev, startI, len, align, baseAddr, mode,
+                                     v1, v2, hits, hitLimitReached, maxHits);
+        };
+        if (signedValues) {
+            switch (type) {
+            case ValueType::Int8: runInt(int8_t{}); return;
+            case ValueType::Int16: runInt(int16_t{}); return;
+            case ValueType::Int32: runInt(int32_t{}); return;
+            case ValueType::Int64: runInt(int64_t{}); return;
+            default: break;
+            }
+        } else {
+            switch (type) {
+            case ValueType::Int8: runInt(uint8_t{}); return;
+            case ValueType::Int16: runInt(uint16_t{}); return;
+            case ValueType::Int32: runInt(uint32_t{}); return;
+            case ValueType::Int64: runInt(uint64_t{}); return;
+            default: break;
+            }
+        }
+    }
+    const size_t valSize = static_cast<size_t>(valueTypeByteSize(type));
+    for (size_t i = startI; i + valSize <= len; i += align) {
+        if (matchNumericBytes(cur + i, prev ? (prev + i) : nullptr, type, mode,
+                              signedValues, hasV1, hasV2, v1Bytes, v2Bytes,
+                              f1, f1Tol, f2)) {
+            ScanHit h;
+            h.address = baseAddr + i;
+            h.byteLen = static_cast<uint8_t>(valSize);
+            std::memcpy(h.prevBytes.data(), cur + i, valSize);
+            hits.push_back(h);
+            if (hits.size() >= maxHits) {
+                *hitLimitReached = true;
+                return;
+            }
+        }
+    }
+}
+
 ScanResult firstScan(qint64 pid, const ScanOptions &opts,
                      const std::atomic<bool> &cancelFlag,
                      const ProgressCallback &progressCb) {
@@ -1622,13 +2050,15 @@ ScanResult firstScan(qint64 pid, const ScanOptions &opts,
             }
             mask.fill('\x01', needle.size());
         }
+        const bool isUtf16 = (opts.type == ValueType::StringUtf16);
+        const bool hasWildcard = mask.contains('\x00');
+        if (opts.type != ValueType::ByteArray && !opts.caseSensitive)
+            needle = prelowerNeedle(needle, isUtf16);
         res.stringMatchLen = needle.size();
         const size_t patLen = static_cast<size_t>(needle.size());
-        const size_t step = (opts.type == ValueType::StringUtf16) ? 2 : 1;
-        const bool isUtf16 = (opts.type == ValueType::StringUtf16);
+        const size_t step = isUtf16 ? 2 : 1;
         const uint8_t *patData = reinterpret_cast<const uint8_t *>(needle.constData());
         const uint8_t *maskData = reinterpret_cast<const uint8_t *>(mask.constData());
-        const bool hasWildcard = mask.contains('\x00');
 
         std::vector<uint8_t> buf;
         for (const MemoryRegion &r : regions) {
@@ -1649,27 +2079,9 @@ ScanResult firstScan(qint64 pid, const ScanOptions &opts,
                 buf.resize(want);
                 if (readMemory(pid, r.start + off, buf.data(), want)) {
                     const size_t scanEnd = std::min<size_t>(want - patLen + 1, kReadChunkBytes);
-                    for (size_t i = 0; i < scanEnd; i += step) {
-                        bool hit = false;
-                        if (opts.type == ValueType::ByteArray && hasWildcard)
-                            hit = bytesEqualMask(buf.data() + i, patData, maskData, patLen);
-                        else if (opts.type != ValueType::ByteArray && !opts.caseSensitive)
-                            hit = bytesEqualCI(buf.data() + i, patData, patLen, isUtf16);
-                        else
-                            hit = (std::memcmp(buf.data() + i, patData, patLen) == 0);
-
-                        if (hit) {
-                            ScanHit h;
-                            h.address = r.start + off + i;
-                            h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
-                            std::memcpy(h.prevBytes.data(), buf.data() + i, h.byteLen);
-                            res.hits.push_back(h);
-                            if (res.hits.size() >= kMaxScanHits) {
-                                res.hitLimitReached = true;
-                                break;
-                            }
-                        }
-                    }
+                    scanStringChunk(buf.data(), scanEnd, r.start + off, opts.type, hasWildcard,
+                                    opts.caseSensitive, isUtf16, patData, maskData, patLen, step,
+                                    res.hits, &res.hitLimitReached);
                 }
                 if (res.hitLimitReached)
                     break;
@@ -1707,6 +2119,98 @@ ScanResult firstScan(qint64 pid, const ScanOptions &opts,
         return res;
     }
 
+    const unsigned hwThreads = std::min<unsigned>(std::max(1u, std::thread::hardware_concurrency()), 8u);
+    const bool useParallel = (hwThreads > 1 && totalBytes >= 4ULL * 1024ULL * 1024ULL && regions.size() > 1);
+    if (useParallel) {
+        std::atomic<size_t> nextIdx{0};
+        std::atomic<quint64> scannedAtomic{0};
+        std::atomic<bool> limitHit{false};
+        std::mutex progressMtx;
+        std::atomic<int64_t> lastProgMs{0};
+        const size_t numThreads = std::min<size_t>(hwThreads, static_cast<size_t>(regions.size()));
+        const size_t perWorkerCap = kMaxScanHits;
+        std::vector<std::vector<ScanHit>> workerHits(numThreads);
+        std::vector<std::thread> threads;
+        threads.reserve(numThreads);
+        for (size_t t = 0; t < numThreads; ++t) {
+            threads.emplace_back([&, t]() {
+                std::vector<uint8_t> buf;
+                bool localLimit = false;
+                while (!cancelFlag.load(std::memory_order_relaxed) && !limitHit.load(std::memory_order_relaxed)) {
+                    const size_t idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= static_cast<size_t>(regions.size()))
+                        break;
+                    const MemoryRegion &r = regions[static_cast<qsizetype>(idx)];
+                    const quint64 rLen = r.end - r.start;
+                    quint64 off = 0;
+                    while (off < rLen) {
+                        if (cancelFlag.load(std::memory_order_relaxed) || limitHit.load(std::memory_order_relaxed))
+                            break;
+                        const size_t chunk = static_cast<size_t>(std::min<quint64>(kReadChunkBytes, rLen - off));
+                        if (chunk < valSize)
+                            break;
+                        buf.resize(chunk);
+                        if (readMemory(pid, r.start + off, buf.data(), chunk)) {
+                            const quint64 chunkBase = r.start + off;
+                            const size_t rem = static_cast<size_t>(chunkBase % align);
+                            const size_t startI = (rem == 0) ? 0 : (align - rem);
+                            scanNumericChunkFast(buf.data(), nullptr, startI, chunk, align, chunkBase,
+                                                 opts.type, opts.mode, opts.signedValues,
+                                                 hasV1, hasV2, v1Bytes, v2Bytes, f1, f1Tol, f2,
+                                                 workerHits[t], &localLimit, perWorkerCap);
+                            if (localLimit) {
+                                limitHit.store(true, std::memory_order_relaxed);
+                                break;
+                            }
+                        }
+                        off += chunk;
+                        const quint64 done = scannedAtomic.fetch_add(chunk, std::memory_order_relaxed) + chunk;
+                        if (progressCb && totalBytes > 0) {
+                            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                      std::chrono::steady_clock::now().time_since_epoch())
+                                                      .count();
+                            const int64_t prevMs = lastProgMs.load(std::memory_order_relaxed);
+                            if (done >= totalBytes || nowMs - prevMs >= 40) {
+                                std::lock_guard<std::mutex> lk(progressMtx);
+                                lastProgMs.store(nowMs, std::memory_order_relaxed);
+                                progressCb(static_cast<double>(done) / static_cast<double>(totalBytes),
+                                           QStringLiteral("Scanning…"));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        for (std::thread &th : threads)
+            th.join();
+        res.bytesScanned = scannedAtomic.load(std::memory_order_relaxed);
+        if (cancelFlag.load(std::memory_order_relaxed)) {
+            res.cancelled = true;
+            return res;
+        }
+        size_t totalHits = 0;
+        for (const auto &v : workerHits)
+            totalHits += v.size();
+        res.hits.reserve(std::min(totalHits, kMaxScanHits));
+        for (auto &v : workerHits) {
+            for (const ScanHit &h : v) {
+                res.hits.push_back(h);
+                if (res.hits.size() >= kMaxScanHits) {
+                    res.hitLimitReached = true;
+                    break;
+                }
+            }
+            if (res.hitLimitReached)
+                break;
+        }
+        if (limitHit.load(std::memory_order_relaxed))
+            res.hitLimitReached = true;
+        std::sort(res.hits.begin(), res.hits.end(), [](const ScanHit &a, const ScanHit &b) {
+            return a.address < b.address;
+        });
+        return res;
+    }
+
     std::vector<uint8_t> buf;
     for (const MemoryRegion &r : regions) {
         if (cancelFlag.load(std::memory_order_relaxed)) {
@@ -1728,21 +2232,10 @@ ScanResult firstScan(qint64 pid, const ScanOptions &opts,
                 const quint64 chunkBase = r.start + off;
                 const size_t rem = static_cast<size_t>(chunkBase % align);
                 const size_t startI = (rem == 0) ? 0 : (align - rem);
-                for (size_t i = startI; i + valSize <= chunk; i += align) {
-                    if (matchNumericBytes(buf.data() + i, nullptr, opts.type, opts.mode,
-                                          opts.signedValues, hasV1, hasV2, v1Bytes, v2Bytes,
-                                          f1, f1Tol, f2)) {
-                        ScanHit h;
-                        h.address = chunkBase + i;
-                        h.byteLen = static_cast<uint8_t>(valSize);
-                        std::memcpy(h.prevBytes.data(), buf.data() + i, valSize);
-                        res.hits.push_back(h);
-                        if (res.hits.size() >= kMaxScanHits) {
-                            res.hitLimitReached = true;
-                            break;
-                        }
-                    }
-                }
+                scanNumericChunkFast(buf.data(), nullptr, startI, chunk, align, chunkBase,
+                                     opts.type, opts.mode, opts.signedValues,
+                                     hasV1, hasV2, v1Bytes, v2Bytes, f1, f1Tol, f2,
+                                     res.hits, &res.hitLimitReached, kMaxScanHits);
             }
             if (res.hitLimitReached)
                 break;
@@ -1811,21 +2304,10 @@ ScanResult nextScanFromSnapshots(qint64 pid,
             const uint8_t *prevData = reinterpret_cast<const uint8_t *>(snap.data.constData());
             const size_t rem = static_cast<size_t>(snap.start % align);
             const size_t startI = (rem == 0) ? 0 : (align - rem);
-            for (size_t i = startI; i + valSize <= len; i += align) {
-                if (matchNumericBytes(curBuf.data() + i, prevData + i, opts.type, opts.mode,
-                                      opts.signedValues, hasV1, hasV2, v1Bytes, v2Bytes,
-                                      f1, f1Tol, f2)) {
-                    ScanHit h;
-                    h.address = snap.start + i;
-                    h.byteLen = static_cast<uint8_t>(valSize);
-                    std::memcpy(h.prevBytes.data(), curBuf.data() + i, valSize);
-                    res.hits.push_back(h);
-                    if (res.hits.size() >= kMaxScanHits) {
-                        res.hitLimitReached = true;
-                        break;
-                    }
-                }
-            }
+            scanNumericChunkFast(curBuf.data(), prevData, startI, len, align, snap.start,
+                                 opts.type, opts.mode, opts.signedValues,
+                                 hasV1, hasV2, v1Bytes, v2Bytes, f1, f1Tol, f2,
+                                 res.hits, &res.hitLimitReached, kMaxScanHits);
         }
         res.bytesScanned += len;
         if (progressCb && totalBytes > 0)
@@ -1861,33 +2343,59 @@ ScanResult nextScanFromHits(qint64 pid,
             }
             mask.fill('\x01', needle.size());
         }
+        const bool isUtf16 = (opts.type == ValueType::StringUtf16);
+        if (opts.type != ValueType::ByteArray && !opts.caseSensitive)
+            needle = prelowerNeedle(needle, isUtf16);
         res.stringMatchLen = needle.size();
         const size_t patLen = static_cast<size_t>(needle.size());
         const uint8_t *patData = reinterpret_cast<const uint8_t *>(needle.constData());
         const uint8_t *maskData = reinterpret_cast<const uint8_t *>(mask.constData());
-        const bool isUtf16 = (opts.type == ValueType::StringUtf16);
-        std::vector<uint8_t> buf(patLen);
-        for (size_t i = 0; i < prevHits.size(); ++i) {
-            if ((i & 0xFFF) == 0 && cancelFlag.load(std::memory_order_relaxed)) {
+        std::vector<uint8_t> spanBuf;
+        size_t i = 0;
+        while (i < prevHits.size()) {
+            if (cancelFlag.load(std::memory_order_relaxed)) {
                 res.cancelled = true;
                 return res;
             }
-            if (!readMemory(pid, prevHits[i].address, buf.data(), patLen))
-                continue;
-            bool match = false;
-            if (opts.type == ValueType::ByteArray)
-                match = bytesEqualMask(buf.data(), patData, maskData, patLen);
-            else if (!opts.caseSensitive)
-                match = bytesEqualCI(buf.data(), patData, patLen, isUtf16);
-            else
-                match = (std::memcmp(buf.data(), patData, patLen) == 0);
-            if (match) {
-                ScanHit h = prevHits[i];
-                h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
-                std::memcpy(h.prevBytes.data(), buf.data(), h.byteLen);
-                res.hits.push_back(h);
+            const quint64 spanStart = prevHits[i].address;
+            quint64 spanEnd = spanStart + patLen;
+            size_t j = i + 1;
+            while (j < prevHits.size()
+                   && prevHits[j].address >= spanStart
+                   && (prevHits[j].address + patLen - spanStart) <= kCoalesceSpanBytes) {
+                spanEnd = std::max(spanEnd, prevHits[j].address + patLen);
+                ++j;
             }
-            if (progressCb && (i & 0x3FFF) == 0)
+            const size_t spanLen = static_cast<size_t>(spanEnd - spanStart);
+            spanBuf.resize(spanLen);
+            const bool gotSpan = readMemory(pid, spanStart, spanBuf.data(), spanLen);
+            for (size_t k = i; k < j; ++k) {
+                const uint8_t *dataPtr = nullptr;
+                std::vector<uint8_t> singleBuf;
+                if (gotSpan) {
+                    dataPtr = spanBuf.data() + (prevHits[k].address - spanStart);
+                } else {
+                    singleBuf.resize(patLen);
+                    if (!readMemory(pid, prevHits[k].address, singleBuf.data(), patLen))
+                        continue;
+                    dataPtr = singleBuf.data();
+                }
+                bool match = false;
+                if (opts.type == ValueType::ByteArray)
+                    match = bytesEqualMask(dataPtr, patData, maskData, patLen);
+                else if (!opts.caseSensitive)
+                    match = bytesEqualCI(dataPtr, patData, patLen, isUtf16);
+                else
+                    match = (std::memcmp(dataPtr, patData, patLen) == 0);
+                if (match) {
+                    ScanHit h = prevHits[k];
+                    h.byteLen = static_cast<uint8_t>(std::min<size_t>(patLen, 8));
+                    std::memcpy(h.prevBytes.data(), dataPtr, h.byteLen);
+                    res.hits.push_back(h);
+                }
+            }
+            i = j;
+            if (progressCb)
                 progressCb(static_cast<double>(i) / static_cast<double>(prevHits.size()),
                            QStringLiteral("Filtering results…"));
         }
@@ -2021,6 +2529,7 @@ PointerScanResult scanPointers(qint64 pid, quint64 targetAddr,
     for (const MemoryRegion &r : regions)
         totalBytes += (r.end - r.start);
     quint64 scannedBytes = 0;
+    ptrMap.reserve(static_cast<size_t>(std::min<quint64>(totalBytes / 16ULL, 1ULL << 20)));
 
     std::vector<uint8_t> buf;
     for (const MemoryRegion &r : regions) {
@@ -2081,12 +2590,13 @@ PointerScanResult scanPointers(qint64 pid, quint64 targetAddr,
     });
 
     struct FrontierNode {
-        quint64 addr;
-        QVector<qint64> reversedOffsets;
+        quint64 addr = 0;
+        std::array<qint64, 4> reversedOffsets{};
+        uint8_t depth = 0;
     };
 
     std::vector<FrontierNode> frontier;
-    frontier.push_back(FrontierNode{targetAddr, {}});
+    frontier.push_back(FrontierNode{targetAddr, {}, 0});
     std::unordered_set<quint64> visited;
     visited.insert(targetAddr);
 
@@ -2112,23 +2622,27 @@ PointerScanResult scanPointers(qint64 pid, quint64 targetAddr,
                                        [](const PtrSlot &slot, quint64 v) { return slot.pointed < v; });
             for (; it != ptrMap.end() && it->pointed <= node.addr; ++it) {
                 const qint64 offset = static_cast<qint64>(node.addr - it->pointed);
-                QVector<qint64> revOffs = node.reversedOffsets;
-                revOffs.append(offset);
-
                 if (const ModuleInfo *m = findModuleForAddr(it->addr, modules)) {
                     PointerChain chain;
                     chain.moduleName = m->name;
                     chain.moduleOffset = it->addr - m->base;
                     chain.pointerSize = pointerSize;
-                    chain.offsets = revOffs;
-                    std::reverse(chain.offsets.begin(), chain.offsets.end());
+                    chain.offsets.reserve(static_cast<qsizetype>(node.depth) + 1);
+                    chain.offsets.append(offset);
+                    for (int k = static_cast<int>(node.depth) - 1; k >= 0; --k)
+                        chain.offsets.append(node.reversedOffsets[static_cast<size_t>(k)]);
                     chain.resolvedAddress = targetAddr;
                     res.chains.append(std::move(chain));
                     if (res.chains.size() >= maxResults)
                         break;
-                } else if (depth < maxDepth && nextFrontier.size() < kMaxFrontierPerDepth) {
-                    if (visited.insert(it->addr).second)
-                        nextFrontier.push_back(FrontierNode{it->addr, std::move(revOffs)});
+                } else if (depth < maxDepth && nextFrontier.size() < kMaxFrontierPerDepth
+                           && visited.insert(it->addr).second) {
+                    FrontierNode child;
+                    child.addr = it->addr;
+                    child.reversedOffsets = node.reversedOffsets;
+                    child.reversedOffsets[node.depth] = offset;
+                    child.depth = static_cast<uint8_t>(node.depth + 1);
+                    nextFrontier.push_back(child);
                 }
             }
             if (res.chains.size() >= maxResults)

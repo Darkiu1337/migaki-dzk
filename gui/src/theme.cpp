@@ -1,6 +1,7 @@
 // Theme watching follows Omacut / Omarchy (MIT, David Heinemeier Hansson).
 #include "theme.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -116,8 +117,7 @@ QString readFontconfigFamily() {
     return fam.trimmed();
 }
 
-QStringList buildAvailableFonts(const QString &systemFont, const QString &currentFont) {
-    const QStringList installed = QFontDatabase::families();
+QStringList buildAvailableFontsFromList(const QStringList &installed, const QString &systemFont, const QString &currentFont) {
     QSet<QString> installedLower;
     installedLower.reserve(installed.size());
     for (const QString &fam : installed) {
@@ -183,11 +183,8 @@ QStringList buildAvailableFonts(const QString &systemFont, const QString &curren
     return out;
 }
 
-} // namespace
-
-QString Theme::resolveSystemUiFont() {
-    const QStringList installed = QFontDatabase::families();
-    if (const QString fc = matchInstalledFamily(readFontconfigFamily(), installed); !fc.isEmpty())
+QString resolveSystemUiFontFromList(const QStringList &installed, const QString &fcFamily) {
+    if (const QString fc = matchInstalledFamily(fcFamily, installed); !fc.isEmpty())
         return fc;
     const QString gen = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family().trimmed();
     if (!gen.isEmpty() && !gen.contains(','))
@@ -198,11 +195,10 @@ QString Theme::resolveSystemUiFont() {
     return QStringLiteral("sans-serif");
 }
 
-QString Theme::resolveSystemMonoFont(const QString &activeUiFont) {
+QString resolveSystemMonoFontFromList(const QString &activeUiFont, const QStringList &installed, const QString &fcFamily) {
     if (!activeUiFont.isEmpty() && QFontDatabase::isFixedPitch(activeUiFont))
         return activeUiFont;
-    const QStringList installed = QFontDatabase::families();
-    if (const QString fc = matchInstalledFamily(readFontconfigFamily(), installed);
+    if (const QString fc = matchInstalledFamily(fcFamily, installed);
         !fc.isEmpty() && QFontDatabase::isFixedPitch(fc)) {
         return fc;
     }
@@ -212,14 +208,20 @@ QString Theme::resolveSystemMonoFont(const QString &activeUiFont) {
     return QStringLiteral("monospace");
 }
 
+} // namespace
+
+QString Theme::resolveSystemUiFont() {
+    return resolveSystemUiFontFromList(QFontDatabase::families(), readFontconfigFamily());
+}
+
+QString Theme::resolveSystemMonoFont(const QString &activeUiFont) {
+    return resolveSystemMonoFontFromList(activeUiFont, QFontDatabase::families(), readFontconfigFamily());
+}
+
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent),
       m_mode(directory.isEmpty() ? QString("migaki") : QString("omarchy")),
-      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory),
-      m_systemFont(resolveSystemUiFont()),
-      m_availableFonts(buildAvailableFonts(m_systemFont, {})),
-      m_uiFont(m_systemFont),
-      m_monoFont(resolveSystemMonoFont(m_uiFont)) {
+      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -238,8 +240,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
         if (code == 0 && status == QProcess::NormalExit && value.isDouble() && value.toInt(-1) >= 0
             && value.toInt() != m_radius) {
             m_radius = value.toInt();
-            rebuildCache();
-            emit changed();
+            if (m_mode == "omarchy") {
+                rebuildCache();
+                emit changed();
+            }
         }
         if (m_roundingAgain) {
             m_roundingAgain = false;
@@ -271,9 +275,10 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     if (!events.isEmpty())
         m_events.connectToServer(events, QIODevice::ReadOnly);
-    rebuildCache();
-    refreshRounding();
     reload();
+    rebuildCache();
+    if (events.isEmpty())
+        refreshRounding();
 }
 
 Theme::~Theme() {
@@ -286,7 +291,7 @@ Theme::~Theme() {
 }
 
 void Theme::refreshRounding() {
-    if (m_hyprctl.isEmpty())
+    if (m_hyprctl.isEmpty() || m_mode != "omarchy")
         return;
     if (m_roundingProcess.state() != QProcess::NotRunning) {
         m_roundingAgain = true;
@@ -352,6 +357,8 @@ void Theme::setMode(const QString &mode) {
         return;
     m_mode = norm;
     rebuildCache();
+    if (m_mode == "omarchy")
+        refreshRounding();
     emit changed();
 }
 
@@ -361,8 +368,10 @@ void Theme::setFontFamily(const QString &family) {
         return;
     m_fontFamily = norm;
     m_uiFont = !m_fontFamily.isEmpty() ? m_fontFamily : m_systemFont;
-    m_monoFont = resolveSystemMonoFont(m_uiFont);
-    m_availableFonts = buildAvailableFonts(m_systemFont, m_fontFamily);
+    if (m_installedFontsCache.isEmpty())
+        m_installedFontsCache = QFontDatabase::families();
+    m_monoFont = resolveSystemMonoFontFromList(m_uiFont, m_installedFontsCache, readFontconfigFamily());
+    m_availableFonts = buildAvailableFontsFromList(m_installedFontsCache, m_systemFont, m_fontFamily);
     emit changed();
 }
 
@@ -520,12 +529,28 @@ void Theme::reload() {
     else
         sz = std::clamp(sz + 1, 11, 20);
 
-    const QString sysFont = resolveSystemUiFont();
-    const QString nextUiFont = !m_fontFamily.isEmpty() ? m_fontFamily : sysFont;
-    const QString nextMonoFont = resolveSystemMonoFont(nextUiFont);
-    const QStringList nextAvailable = buildAvailableFonts(sysFont, m_fontFamily);
+    QString sysFont = m_systemFont;
+    QString nextUiFont = m_uiFont;
+    QString nextMonoFont = m_monoFont;
+    QStringList nextAvailable = m_availableFonts;
+    const QFileInfo fcInfo(fontconfigFile);
+    const qint64 fcMtime = fcInfo.exists() ? fcInfo.lastModified().toMSecsSinceEpoch() : -1;
+    const qint64 fcSize = fcInfo.exists() ? fcInfo.size() : -1;
+    if (!m_fontsInitialized || fcMtime != m_fontconfigMtime || fcSize != m_fontconfigSize) {
+        m_fontsInitialized = true;
+        m_fontconfigMtime = fcMtime;
+        m_fontconfigSize = fcSize;
+        m_installedFontsCache = QFontDatabase::families();
+        const QString fcFamily = readFontconfigFamily();
+        sysFont = resolveSystemUiFontFromList(m_installedFontsCache, fcFamily);
+        nextUiFont = !m_fontFamily.isEmpty() ? m_fontFamily : sysFont;
+        nextMonoFont = resolveSystemMonoFontFromList(nextUiFont, m_installedFontsCache, fcFamily);
+        nextAvailable = buildAvailableFontsFromList(m_installedFontsCache, sysFont, m_fontFamily);
+    }
 
-    const bool appearanceChanged = (palette.colors != m_colors || light != m_omarchyLight || sz != m_textSize);
+    const bool omarchyChanged = (palette.colors != m_colors || light != m_omarchyLight);
+    const bool textSizeChanged = (sz != m_textSize);
+    const bool appearanceChanged = omarchyChanged || textSizeChanged;
     const bool fontChanged = (sysFont != m_systemFont || nextUiFont != m_uiFont
                               || nextMonoFont != m_monoFont || nextAvailable != m_availableFonts);
 
@@ -537,8 +562,11 @@ void Theme::reload() {
         m_uiFont = nextUiFont;
         m_monoFont = nextMonoFont;
         m_availableFonts = nextAvailable;
-        if (appearanceChanged)
-            rebuildCache();
-        emit changed();
+        const bool shouldNotify = (m_mode == "omarchy" && omarchyChanged) || textSizeChanged || fontChanged;
+        if (shouldNotify) {
+            if (appearanceChanged)
+                rebuildCache();
+            emit changed();
+        }
     }
 }

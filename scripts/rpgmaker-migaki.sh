@@ -205,7 +205,7 @@ case "${GPU:-auto}" in
     if [ -n "${MIGAKI_FORCE_GPU:-}" ] && [ -n "$_glx" ] && [ "$_glx" != "$GPU" ]; then
       ak_log "MIGAKI_FORCE_GPU: using the display GPU ($_glx) instead of $GPU."
       GPU="$_glx"
-    elif ! ak_present_gpu_vendors | grep -qx "$GPU"; then
+    elif [ "$_glx" != "$GPU" ] && ! ak_connector_gpu_vendors | grep -qx "$GPU"; then
       ak_log "note: '$GPU' drives no active output and is not the X11 renderer (${_glx:-unknown})."
       ak_log "      launching on '$GPU' as requested; if the window can't present, switch"
       ak_log "      the pick, or set MIGAKI_FORCE_GPU=1 to force ${_glx:-the display GPU}."

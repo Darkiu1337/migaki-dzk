@@ -4,9 +4,13 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import threading
 
 from .. import paths
 from .base import ProviderError, safe_http_request
+
+_URL_CACHE_LOCK = threading.Lock()
+_URL_CACHE: dict[tuple[str, str], str] = {}
 
 MAX_COVER_BYTES = 8 * 1024 * 1024
 ALLOWED_MIMES = {
@@ -38,6 +42,11 @@ def download_cover(url: str, *, timeout: float = 12.0, covers_dir: str | None = 
     types, invalid magic bytes, and payloads over MAX_COVER_BYTES.
     """
     target_dir = covers_dir or _covers_dir()
+    cache_key = (os.path.realpath(target_dir), url)
+    with _URL_CACHE_LOCK:
+        cached_path = _URL_CACHE.get(cache_key)
+    if cached_path and os.path.isfile(cached_path):
+        return cached_path
     _status, headers, data, _final_url = safe_http_request(
         url,
         method="GET",
@@ -64,6 +73,8 @@ def download_cover(url: str, *, timeout: float = 12.0, covers_dir: str | None = 
     if os.path.commonpath([root, dst]) != root:
         raise ProviderError("Invalid cover destination path.", provider="covers")
     if os.path.isfile(dst):
+        with _URL_CACHE_LOCK:
+            _URL_CACHE[cache_key] = dst
         return dst
 
     fd, tmp = tempfile.mkstemp(prefix=".cover.", suffix=sniffed, dir=target_dir)
@@ -71,9 +82,9 @@ def download_cover(url: str, *, timeout: float = 12.0, covers_dir: str | None = 
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
         os.replace(tmp, dst)
+        with _URL_CACHE_LOCK:
+            _URL_CACHE[cache_key] = dst
         return dst
     except BaseException:
         try:

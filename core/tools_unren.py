@@ -385,13 +385,45 @@ def extract_rpa_archive(
             "errors": [f"{src.name}: {exc}"],
         }
 
-    resolved_dest = dest.resolve()
-    created_dirs: set[Path] = set()
+    resolved_dest_str = os.path.realpath(str(dest))
+    resolved_dest = Path(resolved_dest_str)
+    dir_real_cache: dict[str, str] = {"": resolved_dest_str}
+    created_dirs: set[str] = {resolved_dest_str}
+
+    def _safe_member_target(raw_member: str) -> Path | None:
+        normalized = raw_member.replace("\\", "/")
+        parts = [p for p in normalized.split("/") if p not in ("", ".")]
+        if not parts or normalized.startswith("/") or any(p == ".." for p in parts):
+            return None
+        if len(parts[0]) >= 2 and parts[0][1] == ":":
+            return None
+        parent_key = "/".join(parts[:-1])
+        real_parent = dir_real_cache.get(parent_key)
+        if real_parent is None:
+            cand_parent = os.path.realpath(os.path.join(resolved_dest_str, parent_key))
+            if cand_parent != resolved_dest_str and not cand_parent.startswith(resolved_dest_str + os.sep):
+                return None
+            real_parent = cand_parent
+            dir_real_cache[parent_key] = real_parent
+        cand = os.path.join(real_parent, parts[-1])
+        if os.path.islink(cand):
+            resolved = os.path.realpath(cand)
+            if resolved != resolved_dest_str and not resolved.startswith(resolved_dest_str + os.sep):
+                return None
+            return Path(resolved)
+        return Path(cand)
+
+    def _first_span_offset(item) -> int:
+        spans = item[1]
+        if spans:
+            return spans[0][0]
+        return 0
+
     with open(src, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         archive_size = handle.tell()
-        for member, spans in index.items():
-            target = _safe_dest_path(dest, member, resolved_root=resolved_dest)
+        for member, spans in sorted(index.items(), key=_first_span_offset):
+            target = _safe_member_target(member)
             if target is None:
                 errors.append(f"{src.name}: skipped unsafe path '{member}'")
                 continue
@@ -408,10 +440,10 @@ def extract_rpa_archive(
             if bad_span:
                 continue
             try:
-                parent = target.parent
-                if parent not in created_dirs:
-                    parent.mkdir(parents=True, exist_ok=True)
-                    created_dirs.add(parent)
+                parent_str = os.path.dirname(str(target))
+                if parent_str not in created_dirs:
+                    os.makedirs(parent_str, exist_ok=True)
+                    created_dirs.add(parent_str)
                 with open(target, "wb") as out:
                     for off, length, prefix in spans:
                         if prefix:
@@ -514,16 +546,33 @@ def extract_all_rpas(
 # .rpyc / .rpymc Decompilation via bundled core/unrpyc
 # ---------------------------------------------------------------------------
 
+_SKIP_ASSET_DIRS = frozenset({"cache", "saves"})
+
+
 def list_rpyc_files(game_dir: Path) -> list[Path]:
     """Return decompilable ``.rpyc`` / ``.rpymc`` files under ``game/``."""
     found: list[Path] = []
-    for ext in ("*.rpyc", "*.rpymc"):
-        for path in sorted(game_dir.rglob(ext)):
-            if not path.is_file():
-                continue
-            if path.stem in _MANAGED_SKIP_STEMS:
-                continue
-            found.append(path)
+    stack = [str(game_dir)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name.lower() not in _SKIP_ASSET_DIRS:
+                                stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            name_l = entry.name.lower()
+                            if name_l.endswith((".rpyc", ".rpymc")):
+                                stem = os.path.splitext(entry.name)[0]
+                                if stem not in _MANAGED_SKIP_STEMS:
+                                    found.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    found.sort()
     return found
 
 
@@ -872,10 +921,11 @@ def status(
             },
         }
 
-    # Single os.scandir pass instead of 4 separate rglob() walks.
-    rpas: list[Path] = []
-    rpycs: list[Path] = []
-    rpys: list[Path] = []
+    # Single os.scandir pass counting integers directly without Path/sort churn.
+    rpa_count = 0
+    rpyc_count = 0
+    rpy_count = 0
+    urm_lower = URM_FILENAME.lower()
     stack = [str(renpy_game)]
     while stack:
         cur = stack.pop()
@@ -884,27 +934,25 @@ def status(
                 for entry in it:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
+                            if entry.name.lower() not in _SKIP_ASSET_DIRS:
+                                stack.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             name_l = entry.name.lower()
                             if name_l.endswith(".rpa"):
-                                if name_l != URM_FILENAME.lower():
-                                    rpas.append(Path(entry.path))
+                                if name_l != urm_lower:
+                                    rpa_count += 1
                             elif name_l.endswith((".rpyc", ".rpymc")):
-                                p = Path(entry.path)
-                                if p.stem not in _MANAGED_SKIP_STEMS:
-                                    rpycs.append(p)
+                                stem = os.path.splitext(entry.name)[0]
+                                if stem not in _MANAGED_SKIP_STEMS:
+                                    rpyc_count += 1
                             elif name_l.endswith(".rpy"):
-                                p = Path(entry.path)
-                                if p.stem not in _MANAGED_SKIP_STEMS:
-                                    rpys.append(p)
+                                stem = os.path.splitext(entry.name)[0]
+                                if stem not in _MANAGED_SKIP_STEMS:
+                                    rpy_count += 1
                     except OSError:
                         continue
         except OSError:
             continue
-    rpas.sort()
-    rpycs.sort()
-    rpys.sort()
 
     tweaks_map: dict[str, dict] = {}
     active_count = 0
@@ -923,9 +971,9 @@ def status(
     return {
         "supported": True,
         "game_dir": str(renpy_game),
-        "rpa_count": len(rpas),
-        "rpyc_count": len(rpycs),
-        "rpy_count": len(rpys),
+        "rpa_count": rpa_count,
+        "rpyc_count": rpyc_count,
+        "rpy_count": rpy_count,
         "active_tweak_count": active_count,
         "tweaks": tweaks_map,
     }

@@ -391,6 +391,9 @@ void RpgEditorServer::clearClientState() {
     m_commonEvents.clear();
     m_actorDetails.clear();
     emit snapshotChanged();
+    emit partyChanged();
+    emit enemiesChanged();
+    emit cheatsChanged();
     emit inventoryChanged();
     emit switchesChanged();
     emit variablesChanged();
@@ -605,20 +608,49 @@ void RpgEditorServer::handleTextMessage(const QByteArray &utf8) {
     const QString type = obj.value("type").toString();
 
     if (type == "snapshot") {
-        m_ready = obj.value("ready").toBool();
-        m_gameTitle = obj.value("gameTitle").toString();
-        m_engine = obj.value("engine").toString();
-        m_inBattle = obj.value("inBattle").toBool();
-        m_gold = obj.value("gold").toInt();
-        m_mapId = obj.value("mapId").toInt();
-        m_mapName = obj.value("mapName").toString();
-        m_playerX = obj.value("playerX").toInt();
-        m_playerY = obj.value("playerY").toInt();
-        m_party = obj.value("party").toArray().toVariantList();
-        m_enemies = obj.value("enemies").toArray().toVariantList();
-        if (obj.value("cheats").isObject())
-            m_cheats = obj.value("cheats").toObject().toVariantMap();
-        emit snapshotChanged();
+        const bool nextReady = obj.value("ready").toBool();
+        const QString nextTitle = obj.value("gameTitle").toString();
+        const QString nextEngine = obj.value("engine").toString();
+        const bool nextInBattle = obj.value("inBattle").toBool();
+        const int nextGold = obj.value("gold").toInt();
+        const int nextMapId = obj.value("mapId").toInt();
+        const QString nextMapName = obj.value("mapName").toString();
+        const int nextX = obj.value("playerX").toInt();
+        const int nextY = obj.value("playerY").toInt();
+        const bool scalarChanged = (nextReady != m_ready || nextTitle != m_gameTitle
+                                    || nextEngine != m_engine || nextInBattle != m_inBattle
+                                    || nextGold != m_gold || nextMapId != m_mapId
+                                    || nextMapName != m_mapName || nextX != m_playerX
+                                    || nextY != m_playerY);
+        if (scalarChanged) {
+            m_ready = nextReady;
+            m_gameTitle = nextTitle;
+            m_engine = nextEngine;
+            m_inBattle = nextInBattle;
+            m_gold = nextGold;
+            m_mapId = nextMapId;
+            m_mapName = nextMapName;
+            m_playerX = nextX;
+            m_playerY = nextY;
+            emit snapshotChanged();
+        }
+        const QVariantList nextParty = obj.value("party").toArray().toVariantList();
+        if (nextParty != m_party) {
+            m_party = nextParty;
+            emit partyChanged();
+        }
+        const QVariantList nextEnemies = obj.value("enemies").toArray().toVariantList();
+        if (nextEnemies != m_enemies) {
+            m_enemies = nextEnemies;
+            emit enemiesChanged();
+        }
+        if (obj.value("cheats").isObject()) {
+            const QVariantMap nextCheats = obj.value("cheats").toObject().toVariantMap();
+            if (nextCheats != m_cheats) {
+                m_cheats = nextCheats;
+                emit cheatsChanged();
+            }
+        }
     } else if (type == "catalog") {
         const QString kind = obj.value("kind").toString();
         if (kind == "inventory") {
@@ -808,6 +840,9 @@ void RpgEditorServer::loadDemoState() {
     };
     emit connectionChanged();
     emit snapshotChanged();
+    emit partyChanged();
+    emit enemiesChanged();
+    emit cheatsChanged();
     emit inventoryChanged();
     emit switchesChanged();
     emit variablesChanged();

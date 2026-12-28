@@ -306,7 +306,67 @@ def entry_identity(gid: str, entry: dict) -> dict:
     }
 
 
-def _candidate_identity(path: str, runner: str, name: str = "", extra_sources: list[dict] | None = None) -> dict:
+def build_library_index(games: dict | None) -> dict:
+    """Precompute per-game paths, identities, versions, and inverted lookup maps."""
+    records: dict[str, dict] = {}
+    by_dlsite: dict[str, list[str]] = {}
+    by_provider_id: dict[tuple[str, str], list[str]] = {}
+    by_title_key: dict[str, list[str]] = {}
+    if not isinstance(games, dict):
+        return {
+            "records": records,
+            "by_dlsite": by_dlsite,
+            "by_provider_id": by_provider_id,
+            "by_title_key": by_title_key,
+        }
+    for gid in sorted(games.keys()):
+        g = games[gid]
+        if not isinstance(g, dict):
+            continue
+        ep = str(g.get("path") or "").strip()
+        er = str(g.get("runner") or "proton")
+        ef = _folder_for_entry(er, ep)
+        ep_real = _real_path(ep)
+        ef_real = _real_path(ef)
+        eid = entry_identity(gid, g)
+        cat = g.get("catalog") if isinstance(g.get("catalog"), dict) else {}
+        archived = str(cat.get("archived") or "0") == "1"
+        rec = {
+            "gid": gid,
+            "game": g,
+            "ep": ep,
+            "er": er,
+            "ef": ef,
+            "ep_real": ep_real,
+            "ef_real": ef_real,
+            "identity": eid,
+            "archived": archived,
+            "version": _entry_version(g),
+            "richness": _entry_catalog_richness(g),
+        }
+        records[gid] = rec
+        for code in eid["dlsite_codes"]:
+            by_dlsite.setdefault(code, []).append(gid)
+        for pid in eid["provider_ids"]:
+            by_provider_id.setdefault(pid, []).append(gid)
+        for tk in eid["title_keys"]:
+            by_title_key.setdefault(tk, []).append(gid)
+    return {
+        "records": records,
+        "by_dlsite": by_dlsite,
+        "by_provider_id": by_provider_id,
+        "by_title_key": by_title_key,
+    }
+
+
+def _candidate_identity(
+    path: str,
+    runner: str,
+    name: str = "",
+    extra_sources: list[dict] | None = None,
+    *,
+    local_meta: dict | None = None,
+) -> dict:
     det_runner = runner
     engine = ""
     target = path
@@ -318,7 +378,7 @@ def _candidate_identity(path: str, runner: str, name: str = "", extra_sources: l
     if not det_runner:
         det_runner = "proton"
 
-    meta = catalog_local.detect_local_metadata(path, det_runner, name)
+    meta = local_meta if local_meta is not None else catalog_local.detect_local_metadata(path, det_runner, name)
     folder = _folder_for_entry(det_runner, target)
     folder_base = os.path.basename(folder.rstrip(os.sep)) if folder else ""
     tgt_base = os.path.basename(target) if target else ""
@@ -695,17 +755,23 @@ def match_existing_game(
     games: dict | None = None,
     extra_sources: list[dict] | None = None,
     skip_gids: set[str] | None = None,
+    *,
+    library_index: dict | None = None,
+    local_meta: dict | None = None,
 ) -> dict:
     """Find an existing library game that *path* is likely a newer/replacement version of."""
     raw_path = str(path or "").strip()
     if not raw_path:
         return {"ok": True, "matched": False}
-    if games is None:
-        games = store.load_games()
-    if not isinstance(games, dict):
-        games = {}
+    if library_index is None:
+        if games is None:
+            games = store.load_games()
+        if not isinstance(games, dict):
+            games = {}
 
-    cand = _candidate_identity(raw_path, runner, name, extra_sources=extra_sources)
+    cand = _candidate_identity(
+        raw_path, runner, name, extra_sources=extra_sources, local_meta=local_meta,
+    )
     new_real_path = _real_path(cand["target"])
     new_folder = cand["folder"]
     new_real_folder = _real_path(new_folder)
@@ -714,14 +780,58 @@ def match_existing_game(
     best = None
     best_rank = None
 
-    for gid, g in games.items():
-        if gid in skips or not isinstance(g, dict):
+    if library_index is not None:
+        records = library_index["records"]
+        candidate_gids: set[str] = set()
+        by_dlsite = library_index["by_dlsite"]
+        for code in cand["dlsite_codes"]:
+            gids = by_dlsite.get(code)
+            if gids:
+                candidate_gids.update(gids)
+        by_provider_id = library_index["by_provider_id"]
+        for pid in cand["provider_ids"]:
+            gids = by_provider_id.get(pid)
+            if gids:
+                candidate_gids.update(gids)
+        by_title_key = library_index["by_title_key"]
+        for tk in cand["title_keys"]:
+            gids = by_title_key.get(tk)
+            if gids:
+                candidate_gids.update(gids)
+        iter_gids = candidate_gids
+    else:
+        records = None
+        iter_gids = games.keys()
+
+    for gid in iter_gids:
+        if gid in skips:
             continue
-        ep = str(g.get("path") or "").strip()
-        er = str(g.get("runner") or "proton")
-        ef = _folder_for_entry(er, ep)
-        ep_real = _real_path(ep)
-        ef_real = _real_path(ef)
+        if records is not None:
+            rec = records[gid]
+            g = rec["game"]
+            ep = rec["ep"]
+            er = rec["er"]
+            ef = rec["ef"]
+            ep_real = rec["ep_real"]
+            ef_real = rec["ef_real"]
+            eid = rec["identity"]
+            archived = rec["archived"]
+            old_ver = rec["version"]
+            richness = rec["richness"]
+        else:
+            g = games[gid]
+            if not isinstance(g, dict):
+                continue
+            ep = str(g.get("path") or "").strip()
+            er = str(g.get("runner") or "proton")
+            ef = _folder_for_entry(er, ep)
+            ep_real = _real_path(ep)
+            ef_real = _real_path(ef)
+            eid = None
+            cat = g.get("catalog") if isinstance(g.get("catalog"), dict) else {}
+            archived = str(cat.get("archived") or "0") == "1"
+            old_ver = None
+            richness = None
 
         # Exact same path or same folder is already-in-library, not an upgrade.
         if ep_real and ep_real == new_real_path:
@@ -729,7 +839,8 @@ def match_existing_game(
         if ef_real and new_real_folder and ef_real == new_real_folder:
             continue
 
-        eid = entry_identity(gid, g)
+        if eid is None:
+            eid = entry_identity(gid, g)
         score = 0
         reason = ""
 
@@ -746,14 +857,15 @@ def match_existing_game(
         if score == 0:
             continue
 
-        cat = g.get("catalog") if isinstance(g.get("catalog"), dict) else {}
-        archived = str(cat.get("archived") or "0") == "1"
         old_exists = bool(ef) and os.path.isdir(ef) and not _is_same_or_nested(ef, new_folder)
-        old_ver = _entry_version(g)
+        if old_ver is None:
+            old_ver = _entry_version(g)
+        if richness is None:
+            richness = _entry_catalog_richness(g)
         vcmp = compare_versions(old_ver, cand["version"])
         rank = (
             score,
-            _entry_catalog_richness(g),
+            richness,
             1 if (archived or not old_exists) else 0,
             1 if vcmp == 1 else 0,
             gid,

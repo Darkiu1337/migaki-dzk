@@ -487,7 +487,7 @@ Dialog {
                                 }
 
                                 Repeater {
-                                    model: ed ? ed.enemies : []
+                                    model: (root.visible && root.activeTab === 0 && ed) ? ed.enemies : []
                                     Rectangle {
                                         required property var modelData
                                         Layout.fillWidth: true
@@ -1140,7 +1140,7 @@ Dialog {
 
                     // Party Actors
                     Repeater {
-                        model: ed ? ed.party : []
+                        model: (root.visible && root.activeTab === 1 && ed) ? ed.party : []
 
                         Rectangle {
                             id: actorCard
@@ -1312,14 +1312,21 @@ Dialog {
                         }
                     }
 
+                    Timer {
+                        id: invSearchDebounce
+                        interval: 80
+                        repeat: false
+                        onTriggered: root.invSearch = invSearchField.text
+                    }
                     TextField {
+                        id: invSearchField
                         Layout.fillWidth: true
                         implicitHeight: 28
                         topInset: 0; bottomInset: 0; topPadding: 3; bottomPadding: 3
                         font.pixelSize: theme.textSize - 1
                         placeholderText: qsTr("Search by ID or name…")
                         text: root.invSearch
-                        onTextEdited: root.invSearch = text
+                        onTextEdited: invSearchDebounce.restart()
                     }
 
                     CheckBox {
@@ -1512,14 +1519,21 @@ Dialog {
                         }
                     }
 
+                    Timer {
+                        id: svSearchDebounce
+                        interval: 80
+                        repeat: false
+                        onTriggered: root.svSearch = svSearchField.text
+                    }
                     TextField {
+                        id: svSearchField
                         Layout.fillWidth: true
                         implicitHeight: 28
                         topInset: 0; bottomInset: 0; topPadding: 3; bottomPadding: 3
                         font.pixelSize: theme.textSize - 1
                         placeholderText: qsTr("Search by ID or name…")
                         text: root.svSearch
-                        onTextEdited: root.svSearch = text
+                        onTextEdited: svSearchDebounce.restart()
                     }
 
                     CheckBox {

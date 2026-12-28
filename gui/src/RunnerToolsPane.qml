@@ -519,7 +519,7 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
                 BusyIndicator {
                     visible: backend.toolsBusy
-                    running: backend.toolsBusy
+                    running: visible && root.visible && backend.toolsBusy
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }
@@ -807,7 +807,7 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
                 BusyIndicator {
                     visible: backend.toolsBusy
-                    running: backend.toolsBusy
+                    running: visible && root.visible && backend.toolsBusy
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
                 }

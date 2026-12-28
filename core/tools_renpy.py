@@ -1117,11 +1117,14 @@ def _scan_rpa_archive(
 
             checked = 0
             for raw_name, entries in index.items():
-                if checked >= 12:
+                if checked >= 12 or len(categories) >= len(_CATEGORY_ORDER):
                     break
                 name = raw_name.decode("utf-8", "ignore") if isinstance(raw_name, bytes) else str(raw_name)
                 norm = name.replace("\\", "/")
-                if any(norm.lower().startswith(plugin) for plugin in TEXTBOX_PLUGIN_NAMES):
+                norm_low = norm.lower()
+                if not norm_low.endswith((".rpy", ".rpyc")):
+                    continue
+                if any(norm_low.startswith(plugin) for plugin in TEXTBOX_PLUGIN_NAMES):
                     continue
                 if not _PRIORITY_NAME_RE.search(norm):
                     continue
@@ -1250,7 +1253,15 @@ def detect_existing_textbox_settings(game_path: str | Path) -> ExistingTextboxSe
         stem.endswith("screens") for stem in scanned_stems
     ) or any(path.name.lower() == "screens.rpyc" for path in rpyc_candidates)
     if not has_unpacked_screens and rpa_files:
+        _media_prefixes = ("images", "image", "audio", "music", "sfx", "video", "videos", "movies", "fonts", "font")
+        rpa_files.sort(key=lambda p: (
+            1 if p.name.lower().startswith(_media_prefixes) else 0,
+            0 if "script" in p.name.lower() or "archive" in p.name.lower() else 1,
+            p.name.lower(),
+        ))
         for rpa_file in rpa_files[:6]:
+            if len(categories) >= len(_CATEGORY_ORDER):
+                break
             _scan_rpa_archive(rpa_file, categories, evidence)
 
     ordered = [cat for cat in _CATEGORY_ORDER if cat in categories]
@@ -1886,6 +1897,7 @@ init 1100 python in anishade_tb:
 
     _snapshots = {}
     _snapshots_ready = False
+    _settings_rev = 0
     _available_fonts = [("", "Game Default", "default")]
     _ui_font = "DejaVuSans.ttf"
     _initialized = False
@@ -2412,6 +2424,7 @@ init 1100 python in anishade_tb:
             return
 
         active = _overrides_enabled()
+        cur_rev = _settings_rev
 
         for wid, is_window, is_sub in (
             ("window", True, False),
@@ -2421,6 +2434,11 @@ init 1100 python in anishade_tb:
         ):
             w = widgets.get(wid)
             if w is None or not hasattr(w, "style"):
+                continue
+            was_active = getattr(w, "_anishade_tb_applied_active", False)
+            if not active and not was_active:
+                continue
+            if active and was_active and getattr(w, "_anishade_tb_applied_rev", -1) == cur_rev:
                 continue
             orig_props, orig_resolved = _snapshot_widget_style(w)
             # Only restore if we previously snapshotted / patched this widget
@@ -2433,6 +2451,11 @@ init 1100 python in anishade_tb:
                 else:
                     _apply_text_style(w.style, snap, is_speaker=is_sub)
                 _unbuild_style_safe(w.style)
+            try:
+                w._anishade_tb_applied_active = active
+                w._anishade_tb_applied_rev = cur_rev
+            except Exception:
+                pass
             if not is_window:
                 try:
                     if hasattr(w, "kill_layout"):
@@ -2530,8 +2553,10 @@ init 1100 python in anishade_tb:
         apply_styles()
 
     def apply_styles():
+        global _settings_rev
         if not _initialized:
             return
+        _settings_rev += 1
 
         # Lazily capture original styles AFTER Ren'Py's init_translation() has
         # populated screens.rpy style blocks (window yalign/ysize, say_dialogue xpos/ypos).

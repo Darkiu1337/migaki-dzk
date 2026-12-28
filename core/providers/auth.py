@@ -6,10 +6,13 @@ games.json, config.json, logs, doctor output, or CLI argv).
 from __future__ import annotations
 
 import os
+import threading
 
 from .. import paths, store
 
 KNOWN_AUTH_PROVIDERS = ("f95zone",)
+_DOC_CACHE_LOCK = threading.Lock()
+_DOC_CACHE: dict[str, tuple[int, int, dict]] = {}
 
 
 def _auth_path() -> str:
@@ -18,8 +21,22 @@ def _auth_path() -> str:
 
 def _load_doc() -> dict:
     p = _auth_path()
+    try:
+        st = os.stat(p)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        with _DOC_CACHE_LOCK:
+            _DOC_CACHE.pop(p, None)
+        return {}
+    with _DOC_CACHE_LOCK:
+        hit = _DOC_CACHE.get(p)
+        if hit is not None and hit[0] == sig[0] and hit[1] == sig[1]:
+            return hit[2]
     doc = store.load_json(p, {}, strict=False)
-    return doc if isinstance(doc, dict) else {}
+    clean = doc if isinstance(doc, dict) else {}
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE[p] = (sig[0], sig[1], clean)
+    return clean
 
 
 def _save_doc(doc: dict) -> None:
@@ -29,6 +46,8 @@ def _save_doc(doc: dict) -> None:
         os.chmod(p, 0o600)
     except OSError:
         pass
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE.pop(p, None)
 
 
 def _sanitize_cookie(raw: str) -> str:
@@ -62,7 +81,7 @@ def set_provider_cookie(provider: str, cookie: str) -> dict:
     clean = _sanitize_cookie(cookie)
     if not clean:
         return clear_provider_cookie(key)
-    doc = _load_doc()
+    doc = dict(_load_doc())
     doc[key] = {"cookie": clean}
     _save_doc(doc)
     return {"ok": True, "provider": key, "configured": True}
@@ -73,6 +92,8 @@ def clear_provider_cookie(provider: str) -> dict:
     if key not in KNOWN_AUTH_PROVIDERS:
         raise ValueError(f"Provider '{provider}' does not use session cookies.")
     p = _auth_path()
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE.pop(p, None)
     data, err, _bak = store.read_json_state(p, {})
     if err is not None:
         if os.path.exists(p):
