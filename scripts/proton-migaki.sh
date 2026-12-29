@@ -119,6 +119,10 @@ if [ -z "$GAMEID" ]; then
   GAMEID="$(printf '%s' "$GAMEID" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')"
   [ -n "$GAMEID" ] || GAMEID="game"
 fi
+# Preserve legacy isolated prefixes named after basename(exe) when prefixes/<gid> does not exist.
+_EXE_SLUG="$(basename "$EXE" .exe)"
+_EXE_SLUG="$(basename "$_EXE_SLUG" .EXE)"
+_EXE_SLUG="$(printf '%s' "$_EXE_SLUG" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' | sed 's/^-//;s/-$//')"
 
 # Prefix: explicit flag > config > mode default (shared keeps one for all).
 _CFG_PREFIX="$(ak_config_get prefix "")"
@@ -127,12 +131,19 @@ if [ -n "$PREFIX_FLAG" ]; then
 elif [ -n "$_CFG_PREFIX" ]; then
   PREFIX="$_CFG_PREFIX"
 elif [ "$PMODE" = "game" ]; then
-  PREFIX="$MIGAKI_RUNTIME_DIR/prefixes/$GAMEID"
+  _ISO_ID="$GAMEID"
+  [ "$(printf '%s' "$_ISO_ID" | tr '[:upper:]' '[:lower:]')" = "default" ] && _ISO_ID="game-default"
+  PREFIX="$MIGAKI_RUNTIME_DIR/prefixes/$_ISO_ID"
+  if [ ! -d "$PREFIX" ] && [ -n "$_EXE_SLUG" ] && [ "$_EXE_SLUG" != "default" ] && [ -d "$MIGAKI_RUNTIME_DIR/prefixes/$_EXE_SLUG" ]; then
+    PREFIX="$MIGAKI_RUNTIME_DIR/prefixes/$_EXE_SLUG"
+  fi
+  unset _ISO_ID
 elif [ "$PMODE" = "shared" ]; then
   PREFIX="$MIGAKI_RUNTIME_DIR/prefixes/default"
 else
   ak_die "--prefix-mode needs shared or game"
 fi
+unset _EXE_SLUG
 if [ ! -d "$PREFIX" ]; then
   ak_log "prefix will be created on first launch: $PREFIX"
 fi

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 from . import library, paths
 
@@ -29,12 +30,14 @@ def _escape_desktop_value(value: str) -> str:
 
 
 def _quote_exec_arg(arg: str) -> str:
-    # FreeDesktop Desktop Entry Spec Exec quoting (and neutralize % field codes).
+    # FreeDesktop Desktop Entry Spec: string unescaping (`\\` -> `\`) happens BEFORE Exec= parsing.
     s = str(arg or "").replace("\r", "").replace("\n", "").replace("%", "%%")
     needs_quote = any(c in s for c in ' \t"\'\\><~|&;$*?#()`')
     if not needs_quote:
         return s
-    escaped = s.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+    quoted = s.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$")
+    # Second layer: Desktop Entry string escaping for backslashes inside the value.
+    escaped = quoted.replace("\\", "\\\\")
     return f'"{escaped}"'
 
 
@@ -86,6 +89,8 @@ def create_desktop_entry(
     base = Path(apps_dir) if apps_dir is not None else _default_apps_dir()
     base.mkdir(parents=True, exist_ok=True)
     dest = desktop_path_for(gid, apps_dir=base)
+    if dest.exists() and not _is_managed_by(dest, gid):
+        return {"ok": False, "error": "Existing .desktop file is not managed by Migaki."}
 
     name = _escape_desktop_value(str(game.get("name") or gid)) or gid
     launcher = os.path.join(paths.SCRIPTS_DIR, "migaki")
@@ -112,10 +117,18 @@ def create_desktop_entry(
         f"{MARKER_PREFIX}{gid}",
         "",
     ])
-    tmp = base / f".{dest.name}.tmp"
-    tmp.write_text(content, encoding="utf-8")
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dest)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", dir=str(base))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     if apps_dir is None:
         _refresh_desktop_db(base)
     return {"ok": True, "gid": gid, "path": str(dest), "exists": True, "managed": True}

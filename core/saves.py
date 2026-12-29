@@ -108,15 +108,20 @@ def _allowed_roots_for_game(gid: str, game: dict, *, config: dict | None = None)
     roots: list[str] = []
     runner = str(game.get("runner") or "proton")
     path = str(game.get("path") or "").strip()
-    if path:
-        folder = detect.game_folder_for(runner, path)
-        if folder:
-            roots.append(_real(folder))
-    renpy_home = os.path.expanduser("~/.renpy")
-    roots.append(_real(renpy_home))
-    if runner == "proton":
-        pfx = prefix.resolve_prefix(gid, game, config=config)["path"]
-        roots.append(_real(os.path.join(pfx, "drive_c", "users", "steamuser", "AppData")))
+    folder = detect.game_folder_for(runner, path) if path else ""
+    if folder:
+        roots.append(_real(folder))
+    renpy_name = _renpy_save_dir_name(folder)
+    if renpy_name:
+        roots.append(_real(os.path.join(os.path.expanduser("~/.renpy"), renpy_name)))
+        if runner == "proton":
+            pfx = prefix.resolve_prefix(gid, game, config=config)["path"]
+            roots.append(_real(os.path.join(pfx, "drive_c", "users", "steamuser", "AppData", "Roaming", "RenPy", renpy_name)))
+    if runner == "proton" and folder:
+        company, product = _unity_app_info(folder)
+        if company and product:
+            pfx = prefix.resolve_prefix(gid, game, config=config)["path"]
+            roots.append(_real(os.path.join(pfx, "drive_c", "users", "steamuser", "AppData", "LocalLow", company, product)))
     custom = str(game.get("save_path") or "").strip()
     if custom:
         roots.append(_real(os.path.expanduser(custom)))
@@ -131,7 +136,8 @@ def detect_all_saves(gid: str, game: dict, *, config: dict | None = None) -> dic
     game_folder = detect.game_folder_for(runner, path) if path else ""
 
     locations: list[dict] = []
-    seen_real: set[str] = set()
+    seen_files: set[tuple[str, str]] = set()
+    seen_dirs: set[str] = set()
     total_files = 0
     total_bytes = 0
 
@@ -140,16 +146,29 @@ def detect_all_saves(gid: str, game: dict, *, config: dict | None = None) -> dic
         if not abs_dir or not os.path.isdir(abs_dir) or os.path.islink(abs_dir):
             return
         real_dir = _real(abs_dir)
-        if real_dir in seen_real:
+        if rel_files is None and real_dir in seen_dirs:
             return
         if rel_files is None:
             files, sz = _collect_dir(abs_dir)
             if sz < 0 or not files:
                 return
+            kept_files = []
+            for rel in files:
+                key = (real_dir, rel.replace("\\", "/"))
+                if key not in seen_files:
+                    seen_files.add(key)
+                    kept_files.append(rel)
+            files = kept_files
+            if not files:
+                return
+            seen_dirs.add(real_dir)
         else:
             files = []
             sz = 0
             for rel in rel_files:
+                key = (real_dir, rel.replace("\\", "/"))
+                if key in seen_files:
+                    continue
                 full = os.path.join(abs_dir, rel)
                 if os.path.islink(full) or not os.path.isfile(full):
                     continue
@@ -157,11 +176,11 @@ def detect_all_saves(gid: str, game: dict, *, config: dict | None = None) -> dic
                     fsz = os.path.getsize(full)
                 except OSError:
                     continue
+                seen_files.add(key)
                 files.append(rel)
                 sz += fsz
             if not files:
                 return
-        seen_real.add(real_dir)
         locations.append({
             "id": loc_id,
             "kind": kind,
@@ -415,8 +434,11 @@ def restore_snapshot(
             if not isinstance(manifest, dict) or not isinstance(manifest.get("locations"), list):
                 return {"ok": False, "error": "Invalid snapshot manifest."}
 
-            # Pre-validate every destination & verify SHA-256 before writing anything.
+            # Pre-validate every destination, enforce real decompressed byte cap, and require 64-hex SHA-256.
             staged: list[tuple[str, bytes]] = []
+            seen_arcnames: set[str] = set()
+            read_total = 0
+            sha_re = re.compile(r"[0-9a-f]{64}")
             for loc in manifest["locations"]:
                 if not isinstance(loc, dict):
                     return {"ok": False, "error": "Invalid location in snapshot manifest."}
@@ -426,16 +448,31 @@ def restore_snapshot(
                 for fmeta in (loc.get("files") or []):
                     rel = str(fmeta.get("rel") or "")
                     arcname = str(fmeta.get("arcname") or "")
-                    want_sha = str(fmeta.get("sha256") or "").lower()
+                    want_sha = str(fmeta.get("sha256") or "").strip().lower()
+                    if not sha_re.fullmatch(want_sha):
+                        return {"ok": False, "error": f"Missing or invalid checksum for {rel}"}
                     parts = _clean_rel_parts(rel)
                     _clean_rel_parts(arcname)
+                    if arcname in seen_arcnames:
+                        return {"ok": False, "error": f"Duplicate archive entry in manifest: {arcname}"}
+                    seen_arcnames.add(arcname)
                     target = os.path.join(_real(dest_base), *parts)
                     if not _is_within(target, dest_base):
                         return {"ok": False, "error": f"Restore entry escapes destination: {rel}"}
                     if os.path.islink(target):
                         return {"ok": False, "error": f"Refusing to overwrite symlink: {rel}"}
-                    data = zf.read(arcname)
-                    if want_sha and hashlib.sha256(data).hexdigest() != want_sha:
+                    with zf.open(arcname, "r") as zsrc:
+                        chunks = []
+                        while True:
+                            chunk = zsrc.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            read_total += len(chunk)
+                            if read_total > MAX_SNAPSHOT_BYTES:
+                                return {"ok": False, "error": "Snapshot exceeds size limit."}
+                            chunks.append(chunk)
+                        data = b"".join(chunks)
+                    if hashlib.sha256(data).hexdigest() != want_sha:
                         return {"ok": False, "error": f"Checksum mismatch for {rel}"}
                     staged.append((target, data))
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:

@@ -1038,6 +1038,7 @@ def apply_upgrade(
     )
 
     # Also consider merge_remove_gid's folder as old_folder if gid's own old folder is missing.
+    snap_source_entry = old_entry
     if not old_folder_exists and merge_remove_gid and merge_remove_gid in games and merge_remove_gid != gid:
         mg = games[merge_remove_gid]
         if isinstance(mg, dict):
@@ -1045,19 +1046,20 @@ def apply_upgrade(
             if m_folder and os.path.isdir(m_folder) and not _is_same_or_nested(m_folder, new_folder):
                 old_folder = m_folder
                 old_runner = str(mg.get("runner") or "proton")
+                snap_source_entry = dict(mg)
                 old_folder_exists = True
 
     saves_copied = 0
     saves_backup_dir = ""
+    pre_update_warning = ""
     if migrate_saves_flag and old_folder_exists:
         try:
             from . import saves
-            snap_game = dict(old_entry)
-            if old_folder != _folder_for_entry(str(old_entry.get("runner") or "proton"), str(old_entry.get("path") or "")):
-                snap_game = {"name": old_entry.get("name", gid), "runner": old_runner, "path": old_folder}
-            saves.create_snapshot(gid, snap_game, label="pre-update", kind="pre-update", backup_root=backup_root)
-        except Exception:
-            pass
+            snap_res = saves.create_snapshot(gid, snap_source_entry, label="pre-update", kind="pre-update", backup_root=backup_root)
+            if not snap_res.get("ok") and not snap_res.get("skipped"):
+                pre_update_warning = str(snap_res.get("error") or "Pre-update snapshot failed.")
+        except Exception as exc:
+            pre_update_warning = f"Pre-update snapshot failed: {exc}"
         mres = migrate_saves(
             old_folder,
             new_folder,
@@ -1139,7 +1141,7 @@ def apply_upgrade(
             pass
 
     old_folder_removed = False
-    old_folder_warning = ""
+    old_folder_warning = pre_update_warning
     if remove_old_folder_flag and old_folder_exists:
         skip = {gid}
         if merged_removed:

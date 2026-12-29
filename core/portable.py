@@ -15,6 +15,7 @@ from . import library, paths, store
 
 MAX_IMPORT_ENTRIES = 20_000
 MAX_IMPORT_BYTES = 200 * 1024 * 1024  # 200 MiB
+ALLOWED_COVER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp"})
 
 # Explicit allowlist of non-sensitive config keys allowed in portable archives.
 # Session cookies, tokens, and machine-local paths are NEVER exported.
@@ -158,6 +159,15 @@ def _validate_imported_entry(gid: str, entry) -> tuple[dict | None, str]:
         return None, f"{gid}: {id_err}"
     if not isinstance(entry, dict):
         return None, f"{gid}: entry must be an object."
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip() or library._has_control(name):
+        return None, f"{gid}: missing or invalid 'name'."
+    runner = entry.get("runner")
+    if runner not in library.RUNNERS:
+        return None, f"{gid}: missing or invalid 'runner'."
+    raw_path = entry.get("path", "")
+    if raw_path is not None and (not isinstance(raw_path, str) or library._has_control(raw_path)):
+        return None, f"{gid}.path: must be a single-line string without control characters."
     cleaned = {}
     for k, v in entry.items():
         if k == "translate":
@@ -167,6 +177,21 @@ def _validate_imported_entry(gid: str, entry) -> tuple[dict | None, str]:
             return None, f"{gid}.{k}: {err}"
         cleaned[k] = library.normalize_field(k, v)
     return cleaned, ""
+
+
+def _read_zip_entry_bounded(zf: zipfile.ZipFile, name: str, limit_remaining: int) -> bytes:
+    with zf.open(name, "r") as src_f:
+        chunks = []
+        read_len = 0
+        while True:
+            chunk = src_f.read(min(1024 * 1024, max(1, limit_remaining - read_len + 1)))
+            if not chunk:
+                break
+            read_len += len(chunk)
+            if read_len > limit_remaining:
+                raise ValueError("Archive exceeds safety size limit.")
+            chunks.append(chunk)
+        return b"".join(chunks)
 
 
 def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -> dict:
@@ -193,21 +218,30 @@ def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -
                 if total > MAX_IMPORT_BYTES:
                     return {"ok": False, "error": "Archive exceeds safety size limit."}
                 if len(parts) == 2 and parts[0] == "covers" and not info.is_dir():
-                    cover_entries.append((info.filename, parts[1]))
+                    ext = os.path.splitext(parts[1])[1].lower()
+                    if ext in ALLOWED_COVER_EXTS:
+                        cover_entries.append((info.filename, parts[1]))
 
             if "games.json" not in zf.namelist():
                 return {"ok": False, "error": "Archive is missing games.json."}
-            games_doc = json.loads(zf.read("games.json").decode("utf-8"))
+            bytes_left = MAX_IMPORT_BYTES
+            raw_games = _read_zip_entry_bounded(zf, "games.json", bytes_left)
+            bytes_left -= len(raw_games)
+            games_doc = json.loads(raw_games.decode("utf-8"))
             if not isinstance(games_doc, dict) or not isinstance(games_doc.get("games"), dict):
                 return {"ok": False, "error": "games.json inside archive must be an object with 'games'."}
             upscale_doc = {"games": {}}
             if "upscale.json" in zf.namelist():
-                parsed_up = json.loads(zf.read("upscale.json").decode("utf-8"))
+                raw_up = _read_zip_entry_bounded(zf, "upscale.json", bytes_left)
+                bytes_left -= len(raw_up)
+                parsed_up = json.loads(raw_up.decode("utf-8"))
                 if isinstance(parsed_up, dict) and isinstance(parsed_up.get("games"), dict):
                     upscale_doc = parsed_up
             imported_cfg = {}
             if "config.json" in zf.namelist():
-                parsed_cfg = json.loads(zf.read("config.json").decode("utf-8"))
+                raw_cfg = _read_zip_entry_bounded(zf, "config.json", bytes_left)
+                bytes_left -= len(raw_cfg)
+                parsed_cfg = json.loads(raw_cfg.decode("utf-8"))
                 if isinstance(parsed_cfg, dict):
                     imported_cfg = _filtered_config(parsed_cfg)
 
@@ -221,6 +255,9 @@ def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -
                     warnings.append(err)
                     continue
                 valid_games[str(gid)] = cleaned
+
+            if eff_mode == "replace" and not valid_games and (skipped > 0 or games_doc["games"]):
+                return {"ok": False, "error": "Archive contains no valid games; refusing to replace library."}
 
             cur_games = store.load_games()
             if eff_mode == "replace":
@@ -265,8 +302,21 @@ def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -
                         dest = os.path.join(paths.COVERS_DIR, fname)
                         if os.path.islink(dest):
                             continue
-                        with zf.open(arcname, "r") as src_f, open(dest, "wb") as dst_f:
-                            shutil.copyfileobj(src_f, dst_f)
+                        if eff_mode == "merge" and os.path.isfile(dest):
+                            continue
+                        data = _read_zip_entry_bounded(zf, arcname, bytes_left)
+                        bytes_left -= len(data)
+                        fd, tmp_cov = tempfile.mkstemp(prefix=".migaki-cov-", dir=paths.COVERS_DIR)
+                        try:
+                            with os.fdopen(fd, "wb") as dst_f:
+                                dst_f.write(data)
+                            os.replace(tmp_cov, dest)
+                        except BaseException:
+                            try:
+                                os.unlink(tmp_cov)
+                            except OSError:
+                                pass
+                            raise
 
             return {
                 "ok": True,

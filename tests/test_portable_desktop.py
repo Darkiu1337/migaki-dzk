@@ -106,6 +106,19 @@ class PortableTests(unittest.TestCase):
             res = portable.import_library(str(bad_zip), mode="merge", dry_run=True)
         self.assertFalse(res["ok"])
 
+        # Empty object `{}` must be rejected and replace must refuse wiping existing library.
+        empty_zip = self.root / "empty-entry.zip"
+        with zipfile.ZipFile(empty_zip, "w") as zf:
+            zf.writestr("games.json", json.dumps({"games": {"broken": {}}}))
+            zf.writestr("covers/evil.sh", "#!/bin/sh\n")
+        with p1, p2, p3, p4:
+            rep = portable.import_library(str(empty_zip), mode="replace", dry_run=False)
+            self.assertFalse(rep["ok"])
+            self.assertIn("alpha", json.loads(self.games_json.read_text())["games"])
+            dry = portable.import_library(str(empty_zip), mode="merge", dry_run=True)
+            self.assertEqual(dry["skipped"], 1)
+            self.assertEqual(dry["covers_count"], 0)
+
 
 class DesktopEntryTests(unittest.TestCase):
     def setUp(self):
@@ -125,11 +138,16 @@ class DesktopEntryTests(unittest.TestCase):
         self.assertIn("X-Migaki-GameId=my-game", txt)
         self.assertTrue(desktop_entry.desktop_entry_status("my-game", apps_dir=self.apps)["managed"])
 
-        # Refuse to delete a file without the matching X-Migaki-GameId marker.
+        # Refuse to delete or overwrite a file without the matching X-Migaki-GameId marker.
         p.write_text("[Desktop Entry]\nName=Foreign\n", encoding="utf-8")
+        self.assertFalse(desktop_entry.create_desktop_entry("my-game", game, apps_dir=self.apps)["ok"])
         refused = desktop_entry.remove_desktop_entry("my-game", apps_dir=self.apps)
         self.assertFalse(refused["ok"])
         self.assertTrue(p.exists())
+        p.unlink()
+
+        # Verify double-layer backslash escaping for FreeDesktop Exec= paths.
+        self.assertEqual(desktop_entry._quote_exec_arg(r"/tmp/a\b c/migaki"), '"/tmp/a\\\\\\\\b c/migaki"')
 
         # Remove succeeds once marker matches.
         desktop_entry.create_desktop_entry("my-game", game, apps_dir=self.apps)

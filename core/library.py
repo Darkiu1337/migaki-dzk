@@ -324,6 +324,8 @@ def dlsite_pending_update_date(cat):
         seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
         if not ISO_DATE_RE.fullmatch(seen):
             seen = base_cat_date
+        elif base_cat_date and base_cat_date > seen:
+            seen = base_cat_date
         if seen and cand > seen and cand > best:
             best = cand
     return best

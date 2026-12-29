@@ -584,9 +584,11 @@ def install_game_update(
                 _emit({"phase": "migrating_saves", "message": "Migrating saves…"})
                 try:
                     from . import saves
-                    saves.create_snapshot(gid, game, label="pre-update", kind="pre-update")
-                except Exception:
-                    pass
+                    snap_res = saves.create_snapshot(gid, game, label="pre-update", kind="pre-update")
+                    if not snap_res.get("ok") and not snap_res.get("skipped"):
+                        old_folder_warning = str(snap_res.get("error") or "Pre-update snapshot failed.")
+                except Exception as exc:
+                    old_folder_warning = f"Pre-update snapshot failed: {exc}"
                 mres = upgrade.migrate_saves(
                     old_folder,
                     extracted_root,

@@ -353,7 +353,7 @@ cmd_edit() {
     gl_mode) new="$(gum choose "zink" "auto")" ;;
     gamescope_args) new="$(gum input --header "Extra gamescope args (space-separated, optional)" --value "$(lib_get gamescope_args "$id")")" ;;
     proton) new="$(gum input --header "Proton build name/path (empty = global default)" --value "$(lib_get proton "$id")")" ;;
-    launch_env) new="$(gum input --header "Environment override (KEY=VALUE, empty to clear)" --value "$(lib_get launch_env "$id")")" ;;
+    launch_env) new="$(gum write --header "Environment overrides (KEY=VALUE, one per line)" --value "$(lib_get launch_env "$id")")" ;;
     launch_args) new="$(gum input --header "Launch arguments (empty to clear)" --value "$(lib_get launch_args "$id")")" ;;
     prefix_mode) gum confirm "Separate Wine prefix for this game? (default: shared)" && new="game" || new="shared" ;;
     lang)

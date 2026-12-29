@@ -48,22 +48,83 @@ def _resolve_proton_path(raw: str) -> str:
     return ""
 
 
+def _legacy_exe_slug(game: dict) -> str:
+    path = str((game or {}).get("path") or "").strip()
+    if not path:
+        return ""
+    base = os.path.basename(path)
+    for ext in (".exe", ".EXE"):
+        if base.endswith(ext):
+            base = base[:-len(ext)]
+            break
+    slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
+    return slug
+
+
+def _prefix_in_use(prefix_path: str) -> bool:
+    """True when any running process references *prefix_path* via `WINEPREFIX` env."""
+    if not prefix_path:
+        return False
+    target = os.path.normpath(os.path.realpath(prefix_path))
+    my_pid = os.getpid()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return False
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid == my_pid:
+            continue
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                data = f.read(65536)
+        except OSError:
+            continue
+        for item in data.split(b"\0"):
+            if item.startswith(b"WINEPREFIX="):
+                raw_val = item[11:].decode("utf-8", errors="ignore").strip()
+                if not raw_val:
+                    continue
+                val_real = os.path.normpath(os.path.realpath(raw_val))
+                if val_real == target or val_real.startswith(target + os.sep):
+                    return True
+    return False
+
+
 def resolve_prefix(gid: str, game: dict, config: dict | None = None) -> dict:
     """Resolve prefix path, mode, and Proton build using the exact same precedence as proton-migaki.sh.
 
     Precedence: config.json `prefix` (global custom) > `prefix_mode == "game"` (isolated) > `shared`.
+    Preserves legacy isolated prefixes named after `slug(basename(exe))` when `prefixes/<gid>` does not exist.
     """
     cfg = config if isinstance(config, dict) else store.load_config()
     safe_gid = library.sanitize_id(gid, "game")
     cfg_prefix = str(cfg.get("prefix") or "").strip()
     raw_mode = str((game or {}).get("prefix_mode") or "shared").strip()
+    default_real = os.path.normpath(os.path.realpath(paths.DEFAULT_PREFIX))
+    legacy_used = False
 
     if cfg_prefix:
         prefix_path = os.path.normpath(os.path.abspath(os.path.expanduser(cfg_prefix)))
         mode = "custom"
         is_custom_global = True
     elif raw_mode == "game":
-        prefix_path = os.path.normpath(os.path.abspath(os.path.join(paths.PREFIXES_DIR, safe_gid)))
+        # Never let an isolated game collide with the shared `default` prefix.
+        iso_name = "game-default" if safe_gid.lower() == "default" else safe_gid
+        cand_gid = os.path.normpath(os.path.abspath(os.path.join(paths.PREFIXES_DIR, iso_name)))
+        legacy_slug = _legacy_exe_slug(game)
+        cand_legacy = (
+            os.path.normpath(os.path.abspath(os.path.join(paths.PREFIXES_DIR, legacy_slug)))
+            if legacy_slug and legacy_slug.lower() != "default"
+            else ""
+        )
+        if not os.path.isdir(cand_gid) and cand_legacy and os.path.isdir(cand_legacy):
+            prefix_path = cand_legacy
+            legacy_used = True
+        else:
+            prefix_path = cand_gid
         mode = "game"
         is_custom_global = False
     else:
@@ -71,6 +132,7 @@ def resolve_prefix(gid: str, game: dict, config: dict | None = None) -> dict:
         mode = "shared"
         is_custom_global = False
 
+    is_default_prefix = os.path.normpath(os.path.realpath(prefix_path)) == default_real
     game_proton = str((game or {}).get("proton") or "").strip()
     cfg_proton = str(cfg.get("proton") or "").strip()
     raw_proton = game_proton if game_proton else cfg_proton
@@ -84,10 +146,11 @@ def resolve_prefix(gid: str, game: dict, config: dict | None = None) -> dict:
         "path": prefix_path,
         "mode": mode,
         "is_custom_global": is_custom_global,
+        "legacy_exe_prefix": legacy_used,
         "proton_raw": raw_proton,
         "proton_path": resolved_proton,
         "wow64": wow64 == "1",
-        "can_reset_mode": (mode == "game" and not is_custom_global),
+        "can_reset_mode": (mode == "game" and not is_custom_global and not is_default_prefix),
     }
 
 
@@ -188,11 +251,13 @@ def reset_prefix(gid: str, game: dict, config: dict | None = None, games: dict |
             "error": "Only isolated per-game prefixes can be reset.",
         }
     p = res["path"]
+    if os.path.normpath(os.path.realpath(p)) == os.path.normpath(os.path.realpath(paths.DEFAULT_PREFIX)):
+        return {"ok": False, "error": "Refusing to reset the shared default prefix."}
     if not os.path.isdir(p) or os.path.islink(p):
         return {"ok": False, "error": "Isolated prefix does not exist."}
 
-    # Block reset while any process references this prefix or game.
-    if process.find_strays(p):
+    # Block reset while any process uses this prefix via WINEPREFIX or matches it/the game.
+    if _prefix_in_use(p) or process.find_strays(p):
         return {"ok": False, "error": "Close processes using this prefix before resetting."}
     tok = process.stray_token(game) if isinstance(game, dict) else ""
     if tok and process.find_strays(tok):

@@ -1021,8 +1021,8 @@ class CatalogAutoEnrichTests(unittest.TestCase):
 
             buf = io.StringIO()
             with mock.patch.object(paths, "GAMES_JSON", games_file), \
-                 mock.patch.object(ryuugames.RyuugamesProvider, "check_update", return_value={"version": "v1.2", "updated_date": "2026-12-01", "title": "Ryuu Game", "dev_status": "completed"}), \
-                 mock.patch.object(dlsite.DlsiteProvider, "check_update", return_value={"version": "", "updated_date": "2026-12-01", "title": "DL Game", "dev_status": "completed"}), \
+                 mock.patch.object(ryuugames.RyuugamesProvider, "lookup", return_value={"version": "v1.2", "updated_date": "2026-12-01", "title": "Ryuu Game", "dev_status": "completed"}), \
+                 mock.patch.object(dlsite.DlsiteProvider, "lookup", return_value={"version": "", "updated_date": "2026-12-01", "title": "DL Game", "dev_status": "completed"}), \
                  mock.patch("sys.stdout", buf):
                 rc = cli_main._catalog_check_updates(argparse.Namespace(gid=""))
             self.assertEqual(rc, 0)

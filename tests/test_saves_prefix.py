@@ -74,6 +74,28 @@ class SavesTests(unittest.TestCase):
         )
         self.assertFalse(bad_id["ok"])
 
+        # Missing sha256 in manifest must be rejected (no silent integrity bypass).
+        no_sha_zip = saves.snapshots_dir_for("my-rpg", self.backup_root) / "nosha.zip"
+        with zipfile.ZipFile(no_sha_zip, "w") as zf:
+            zf.writestr("files/in-0/file1.rpgsave", b"TAMPERED")
+            zf.writestr("manifest.json", json.dumps({
+                "locations": [{"id": "in-0", "kind": "rpgmaker_mv", "path": str(self.game_dir / "www" / "save"),
+                               "files": [{"rel": "file1.rpgsave", "arcname": "files/in-0/file1.rpgsave", "sha256": ""}]}]
+            }))
+        self.assertFalse(saves.restore_snapshot(
+            "my-rpg", self.game, "nosha.zip", backup_root=self.backup_root, config={}, check_running=False
+        )["ok"])
+
+        # Both rpgmaker_xp (Save01.rvdata2) and root_sav (savedata.json) in the same folder are kept.
+        xp_dir = self.root / "XPGame"
+        xp_dir.mkdir()
+        (xp_dir / "Save01.rvdata2").write_bytes(b"XP")
+        (xp_dir / "savedata.json").write_text("{}", encoding="utf-8")
+        det_xp = saves.detect_all_saves("xp", {"name": "XP", "runner": "proton", "path": str(xp_dir / "Game.exe")}, config={})
+        kinds_xp = {loc["kind"] for loc in det_xp["locations"]}
+        self.assertIn("rpgmaker_xp", kinds_xp)
+        self.assertIn("root_sav", kinds_xp)
+
     def test_custom_save_path_and_external_unity_detection(self):
         custom_dir = self.root / "custom-saves"
         custom_dir.mkdir()
@@ -160,14 +182,29 @@ class PrefixTests(unittest.TestCase):
 
     def test_reset_refuses_shared_and_running_game(self):
         game_shared = {"name": "S", "runner": "proton", "path": "/tmp/a.exe", "prefix_mode": "shared"}
-        with mock.patch.object(paths, "PREFIXES_DIR", str(self.pfx_root)):
+        with mock.patch.object(paths, "PREFIXES_DIR", str(self.pfx_root)), \
+             mock.patch.object(paths, "DEFAULT_PREFIX", str(self.pfx_root / "default")):
             r1 = prefix.reset_prefix("g1", game_shared, config={}, games={})
             self.assertFalse(r1["ok"])
+
+            # Collision guard: gid="default" with prefix_mode="game" must never resolve to DEFAULT_PREFIX.
+            (self.pfx_root / "default").mkdir()
+            game_def = {"name": "Default", "runner": "proton", "path": "/tmp/d.exe", "prefix_mode": "game"}
+            r_def = prefix.resolve_prefix("default", game_def, config={})
+            self.assertNotEqual(r_def["path"], str(self.pfx_root / "default"))
+            self.assertTrue(r_def["path"].endswith("/game-default"))
+
+            # Legacy exe-slug fallback when prefixes/<gid> does not exist yet.
+            legacy = self.pfx_root / "game"
+            legacy.mkdir()
+            r_leg = prefix.resolve_prefix("my-custom-id", {"name": "X", "runner": "proton", "path": "/tmp/Game.exe", "prefix_mode": "game"}, config={})
+            self.assertEqual(r_leg["path"], str(legacy))
+            self.assertTrue(r_leg["legacy_exe_prefix"])
 
             iso = self.pfx_root / "g2"
             iso.mkdir()
             game_iso = {"name": "I", "runner": "proton", "path": "/tmp/b.exe", "prefix_mode": "game"}
-            with mock.patch("core.prefix.process.find_strays", return_value=[1234]):
+            with mock.patch("core.prefix._prefix_in_use", return_value=True):
                 r2 = prefix.reset_prefix("g2", game_iso, config={}, games={})
             self.assertFalse(r2["ok"])
             self.assertIn("Close", r2["error"])
