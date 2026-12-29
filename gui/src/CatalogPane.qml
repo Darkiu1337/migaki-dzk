@@ -27,6 +27,7 @@ Item {
     signal openSearchRequested(string initialQuery)
     signal archiveRequested()
     signal openUpdateRequested()
+    signal tagFilterRequested(string tag)
 
     readonly property bool isArchived: Boolean(cat && cat.archived === "1")
     readonly property bool updateAvailable: Boolean(cat && cat.update_available)
@@ -109,9 +110,10 @@ Item {
         return qsTr("Unknown")
     }
 
-    function hasAnySourceForF95() {
+    function hasAnyUpdatableSource() {
         for (let i = 0; i < curSources.length; ++i) {
-            if (curSources[i].provider === "f95zone")
+            const p = String(curSources[i].provider || "").toLowerCase()
+            if (p === "f95zone" || p === "ryuugames" || p === "dlsite")
                 return true
         }
         return false
@@ -210,9 +212,9 @@ Item {
                 AppButton {
                     objectName: "catalogCheckUpdatesBtn"
                     iconName: "refresh"
-                    enabled: pane.hasAnySourceForF95() && !backend.catalogUpdatesBusy
+                    enabled: pane.hasAnyUpdatableSource() && !backend.catalogUpdatesBusy
                     text: backend.catalogUpdatesBusy ? qsTr("Checking…") : qsTr("Check Updates")
-                    tooltip: pane.hasAnySourceForF95() ? "" : qsTr("Link an F95zone source first.")
+                    tooltip: pane.hasAnyUpdatableSource() ? "" : qsTr("Link an F95zone, Ryuugames, or DLsite source first.")
                     onClicked: backend.checkCatalogUpdates(pane.curGame.gid || "")
                 }
 
@@ -407,7 +409,14 @@ Item {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 text: String(modelData)
                                                 font.pixelSize: Math.max(10, theme.textSize - 3)
-                                                color: theme.foreground
+                                                color: tagFilterHover.hovered ? theme.accent : theme.foreground
+                                                activeFocusOnTab: true
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name: qsTr("Filter by tag %1").arg(String(modelData))
+                                                HoverHandler { id: tagFilterHover; cursorShape: Qt.PointingHandCursor }
+                                                TapHandler { onTapped: pane.tagFilterRequested(String(modelData)) }
+                                                Keys.onReturnPressed: function(ev) { pane.tagFilterRequested(String(modelData)); ev.accepted = true }
+                                                Keys.onSpacePressed: function(ev) { pane.tagFilterRequested(String(modelData)); ev.accepted = true }
                                             }
                                             Item {
                                                 width: 14

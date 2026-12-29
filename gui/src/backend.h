@@ -66,6 +66,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString availabilityFilter READ availabilityFilter WRITE setAvailabilityFilter NOTIFY catalogFilterChanged)
     Q_PROPERTY(QString userStatusFilter READ userStatusFilter WRITE setUserStatusFilter NOTIFY catalogFilterChanged)
     Q_PROPERTY(QString devStatusFilter READ devStatusFilter WRITE setDevStatusFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QString runnerFilter READ runnerFilter WRITE setRunnerFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QString tagFilter READ tagFilter WRITE setTagFilter NOTIFY catalogFilterChanged)
+    Q_PROPERTY(QVariantList availableTags READ availableTags NOTIFY gamesChanged)
     Q_PROPERTY(bool favoriteOnly READ favoriteOnly WRITE setFavoriteOnly NOTIFY catalogFilterChanged)
     Q_PROPERTY(bool updatesOnly READ updatesOnly WRITE setUpdatesOnly NOTIFY catalogFilterChanged)
     Q_PROPERTY(QString sortBy READ sortBy WRITE setSortBy NOTIFY catalogFilterChanged)
@@ -73,6 +76,18 @@ class Backend : public QObject {
     Q_PROPERTY(int installedCount READ installedCount NOTIFY gamesChanged)
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY gamesChanged)
     Q_PROPERTY(int updatesAvailableCount READ updatesAvailableCount NOTIFY gamesChanged)
+    Q_PROPERTY(bool autoCheckUpdates READ autoCheckUpdates WRITE setAutoCheckUpdates NOTIFY settingsChanged)
+    Q_PROPERTY(bool batchMode READ batchMode WRITE setBatchMode NOTIFY batchChanged)
+    Q_PROPERTY(int batchSelectedCount READ batchSelectedCount NOTIFY batchChanged)
+    Q_PROPERTY(QVariantMap savesState READ savesState NOTIFY savesChanged)
+    Q_PROPERTY(bool savesBusy READ savesBusy NOTIFY savesChanged)
+    Q_PROPERTY(QVariantMap prefixInfo READ prefixInfo NOTIFY prefixChanged)
+    Q_PROPERTY(bool prefixBusy READ prefixBusy NOTIFY prefixChanged)
+    Q_PROPERTY(bool prefixToolRunning READ prefixToolRunning NOTIFY prefixChanged)
+    Q_PROPERTY(QString prefixToolLog READ prefixToolLog NOTIFY prefixChanged)
+    Q_PROPERTY(bool portableBusy READ portableBusy NOTIFY portableChanged)
+    Q_PROPERTY(QVariantMap importPreview READ importPreview NOTIFY portableChanged)
+    Q_PROPERTY(bool desktopShortcutExists READ desktopShortcutExists NOTIFY desktopShortcutChanged)
     Q_PROPERTY(bool catalogSearchBusy READ catalogSearchBusy NOTIFY catalogSearchChanged)
     Q_PROPERTY(QVariantList catalogSearchResults READ catalogSearchResults NOTIFY catalogSearchChanged)
     Q_PROPERTY(QString catalogSearchError READ catalogSearchError NOTIFY catalogSearchChanged)
@@ -151,6 +166,9 @@ public:
     QString availabilityFilter() const { return m_availabilityFilter; }
     QString userStatusFilter() const { return m_userStatusFilter; }
     QString devStatusFilter() const { return m_devStatusFilter; }
+    QString runnerFilter() const { return m_runnerFilter; }
+    QString tagFilter() const { return m_tagFilter; }
+    QVariantList availableTags() const { return m_availableTags; }
     bool favoriteOnly() const { return m_favoriteOnly; }
     bool updatesOnly() const { return m_updatesOnly; }
     QString sortBy() const { return m_sortBy; }
@@ -158,6 +176,19 @@ public:
     int installedCount() const { return m_installedCount; }
     int archivedCount() const { return m_archivedCount; }
     int updatesAvailableCount() const { return m_updatesAvailableCount; }
+    bool autoCheckUpdates() const { return m_autoCheckUpdates; }
+    void setAutoCheckUpdates(bool enabled);
+    bool batchMode() const { return m_batchMode; }
+    int batchSelectedCount() const { return m_batchSelectedGids.size(); }
+    QVariantMap savesState() const { return m_savesState; }
+    bool savesBusy() const { return m_savesBusy; }
+    QVariantMap prefixInfo() const { return m_prefixInfo; }
+    bool prefixBusy() const { return m_prefixBusy; }
+    bool prefixToolRunning() const { return m_prefixToolProc != nullptr; }
+    QString prefixToolLog() const { return m_prefixToolLog; }
+    bool portableBusy() const { return m_portableBusy; }
+    QVariantMap importPreview() const { return m_importPreview; }
+    bool desktopShortcutExists() const { return m_desktopShortcutExists; }
     bool catalogSearchBusy() const { return m_catalogSearchBusy; }
     QVariantList catalogSearchResults() const { return m_catalogSearchResults; }
     QString catalogSearchError() const { return m_catalogSearchError; }
@@ -189,10 +220,38 @@ public:
     void setAvailabilityFilter(const QString &filter);
     void setUserStatusFilter(const QString &status);
     void setDevStatusFilter(const QString &status);
+    void setRunnerFilter(const QString &runner);
+    void setTagFilter(const QString &tag);
     void setFavoriteOnly(bool enabled);
     void setUpdatesOnly(bool enabled);
     void setSortBy(const QString &sort);
     Q_INVOKABLE void clearCatalogFilters();
+    Q_INVOKABLE void setBatchMode(bool enabled);
+    Q_INVOKABLE void toggleBatchSelect(const QString &gid);
+    Q_INVOKABLE void selectAllFiltered();
+    Q_INVOKABLE void clearBatchSelection();
+    Q_INVOKABLE bool applyBatchUpdate(const QVariantMap &changes);
+    Q_INVOKABLE bool setGamescopeArgs(const QString &args);
+    Q_INVOKABLE void refreshSaves();
+    Q_INVOKABLE void openSaveFolder();
+    Q_INVOKABLE void browseCustomSavePath();
+    Q_INVOKABLE void clearCustomSavePath();
+    Q_INVOKABLE void createSaveSnapshot(const QString &label = {});
+    Q_INVOKABLE void restoreSaveSnapshot(const QString &snapshotId);
+    Q_INVOKABLE void deleteSaveSnapshot(const QString &snapshotId);
+    Q_INVOKABLE void refreshPrefixInfo();
+    Q_INVOKABLE void runPrefixWinecfg();
+    Q_INVOKABLE void runPrefixWinetricks(const QStringList &verbs);
+    Q_INVOKABLE void cancelPrefixTool();
+    Q_INVOKABLE void clearPrefixToolLog();
+    Q_INVOKABLE void resetIsolatedPrefix();
+    Q_INVOKABLE void exportLibraryZip(bool includeCovers = false);
+    Q_INVOKABLE void exportLibraryCsv();
+    Q_INVOKABLE void pickImportLibrary();
+    Q_INVOKABLE void applyImportLibrary(const QString &mode = "merge");
+    Q_INVOKABLE void clearImportPreview();
+    Q_INVOKABLE void refreshDesktopShortcutStatus();
+    Q_INVOKABLE void toggleDesktopShortcut();
 
     Q_INVOKABLE bool updateCatalogField(const QString &field, const QVariant &value);
     Q_INVOKABLE bool updateCatalogFieldForGid(const QString &gid, const QString &field, const QVariant &value);
@@ -346,6 +405,11 @@ signals:
     void activeTabChanged();
     void searchChanged();
     void catalogFilterChanged();
+    void batchChanged();
+    void savesChanged();
+    void prefixChanged();
+    void portableChanged();
+    void desktopShortcutChanged();
     void catalogSearchChanged();
     void catalogStateChanged();
     void providerAuthChanged();
@@ -435,6 +499,10 @@ private:
     void refreshPreview();
     void refreshSelectedToolsInternal(bool force);
     void refreshUpscaleProfile(const QString &gid, bool force = false);
+    void checkCatalogUpdatesSilent(const QString &gid, bool silent);
+    void removeDesktopShortcutQuiet(const QString &gid);
+    QString resolvePrefixPath(const QJsonObject &game, const QString &gid) const;
+    void startPrefixToolProcess(const QString &tool, const QStringList &verbs);
     void startLaunchProcess(const QString &gid, const QString &mode);
     void setStatus(const QString &text);
     void killProcessGroup(QProcess *proc, int sig);
@@ -510,12 +578,27 @@ private:
     QString m_availabilityFilter = "all";
     QString m_userStatusFilter = "all";
     QString m_devStatusFilter = "all";
+    QString m_runnerFilter = "all";
+    QString m_tagFilter;
+    QVariantList m_availableTags;
     bool m_favoriteOnly = false;
     bool m_updatesOnly = false;
     QString m_sortBy = "name";
     int m_installedCount = 0;
     int m_archivedCount = 0;
     int m_updatesAvailableCount = 0;
+    bool m_autoCheckUpdates = false;
+    bool m_batchMode = false;
+    QSet<QString> m_batchSelectedGids;
+    QVariantMap m_savesState;
+    bool m_savesBusy = false;
+    QVariantMap m_prefixInfo;
+    bool m_prefixBusy = false;
+    QProcess *m_prefixToolProc = nullptr;
+    QString m_prefixToolLog;
+    bool m_portableBusy = false;
+    QVariantMap m_importPreview;
+    bool m_desktopShortcutExists = false;
     bool m_catalogSearchBusy = false;
     QVariantList m_catalogSearchResults;
     QString m_catalogSearchError;

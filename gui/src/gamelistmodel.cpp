@@ -38,6 +38,7 @@ QVariant GameListModel::data(const QModelIndex &index, int role) const {
     case DeveloperRole: return r.developer;
     case AddedAtRole: return r.addedAt;
     case TagsRole: return r.tags;
+    case BatchSelectedRole: return r.batchSelected;
     default: return {};
     }
 }
@@ -68,6 +69,7 @@ QHash<int, QByteArray> GameListModel::roleNames() const {
         {DeveloperRole, "developer"},
         {AddedAtRole, "addedAt"},
         {TagsRole, "tags"},
+        {BatchSelectedRole, "batchSelected"},
     };
 }
 
@@ -114,6 +116,7 @@ QVariantList GameListModel::toVariantList() const {
         m.insert("developer", r.developer);
         m.insert("addedAt", r.addedAt);
         m.insert("tags", r.tags);
+        m.insert("batchSelected", r.batchSelected);
         out.append(m);
     }
     return out;

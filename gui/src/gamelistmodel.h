@@ -31,6 +31,7 @@ struct GameRow {
     QString developer;
     QString addedAt;
     QStringList tags;
+    bool batchSelected = false;
 
     bool operator==(const GameRow &o) const {
         return gid == o.gid
@@ -56,7 +57,8 @@ struct GameRow {
             && cover == o.cover
             && developer == o.developer
             && addedAt == o.addedAt
-            && tags == o.tags;
+            && tags == o.tags
+            && batchSelected == o.batchSelected;
     }
 };
 
@@ -93,6 +95,7 @@ public:
         DeveloperRole,
         AddedAtRole,
         TagsRole,
+        BatchSelectedRole,
     };
 
     explicit GameListModel(QObject *parent = nullptr);

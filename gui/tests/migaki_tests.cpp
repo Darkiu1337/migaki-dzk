@@ -3018,6 +3018,96 @@ private slots:
         backend.disarmCascadeAutoInstall("sml");
         QCOMPARE(backend.updateJobsState().value("activeCount").toInt(), 0);
     }
+
+    void e1E4E6LaunchFiltersAndBatchEdit() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString gameA = dir.path() + "/GameA.exe";
+        const QString gameB = dir.path() + "/GameB.sh";
+        QFile fa(gameA); QVERIFY(fa.open(QIODevice::WriteOnly)); fa.write("MZ"); fa.close();
+        QFile fb(gameB); QVERIFY(fb.open(QIODevice::WriteOnly)); fb.write("#!/bin/sh\n"); fb.close();
+
+        QJsonObject games;
+        QJsonObject gA;
+        gA.insert("name", "Alpha");
+        gA.insert("runner", "proton");
+        gA.insert("path", gameA);
+        gA.insert("variant", "L");
+        gA.insert("shaders", "1");
+        gA.insert("upscale", "0");
+        gA.insert("fps", "off");
+        QJsonObject catA;
+        catA.insert("tags", QJsonArray{"VN", "Mystery"});
+        catA.insert("sources", QJsonArray{QJsonObject{
+            {"provider", "dlsite"},
+            {"id", "RJ123456"},
+            {"extra", QJsonObject{{"last_seen_update_date", "2026-01-01"}, {"latest_update_date", "2026-12-01"}}},
+        }});
+        gA.insert("catalog", catA);
+        games.insert("alpha", gA);
+
+        QJsonObject gB;
+        gB.insert("name", "Beta");
+        gB.insert("runner", "native");
+        gB.insert("path", gameB);
+        gB.insert("variant", "M");
+        gB.insert("shaders", "1");
+        gB.insert("upscale", "0");
+        gB.insert("fps", "off");
+        QJsonObject catB;
+        catB.insert("tags", QJsonArray{"RPG"});
+        gB.insert("catalog", catB);
+        games.insert("beta", gB);
+
+        QFile gf(dir.path() + "/games.json");
+        QVERIFY(gf.open(QIODevice::WriteOnly));
+        gf.write(QJsonDocument(QJsonObject{{"games", games}}).toJson());
+        gf.close();
+
+        Backend backend(QString(), dir.path());
+        backend.selectGame("alpha");
+
+        // E1: invalid launch_env / launch_args rejected without corrupting saved value.
+        QVERIFY(backend.updateField("launch_env", "FOO=bar\n"));
+        QVERIFY(!backend.updateField("launch_env", "NOT_A_PAIR"));
+        QCOMPARE(backend.selectedGame().value("launch_env").toString(), QString("FOO=bar\n"));
+        QVERIFY(!backend.updateField("launch_args", "\"unclosed"));
+        QVERIFY(backend.setGamescopeArgs("--force-grab-cursor -W 1920"));
+        QVERIFY(backend.setForceGrabCursor(false));
+        QVERIFY(!backend.selectedGame().value("gamescope_args").toString().contains("--force-grab-cursor"));
+        QVERIFY(backend.selectedGame().value("gamescope_args").toString().contains("-W 1920"));
+
+        // E4: DLsite date update flag + runner/tag filters + activeFilterCount + clearCatalogFilters.
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+        backend.setRunnerFilter("native");
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+        QCOMPARE(backend.activeFilterCount(), 1);
+        backend.setRunnerFilter("all");
+        backend.setTagFilter("vn");
+        QCOMPARE(backend.gamesModel()->rowCount(), 1);
+        QCOMPARE(backend.gamesModel()->data(backend.gamesModel()->index(0, 0), Qt::UserRole + 1).toString(), QString("alpha"));
+        backend.clearCatalogFilters();
+        QCOMPARE(backend.activeFilterCount(), 0);
+        QCOMPARE(backend.gamesModel()->rowCount(), 2);
+
+        // E6: batch edit applies partial update and archives without deleting game files.
+        backend.setBatchMode(true);
+        backend.selectAllFiltered();
+        QCOMPARE(backend.batchSelectedCount(), 2);
+        QVERIFY(backend.applyBatchUpdate(QVariantMap{
+            {"user_status", "backlog"},
+            {"add_tag", "Curated"},
+            {"fps", "60"},
+            {"archive", true},
+        }));
+        QCOMPARE(backend.batchMode(), false);
+        QCOMPARE(backend.archivedCount(), 2);
+        QVERIFY(QFileInfo::exists(gameA));
+        QVERIFY(QFileInfo::exists(gameB));
+        backend.selectGame("beta");
+        QCOMPARE(backend.selectedGame().value("fps").toString(), QString("60"));
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M")); // untouched
+    }
 };
 
 QTEST_MAIN(MigakiTests)

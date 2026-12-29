@@ -349,6 +349,64 @@ ApplicationWindow {
                             }
 
                             AppComboBox {
+                                objectName: "sidebarRunnerFilterCombo"
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 3)
+                                accessibleLabel: qsTr("Filter by runner")
+                                readonly property var items: [
+                                    { value: "all", label: qsTr("Runner: All") },
+                                    { value: "proton", label: "Proton" },
+                                    { value: "rpgmaker", label: "RPG Maker" },
+                                    { value: "native", label: "Native" }
+                                ]
+                                model: items
+                                textRole: "label"
+                                currentIndex: {
+                                    for (let i = 0; i < items.length; ++i)
+                                        if (items[i].value === backend.runnerFilter) return i
+                                    return 0
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < items.length)
+                                        backend.runnerFilter = items[idx].value
+                                }
+                            }
+
+                            AppComboBox {
+                                objectName: "sidebarTagFilterCombo"
+                                Layout.fillWidth: true
+                                visible: backend.availableTags.length > 0
+                                implicitHeight: 28
+                                fontSize: Math.max(10, theme.textSize - 3)
+                                accessibleLabel: qsTr("Filter by tag")
+                                readonly property var items: {
+                                    void translator.language
+                                    const out = [{ value: "", label: qsTr("Tag: All") }]
+                                    const list = backend.availableTags || []
+                                    for (let i = 0; i < list.length; ++i) {
+                                        out.push({
+                                            value: String(list[i].tag || ""),
+                                            label: String(list[i].tag || "") + " (" + Number(list[i].count || 0) + ")"
+                                        })
+                                    }
+                                    return out
+                                }
+                                model: items
+                                textRole: "label"
+                                currentIndex: {
+                                    const cur = backend.tagFilter.toLowerCase()
+                                    for (let i = 0; i < items.length; ++i)
+                                        if (items[i].value.toLowerCase() === cur) return i
+                                    return 0
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < items.length)
+                                        backend.tagFilter = items[idx].value
+                                }
+                            }
+
+                            AppComboBox {
                                 Layout.fillWidth: true
                                 implicitHeight: 28
                                 fontSize: Math.max(10, theme.textSize - 3)
@@ -391,6 +449,13 @@ ApplicationWindow {
                                           ? qsTr("Updates (%1)").arg(backend.updatesAvailableCount)
                                           : qsTr("Updates")
                                     onClicked: backend.updatesOnly = !backend.updatesOnly
+                                }
+                                AppButton {
+                                    objectName: "batchModeToggleBtn"
+                                    compact: true
+                                    ghost: !backend.batchMode
+                                    text: backend.batchMode ? qsTr("Done") : qsTr("Select")
+                                    onClicked: backend.setBatchMode(!backend.batchMode)
                                 }
                                 AppButton {
                                     compact: true
@@ -456,6 +521,7 @@ ApplicationWindow {
                                     required property bool favorite
                                     required property bool updateAvailable
                                     required property string path
+                                    required property bool batchSelected
                                     readonly property bool isSelected: gid === backend.selectedGid
 
                                     width: ListView.view.width - gameListSb.gutter
@@ -489,7 +555,10 @@ ApplicationWindow {
                                     }
                                     TapHandler {
                                         onTapped: {
-                                            backend.selectGame(rowDelegate.gid)
+                                            if (backend.batchMode)
+                                                backend.toggleBatchSelect(rowDelegate.gid)
+                                            else
+                                                backend.selectGame(rowDelegate.gid)
                                         }
                                     }
 
@@ -519,12 +588,33 @@ ApplicationWindow {
                                             color: theme.accent
                                         }
 
+                                        // Batch selection indicator (visible only in batch mode)
+                                        Rectangle {
+                                            visible: backend.batchMode
+                                            width: 16
+                                            height: 16
+                                            radius: 4
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 8
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            color: rowDelegate.batchSelected ? theme.accent : theme.surfaceRecessed
+                                            border.width: 1
+                                            border.color: rowDelegate.batchSelected ? theme.accent : theme.borderStrong
+                                            AppIcon {
+                                                anchors.centerIn: parent
+                                                visible: rowDelegate.batchSelected
+                                                name: "check"
+                                                size: 11
+                                                color: theme.accentForeground
+                                            }
+                                        }
+
                                         Rectangle {
                                             id: rowIconBox
                                             width: 34
                                             height: 34
                                             anchors.left: parent.left
-                                            anchors.leftMargin: 11
+                                            anchors.leftMargin: backend.batchMode ? 30 : 11
                                             anchors.verticalCenter: parent.verticalCenter
                                             radius: theme.controlRadius
                                             color: rowDelegate.isSelected ? theme.surfaceElevated : theme.surface
@@ -693,8 +783,57 @@ ApplicationWindow {
                             color: theme.border
                         }
 
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: backend.batchMode
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Label {
+                                    Layout.fillWidth: true
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    color: theme.foreground
+                                    text: backend.batchSelectedCount > 0
+                                          ? qsTr("%Ln selected", "", backend.batchSelectedCount)
+                                          : qsTr("Select games to edit")
+                                }
+                                AppButton {
+                                    compact: true
+                                    ghost: true
+                                    text: qsTr("All")
+                                    onClicked: backend.selectAllFiltered()
+                                }
+                                AppButton {
+                                    compact: true
+                                    ghost: true
+                                    enabled: backend.batchSelectedCount > 0
+                                    text: qsTr("Clear")
+                                    onClicked: backend.clearBatchSelection()
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    primary: true
+                                    compact: true
+                                    enabled: backend.batchSelectedCount > 0
+                                    text: qsTr("Apply…")
+                                    onClicked: dialogs.openBatchEdit()
+                                }
+                                AppButton {
+                                    compact: true
+                                    text: qsTr("Cancel")
+                                    onClicked: backend.setBatchMode(false)
+                                }
+                            }
+                        }
+
                         Label {
                             Layout.fillWidth: true
+                            visible: !backend.batchMode
                             text: (backend.activeFilterCount > 0 || backend.searchQuery.length > 0)
                                   ? qsTr("%1 / %2 games").arg(gameList.count).arg(backend.totalGameCount)
                                   : qsTr("%Ln game(s) · N Add · Space Play", "", backend.totalGameCount)
@@ -2479,6 +2618,35 @@ ApplicationWindow {
                                             onOpenUnrenRequested: dialogs.openUnren()
                                             onOpenLiveEditorRequested: dialogs.openLiveEditor()
                                             onOpenDecrypterRequested: dialogs.openDecrypter()
+                                            onOpenPrefixToolsRequested: dialogs.openPrefixTools()
+                                            onResetPrefixRequested: {
+                                                const gname = win.curGame.name || backend.selectedGid
+                                                dialogs.openConfirmAction(
+                                                    qsTr("Reset Prefix"),
+                                                    qsTr("Move isolated prefix for '%1' to Trash? In-prefix saves will be removed.").arg(gname),
+                                                    qsTr("Reset Prefix"),
+                                                    true,
+                                                    function() { backend.resetIsolatedPrefix() }
+                                                )
+                                            }
+                                            onRestoreSnapshotRequested: function(snapId, snapLabel) {
+                                                dialogs.openConfirmAction(
+                                                    qsTr("Restore"),
+                                                    qsTr("Restore snapshot '%1'? Current saves will be backed up first.").arg(snapLabel),
+                                                    qsTr("Restore"),
+                                                    false,
+                                                    function() { backend.restoreSaveSnapshot(snapId) }
+                                                )
+                                            }
+                                            onDeleteSnapshotRequested: function(snapId, snapLabel) {
+                                                dialogs.openConfirmAction(
+                                                    qsTr("Delete"),
+                                                    qsTr("Delete snapshot '%1'?").arg(snapLabel),
+                                                    qsTr("Delete"),
+                                                    true,
+                                                    function() { backend.deleteSaveSnapshot(snapId) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2537,7 +2705,9 @@ ApplicationWindow {
 
                                                 ColumnLayout {
                                                     id: idCol
-                                                    anchors.fill: parent
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
                                                     anchors.margins: 14
                                                     spacing: 12
 
@@ -2627,14 +2797,13 @@ ApplicationWindow {
                                                         }
 
                                                         Label { text: qsTr("Location"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                        Flow {
+                                                        RowLayout {
                                                             Layout.fillWidth: true
                                                             Layout.minimumWidth: 0
                                                             spacing: 6
                                                             AppTextField {
-                                                                width: sysCol.width < 500
-                                                                       ? Math.max(120, parent.width)
-                                                                       : Math.max(120, parent.width - 186)
+                                                                Layout.fillWidth: true
+                                                                Layout.minimumWidth: 120
                                                                 implicitHeight: 34
                                                                 font.family: theme.monoFont
                                                                 font.pixelSize: theme.textSize - 2
@@ -2683,6 +2852,17 @@ ApplicationWindow {
                                                                 text: qsTr("Refresh")
                                                                 onClicked: backend.refreshGpus()
                                                             }
+                                                        }
+
+                                                        Label { text: qsTr("Desktop Shortcut"); font.pixelSize: theme.textSize - 1; color: theme.muted }
+                                                        AppButton {
+                                                            objectName: "desktopShortcutBtn"
+                                                            Layout.alignment: Qt.AlignLeft
+                                                            enabled: !win.curArchived && win.hasSelection
+                                                            text: backend.desktopShortcutExists
+                                                                  ? qsTr("Remove Shortcut")
+                                                                  : qsTr("Create Shortcut")
+                                                            onClicked: backend.toggleDesktopShortcut()
                                                         }
                                                     }
                                                 }
@@ -2901,6 +3081,10 @@ ApplicationWindow {
                                         }
                                         onArchiveRequested: dialogs.openArchiveConfirm()
                                         onOpenUpdateRequested: dialogs.openUpdateGame()
+                                        onTagFilterRequested: function(tag) {
+                                            backend.tagFilter = tag
+                                            win.filtersExpanded = true
+                                        }
                                     }
                                 }
                             }

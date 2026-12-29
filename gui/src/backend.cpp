@@ -226,6 +226,95 @@ bool catalogVersionsDiffer(const QString &installed, const QString &latest, cons
     return true;
 }
 
+QString dlsitePendingUpdateDate(const QJsonObject &cat) {
+    static const QRegularExpression isoDateRe(QStringLiteral("^\\d{4}-\\d{2}-\\d{2}$"));
+    const QString ign = cat.value("ignored_version").toString().trimmed().toLower();
+    QString baseDate = cat.value("updated_date").toString().trimmed().left(10);
+    if (!isoDateRe.match(baseDate).hasMatch())
+        baseDate.clear();
+    QString best;
+    for (const QJsonValue &sv : cat.value("sources").toArray()) {
+        const QJsonObject so = sv.toObject();
+        if (so.value("provider").toString().toLower() != "dlsite")
+            continue;
+        const QJsonObject extra = so.value("extra").toObject();
+        const QString cand = extra.value("latest_update_date").toString().trimmed().left(10);
+        if (!isoDateRe.match(cand).hasMatch())
+            continue;
+        if (ign == QStringLiteral("dlsite-date:") + cand.toLower())
+            continue;
+        QString seen = extra.value("last_seen_update_date").toString().trimmed().left(10);
+        if (!isoDateRe.match(seen).hasMatch())
+            seen = baseDate;
+        else if (!baseDate.isEmpty() && baseDate > seen)
+            seen = baseDate;
+        if (!seen.isEmpty() && cand > seen && cand > best)
+            best = cand;
+    }
+    return best;
+}
+
+bool catalogHasUpdate(const QJsonObject &cat) {
+    if (catalogVersionsDiffer(cat.value("installed_version").toString(),
+                              cat.value("latest_version").toString(),
+                              cat.value("ignored_version").toString())) {
+        return true;
+    }
+    return !dlsitePendingUpdateDate(cat).isEmpty();
+}
+
+QString validateLaunchEnvText(const QString &raw) {
+    if (raw.isEmpty())
+        return {};
+    static const QRegularExpression keyRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+    for (const QChar &ch : raw) {
+        if ((ch.unicode() < 32 && ch != '\n' && ch != '\r') || ch.unicode() == 127)
+            return QObject::tr("Environment variables must not contain control characters.");
+    }
+    const QStringList lines = raw.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QString s = line.trimmed();
+        if (s.isEmpty() || s.startsWith('#'))
+            continue;
+        const int eq = s.indexOf('=');
+        if (eq <= 0)
+            return QObject::tr("Invalid KEY=VALUE pair: %1").arg(s);
+        const QString key = s.left(eq).trimmed();
+        if (!keyRe.match(key).hasMatch())
+            return QObject::tr("Invalid environment variable name: %1").arg(key);
+    }
+    return {};
+}
+
+QString validateLaunchArgsText(const QString &raw) {
+    if (raw.isEmpty())
+        return {};
+    for (const QChar &ch : raw) {
+        if (ch.unicode() < 32 || ch.unicode() == 127)
+            return QObject::tr("Launch arguments must not contain control characters.");
+    }
+    bool inSingle = false;
+    bool inDouble = false;
+    bool escaped = false;
+    for (const QChar &ch : raw) {
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch == '\\' && !inSingle) {
+            escaped = true;
+            continue;
+        }
+        if (ch == '\'' && !inDouble)
+            inSingle = !inSingle;
+        else if (ch == '"' && !inSingle)
+            inDouble = !inDouble;
+    }
+    if (inSingle || inDouble || escaped)
+        return QObject::tr("Unclosed quote in launch arguments.");
+    return {};
+}
+
 QJsonObject defaultCatalogObj() {
     QJsonObject c;
     c.insert("archived", "0");
@@ -397,6 +486,13 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
             return;
         refreshSelectedToolsInternal(false);
         refreshUpscaleProfile(m_selectedGid, false);
+        if (m_activeTab == 1) {
+            refreshSaves();
+            if (m_games.value(m_selectedGid).toObject().value("runner").toString("proton") == "proton")
+                refreshPrefixInfo();
+        } else if (m_activeTab == 2) {
+            refreshDesktopShortcutStatus();
+        }
         if (m_previewActive && m_previewDirty)
             refreshPreview();
     });
@@ -493,6 +589,7 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     m_themeMode = (savedTheme == "omarchy") ? QString("omarchy") : QString("migaki");
     m_fontFamily = m_settings.value("gui_font").toString().trimmed();
     m_autoEnrichNewGames = m_settings.value("catalog_auto_enrich", true).toBool();
+    m_autoCheckUpdates = m_settings.value("auto_check_updates", false).toBool();
     m_rpgEditor->setLanguage(m_language);
 
     // Pick first game automatically so the detail pane opens populated.
@@ -506,6 +603,20 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     // Background probes: never block window startup.
     if (!m_repoRoot.isEmpty() && QFileInfo::exists(m_repoRoot + "/core/__main__.py"))
         QTimer::singleShot(120, this, &Backend::probeSystemAsync);
+
+    // Opt-in startup update check (E4 / D3): minimum 12-hour interval, silent offline failure.
+    if (!m_demoMode && m_autoCheckUpdates && !m_repoRoot.isEmpty()) {
+        QTimer::singleShot(4000, this, [this] {
+            if (!m_autoCheckUpdates || m_catalogUpdatesBusy)
+                return;
+            const QString lastIso = m_settings.value("last_auto_update_check_at").toString().trimmed();
+            const QDateTime lastDt = QDateTime::fromString(lastIso, Qt::ISODate);
+            if (lastDt.isValid() && lastDt.secsTo(QDateTime::currentDateTimeUtc()) < 12 * 3600)
+                return;
+            writeConfigValue("last_auto_update_check_at", utcNowIso());
+            checkCatalogUpdatesSilent(QString(), true);
+        });
+    }
 }
 
 Backend::~Backend() {
@@ -713,6 +824,7 @@ void Backend::applyLoadedSettings() {
     const bool fontChanged = (fontFamily != m_fontFamily);
     m_fontFamily = fontFamily;
     m_autoEnrichNewGames = m_settings.value("catalog_auto_enrich", true).toBool();
+    m_autoCheckUpdates = m_settings.value("auto_check_updates", false).toBool();
     if (m_theme) {
         m_theme->setMode(m_themeMode);
         m_theme->setFontFamily(m_fontFamily);
@@ -1307,6 +1419,9 @@ void Backend::syncGamesModel() {
     int installedCount = 0;
     int archivedCount = 0;
     int updatesCount = 0;
+    QHash<QString, int> tagCounts;
+    QHash<QString, QString> tagDisplay;
+    QSet<QString> visibleGids;
 
     auto upscaleTag = [](const QString &flt) -> QString {
         if (flt.startsWith("cunny")) return QStringLiteral("CuNNy");
@@ -1332,12 +1447,22 @@ void Backend::syncGamesModel() {
         const int rating = std::clamp(cat.value("rating").toInt(0), 0, 5);
         const QString instVer = cat.value("installed_version").toString();
         const QString latVer = cat.value("latest_version").toString();
-        const QString ignVer = cat.value("ignored_version").toString();
-        const bool updateAvail = catalogVersionsDiffer(instVer, latVer, ignVer);
+        const bool updateAvail = catalogHasUpdate(cat);
         const QString developer = cat.value("developer").toString();
         const QString notes = cat.value("notes").toString();
         const QString cover = cat.value("cover").toString();
         const QString addedAt = cat.value("added_at").toString();
+        QStringList gameTags;
+        for (const QJsonValue &tv : cat.value("tags").toArray()) {
+            const QString t = tv.toString().trimmed();
+            if (!t.isEmpty()) {
+                gameTags.append(t);
+                const QString low = t.toLower();
+                tagCounts[low] += 1;
+                if (!tagDisplay.contains(low))
+                    tagDisplay.insert(low, t);
+            }
+        }
 
         if (archived)
             ++archivedCount;
@@ -1354,6 +1479,20 @@ void Backend::syncGamesModel() {
             continue;
         if (m_devStatusFilter != "all" && devStatus != m_devStatusFilter)
             continue;
+        if (m_runnerFilter != "all" && runner != m_runnerFilter)
+            continue;
+        if (!m_tagFilter.isEmpty()) {
+            const QString wantTag = m_tagFilter.toLower();
+            bool hasTag = false;
+            for (const QString &t : gameTags) {
+                if (t.toLower() == wantTag) {
+                    hasTag = true;
+                    break;
+                }
+            }
+            if (!hasTag)
+                continue;
+        }
         if (m_favoriteOnly && !favorite)
             continue;
         if (m_updatesOnly && !updateAvail)
@@ -1444,8 +1583,41 @@ void Backend::syncGamesModel() {
         row.cover = cover;
         row.developer = developer;
         row.addedAt = addedAt;
+        row.tags = gameTags;
+        row.batchSelected = m_batchSelectedGids.contains(gid);
+        visibleGids.insert(gid);
         rows.append(std::move(row));
     }
+
+    // Build frequency-sorted available tags list for sidebar filter combo.
+    QList<QPair<int, QString>> sortedTags;
+    sortedTags.reserve(tagCounts.size());
+    for (auto tit = tagCounts.constBegin(); tit != tagCounts.constEnd(); ++tit)
+        sortedTags.append({tit.value(), tit.key()});
+    std::sort(sortedTags.begin(), sortedTags.end(), [](const auto &a, const auto &b) {
+        if (a.first != b.first) return a.first > b.first;
+        return a.second < b.second;
+    });
+    QVariantList nextAvailTags;
+    nextAvailTags.reserve(sortedTags.size());
+    for (const auto &p : sortedTags) {
+        nextAvailTags.append(QVariantMap{
+            {"tag", tagDisplay.value(p.second, p.second)},
+            {"count", p.first},
+        });
+    }
+    m_availableTags = nextAvailTags;
+
+    // Prune batch selections hidden by the current filter.
+    int beforeBatch = m_batchSelectedGids.size();
+    for (auto bit = m_batchSelectedGids.begin(); bit != m_batchSelectedGids.end();) {
+        if (!visibleGids.contains(*bit))
+            bit = m_batchSelectedGids.erase(bit);
+        else
+            ++bit;
+    }
+    if (m_batchSelectedGids.size() != beforeBatch)
+        emit batchChanged();
 
     std::sort(rows.begin(), rows.end(), [this](const GameRow &a, const GameRow &b) {
         if (m_sortBy == "user_status") {
@@ -1521,10 +1693,10 @@ QVariantMap Backend::buildSelectedGameMap() const {
     const QVariantMap savedCat = g.value("catalog").toObject().toVariantMap();
     for (auto it = savedCat.constBegin(); it != savedCat.constEnd(); ++it)
         catMap.insert(it.key(), it.value());
-    const QString instVer = catMap.value("installed_version").toString();
-    const QString latVer = catMap.value("latest_version").toString();
-    const QString ignVer = catMap.value("ignored_version").toString();
-    catMap.insert("update_available", catalogVersionsDiffer(instVer, latVer, ignVer));
+    catMap.insert("update_available", catalogHasUpdate(QJsonObject::fromVariantMap(catMap)));
+    const QString dlPendingDate = dlsitePendingUpdateDate(QJsonObject::fromVariantMap(catMap));
+    if (!dlPendingDate.isEmpty())
+        catMap.insert("dlsite_pending_date", dlPendingDate);
     const QString coverPath = catMap.value("cover").toString();
     QString coverUrl;
     if (!coverPath.isEmpty()) {
@@ -1597,6 +1769,12 @@ void Backend::setActiveTab(int tab) {
                                         m_selectedGameCache.value("path").toString(),
                                         m_selectedGameCache.value("runner").toString(),
                                         rootPid);
+    } else if (m_activeTab == 1) {
+        refreshSaves();
+        if (m_selectedGameCache.value("runner").toString() == "proton")
+            refreshPrefixInfo();
+    } else if (m_activeTab == 2) {
+        refreshDesktopShortcutStatus();
     }
 }
 
@@ -1803,6 +1981,30 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
         showToast(tr("Give the game a name."), true);
         refreshSelectionUiAfterFailure();
         return false;
+    }
+    if (field == "launch_env") {
+        const QString envErr = validateLaunchEnvText(value.toString());
+        if (!envErr.isEmpty()) {
+            showToast(envErr, true);
+            refreshSelectionUiAfterFailure();
+            return false;
+        }
+    } else if (field == "launch_args") {
+        const QString argErr = validateLaunchArgsText(value.toString());
+        if (!argErr.isEmpty()) {
+            showToast(argErr, true);
+            refreshSelectionUiAfterFailure();
+            return false;
+        }
+    } else if (field == "proton" || field == "save_path") {
+        const QString s = value.toString();
+        for (const QChar &ch : s) {
+            if (ch.unicode() < 32 || ch.unicode() == 127) {
+                showToast(tr("Value must be a single-line string."), true);
+                refreshSelectionUiAfterFailure();
+                return false;
+            }
+        }
     }
     StateFileLock gamesLock;
     QString lockErr;
@@ -3234,6 +3436,7 @@ bool Backend::removeGameById(const QString &targetGid, const QString &customToas
     m_toolsCache.remove(gid);
     m_upscaleProfiles.remove(gid);
     m_missingCache.remove(gid);
+    removeDesktopShortcutQuiet(gid);
     syncGamesModel();
     ensureGameDirWatcherPaths();
     if (m_selectedGid == gid || !m_games.contains(m_selectedGid)) {
@@ -4267,6 +4470,11 @@ void Backend::startLaunchProcess(const QString &gid, const QString &mode) {
         const QString gameName = m_games.value(gid).toObject().value("name").toString(gid);
 
         QProcessEnvironment env = coreEnv();
+        const QJsonObject extraEnvObj = obj.value("extra_env").toObject();
+        for (auto eit = extraEnvObj.constBegin(); eit != extraEnvObj.constEnd(); ++eit) {
+            if (!eit.key().trimmed().isEmpty())
+                env.insert(eit.key(), eit.value().toString());
+        }
         if (disableVk) {
             env.remove("VK_ADD_LAYER_PATH");
             env.remove("VK_INSTANCE_LAYERS");
@@ -4609,18 +4817,53 @@ void Backend::openGameFolder() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
+QString Backend::resolvePrefixPath(const QJsonObject &game, const QString &gid) const {
+    QString cfgPrefix = m_settings.value("prefix").toString().trimmed();
+    if (!cfgPrefix.isEmpty()) {
+        if (cfgPrefix == "~")
+            cfgPrefix = QDir::homePath();
+        else if (cfgPrefix.startsWith("~/"))
+            cfgPrefix = QDir::homePath() + cfgPrefix.mid(1);
+        return QDir::cleanPath(cfgPrefix);
+    }
+    const QString mode = game.value("prefix_mode").toString("shared");
+    const QString base = m_repoRoot.isEmpty()
+                             ? QDir::homePath() + "/.local/share/migaki/prefixes"
+                             : m_repoRoot + "/runtime/prefixes";
+    if (mode != "game")
+        return base + "/default";
+    QString safeGid = gid;
+    static const QRegularExpression badChars(QStringLiteral("[^A-Za-z0-9._-]+"));
+    safeGid.replace(badChars, QStringLiteral("-"));
+    if (safeGid.isEmpty())
+        safeGid = QStringLiteral("game");
+    if (safeGid.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0)
+        safeGid = QStringLiteral("game-default");
+    const QString gidPath = base + "/" + safeGid;
+    if (QDir(gidPath).exists())
+        return gidPath;
+    // Preserve legacy isolated prefixes named after slug(basename(exe)).
+    QString exeBase = QFileInfo(game.value("path").toString()).fileName();
+    if (exeBase.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+        exeBase.chop(4);
+    static const QRegularExpression nonAlnum(QStringLiteral("[^a-z0-9]+"));
+    const QString exeSlug = exeBase.toLower().replace(nonAlnum, QStringLiteral("-")).trimmed();
+    QString cleanSlug = exeSlug;
+    while (cleanSlug.startsWith('-')) cleanSlug.remove(0, 1);
+    while (cleanSlug.endsWith('-')) cleanSlug.chop(1);
+    if (!cleanSlug.isEmpty() && cleanSlug != QStringLiteral("default")) {
+        const QString legacyPath = base + "/" + cleanSlug;
+        if (QDir(legacyPath).exists())
+            return legacyPath;
+    }
+    return gidPath;
+}
+
 void Backend::openPrefixFolder() {
     if (m_selectedGid.isEmpty())
         return;
     const QJsonObject g = m_games.value(m_selectedGid).toObject();
-    const QString mode = g.value("prefix_mode").toString("shared");
-    QString prefix = m_settings.value("prefix").toString();
-    if (prefix.isEmpty()) {
-        const QString base = m_repoRoot.isEmpty()
-                                 ? QDir::homePath() + "/.local/share/migaki/prefixes"
-                                 : m_repoRoot + "/runtime/prefixes";
-        prefix = mode == "game" ? base + "/" + m_selectedGid : base + "/default";
-    }
+    const QString prefix = resolvePrefixPath(g, m_selectedGid);
     QDir().mkpath(prefix);
     QDesktopServices::openUrl(QUrl::fromLocalFile(prefix));
 }
@@ -4936,6 +5179,36 @@ void Backend::loadDemoData() {
     vn.insert("catalog", vnCat);
     m_games.insert("white-album-tale", vn);
 
+    m_savesState = QVariantMap{
+        {"ok", true},
+        {"total_files", 6},
+        {"total_bytes", 184320},
+        {"primary_dir", "/home/demo/Games/WhiteAlbum/save"},
+        {"save_path", ""},
+        {"locations", QVariantList{
+            QVariantMap{{"id", "in-generic-0"}, {"kind", "generic"}, {"path", "/home/demo/Games/WhiteAlbum/save"}, {"count", 6}, {"bytes", 184320}},
+        }},
+        {"snapshots", QVariantList{
+            QVariantMap{{"id", "20261229-120000-before-ch4.zip"}, {"label", "before-ch4"}, {"kind", "manual"}, {"created_at", "2026-12-29T12:00:00Z"}, {"total_files", 6}, {"total_bytes", 184320}},
+        }},
+    };
+    m_prefixInfo = QVariantMap{
+        {"ok", true},
+        {"path", "/home/demo/.local/share/migaki/prefixes/default"},
+        {"mode", "shared"},
+        {"exists", true},
+        {"size_bytes", 429496729LL},
+        {"umu_available", true},
+        {"winetricks_available", true},
+        {"can_reset", false},
+        {"presets", QVariantList{
+            QVariantMap{{"id", "cjkfonts"}, {"label", "CJK Fonts"}, {"verbs", QStringList{"cjkfonts"}}},
+            QVariantMap{{"id", "vcrun2022"}, {"label", "Visual C++ 2022"}, {"verbs", QStringList{"vcrun2022"}}},
+            QVariantMap{{"id", "d3dx9"}, {"label", "DirectX 9 / D3DX"}, {"verbs", QStringList{"d3dx9"}}},
+            QVariantMap{{"id", "media_codecs"}, {"label", "Media Codecs (LAV + Quartz)"}, {"verbs", QStringList{"lavfilters", "quartz"}}},
+        }},
+    };
+
     QJsonObject arch;
     arch.insert("name", "Crimson Manor (Completed)");
     arch.insert("runner", "rpgmaker");
@@ -5082,6 +5355,8 @@ int Backend::activeFilterCount() const {
     if (m_availabilityFilter != "all") ++n;
     if (m_userStatusFilter != "all") ++n;
     if (m_devStatusFilter != "all") ++n;
+    if (m_runnerFilter != "all") ++n;
+    if (!m_tagFilter.isEmpty()) ++n;
     if (m_favoriteOnly) ++n;
     if (m_updatesOnly) ++n;
     return n;
@@ -5148,6 +5423,8 @@ void Backend::clearCatalogFilters() {
     m_availabilityFilter = QStringLiteral("all");
     m_userStatusFilter = QStringLiteral("all");
     m_devStatusFilter = QStringLiteral("all");
+    m_runnerFilter = QStringLiteral("all");
+    m_tagFilter.clear();
     m_favoriteOnly = false;
     m_updatesOnly = false;
     emit searchChanged();
@@ -5322,6 +5599,8 @@ bool Backend::archiveGameById(const QString &gid, bool archived, bool clearPath,
     }
 
     if (ok) {
+        if (archived)
+            removeDesktopShortcutQuiet(gid);
         if (!customToast.isEmpty())
             showToast(customToast);
         else if (archived)
@@ -5450,14 +5729,31 @@ bool Backend::markInstalledVersionCurrent() {
         return false;
     const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
     const QString lat = cat.value("latest_version").toString().trimmed();
-    if (lat.isEmpty())
+    const QString dlDate = dlsitePendingUpdateDate(cat);
+    if (lat.isEmpty() && dlDate.isEmpty())
         return false;
     QVariantMap updates;
-    updates.insert("installed_version", lat);
+    if (!lat.isEmpty())
+        updates.insert("installed_version", lat);
+    if (!dlDate.isEmpty()) {
+        updates.insert("updated_date", dlDate);
+        QJsonArray nextSources;
+        for (const QJsonValue &sv : cat.value("sources").toArray()) {
+            QJsonObject so = sv.toObject();
+            if (so.value("provider").toString().toLower() == "dlsite") {
+                QJsonObject extra = so.value("extra").toObject();
+                extra.insert("last_seen_update_date", dlDate);
+                extra.remove("latest_update_date");
+                so.insert("extra", extra);
+            }
+            nextSources.append(so);
+        }
+        updates.insert("sources", nextSources.toVariantList());
+    }
     updates.insert("ignored_version", QString());
     if (!updateCatalogFields(updates))
         return false;
-    showToast(tr("Marked version %1 as installed.").arg(lat));
+    showToast(tr("Marked version %1 as installed.").arg(!lat.isEmpty() ? lat : dlDate));
     return true;
 }
 
@@ -5466,9 +5762,11 @@ bool Backend::ignoreLatestUpdate() {
         return false;
     const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
     const QString lat = cat.value("latest_version").toString().trimmed();
-    if (lat.isEmpty())
+    const QString dlDate = dlsitePendingUpdateDate(cat);
+    const QString ignVal = !lat.isEmpty() ? lat : (dlDate.isEmpty() ? QString() : QStringLiteral("dlsite-date:") + dlDate);
+    if (ignVal.isEmpty())
         return false;
-    if (!updateCatalogField("ignored_version", lat))
+    if (!updateCatalogField("ignored_version", ignVal))
         return false;
     showToast(tr("Update ignored."));
     return true;
@@ -5920,6 +6218,10 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
 }
 
 void Backend::checkCatalogUpdates(const QString &gid) {
+    checkCatalogUpdatesSilent(gid, false);
+}
+
+void Backend::checkCatalogUpdatesSilent(const QString &gid, bool silent) {
     if (m_catalogUpdatesBusy)
         return;
     m_catalogUpdatesBusy = true;
@@ -5929,11 +6231,12 @@ void Backend::checkCatalogUpdates(const QString &gid) {
     if (!gid.trimmed().isEmpty())
         args << "--gid" << gid.trimmed();
 
-    runCoreJson(args, [this](const QJsonObject &obj, bool ok, const QString &err) {
+    runCoreJson(args, [this, silent](const QJsonObject &obj, bool ok, const QString &err) {
         m_catalogUpdatesBusy = false;
         emit catalogStateChanged();
         if (!ok) {
-            showToast(err.isEmpty() ? tr("Update check failed.") : err, true);
+            if (!silent)
+                showToast(err.isEmpty() ? tr("Update check failed.") : err, true);
             return;
         }
         const int checked = obj.value("checked").toInt(0);
@@ -5942,8 +6245,13 @@ void Backend::checkCatalogUpdates(const QString &gid) {
         refreshGamesDiskSnapshot();
         syncGamesModel();
         rebuildSelectedGameCache(true);
+        if (silent) {
+            if (updated > 0)
+                showToast(tr("%Ln update(s) found.", "", updated));
+            return;
+        }
         if (checked == 0)
-            showToast(tr("No games linked to F95zone."));
+            showToast(tr("No games linked to an updatable source."));
         else if (updated == 0)
             showToast(tr("All linked games are up to date."));
         else
@@ -7031,4 +7339,584 @@ void Backend::cancelGameUpdate(const QString &gidArg) {
     m_updateProc->terminate();
     m_activeUpdateProgress.insert("statusMessage", tr("Canceling…"));
     rebuildUpdateJobsState();
+}
+
+// =========================================================================
+// Expansions E1–E6: filters, batch edit, gamescope args, saves, prefix,
+// portable export/import, and desktop shortcuts.
+// =========================================================================
+
+void Backend::setRunnerFilter(const QString &runner) {
+    const QString norm = (runner == "proton" || runner == "rpgmaker" || runner == "native")
+                             ? runner
+                             : QStringLiteral("all");
+    if (m_runnerFilter == norm)
+        return;
+    m_runnerFilter = norm;
+    emit catalogFilterChanged();
+    syncGamesModel();
+}
+
+void Backend::setTagFilter(const QString &tag) {
+    const QString norm = tag.trimmed();
+    if (m_tagFilter.compare(norm, Qt::CaseInsensitive) == 0)
+        return;
+    m_tagFilter = norm;
+    emit catalogFilterChanged();
+    syncGamesModel();
+}
+
+void Backend::setAutoCheckUpdates(bool enabled) {
+    if (m_autoCheckUpdates == enabled)
+        return;
+    if (!writeConfigValue("auto_check_updates", enabled)) {
+        emit settingsChanged();
+        return;
+    }
+    m_autoCheckUpdates = enabled;
+    emit settingsChanged();
+}
+
+bool Backend::setGamescopeArgs(const QString &args) {
+    return updateField(QStringLiteral("gamescope_args"), args.trimmed());
+}
+
+void Backend::setBatchMode(bool enabled) {
+    if (m_batchMode == enabled)
+        return;
+    m_batchMode = enabled;
+    if (!enabled)
+        m_batchSelectedGids.clear();
+    emit batchChanged();
+    syncGamesModel();
+}
+
+void Backend::toggleBatchSelect(const QString &gid) {
+    if (gid.isEmpty() || !m_games.contains(gid))
+        return;
+    if (m_batchSelectedGids.contains(gid))
+        m_batchSelectedGids.remove(gid);
+    else
+        m_batchSelectedGids.insert(gid);
+    emit batchChanged();
+    syncGamesModel();
+}
+
+void Backend::selectAllFiltered() {
+    if (!m_batchMode)
+        m_batchMode = true;
+    const int n = m_gamesModel->count();
+    for (int i = 0; i < n; ++i) {
+        const QString gid = m_gamesModel->gidAt(i);
+        if (!gid.isEmpty())
+            m_batchSelectedGids.insert(gid);
+    }
+    emit batchChanged();
+    syncGamesModel();
+}
+
+void Backend::clearBatchSelection() {
+    if (m_batchSelectedGids.isEmpty())
+        return;
+    m_batchSelectedGids.clear();
+    emit batchChanged();
+    syncGamesModel();
+}
+
+bool Backend::applyBatchUpdate(const QVariantMap &changes) {
+    if (m_batchSelectedGids.isEmpty() || changes.isEmpty())
+        return false;
+
+    const bool hasStatus = changes.contains("user_status");
+    const bool hasAddTag = changes.contains("add_tag") && !changes.value("add_tag").toString().trimmed().isEmpty();
+    const bool hasRmTag = changes.contains("remove_tag") && !changes.value("remove_tag").toString().trimmed().isEmpty();
+    const bool hasShaders = changes.contains("shaders");
+    const bool hasVariant = changes.contains("variant");
+    const bool hasUpscale = changes.contains("upscale");
+    const bool hasFps = changes.contains("fps");
+    const bool doArchive = changes.value("archive").toBool();
+
+    const QString addTag = changes.value("add_tag").toString().trimmed().left(64);
+    const QString rmTagLow = changes.value("remove_tag").toString().trimmed().toLower();
+    if (hasAddTag) {
+        for (const QChar &ch : addTag) {
+            if (ch.unicode() < 32 || ch.unicode() == 127) {
+                showToast(tr("Tag must be a single-line string."), true);
+                return false;
+            }
+        }
+    }
+
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!m_demoMode) {
+        if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
+            return showStoreError(tr("Could not lock %1: %2")
+                                      .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+        if (!refetchGamesFromDisk())
+            return false;
+    }
+
+    const QJsonObject prevGames = m_games;
+    int updatedCount = 0;
+    QStringList archivedGids;
+    for (const QString &gid : std::as_const(m_batchSelectedGids)) {
+        if (!m_games.contains(gid))
+            continue;
+        QJsonObject g = m_games.value(gid).toObject();
+        QJsonObject cat = defaultCatalogObj();
+        const QJsonObject existingCat = g.value("catalog").toObject();
+        for (auto it = existingCat.constBegin(); it != existingCat.constEnd(); ++it)
+            cat.insert(it.key(), it.value());
+
+        if (hasStatus)
+            cat.insert("user_status", changes.value("user_status").toString());
+        if (hasAddTag || hasRmTag) {
+            QJsonArray nextTags;
+            QSet<QString> seen;
+            for (const QJsonValue &tv : cat.value("tags").toArray()) {
+                const QString t = tv.toString().trimmed();
+                const QString low = t.toLower();
+                if (t.isEmpty() || (hasRmTag && low == rmTagLow) || seen.contains(low))
+                    continue;
+                seen.insert(low);
+                nextTags.append(t);
+            }
+            if (hasAddTag && !seen.contains(addTag.toLower()))
+                nextTags.append(addTag);
+            cat.insert("tags", nextTags);
+        }
+        if (doArchive) {
+            cat.insert("archived", QStringLiteral("1"));
+            archivedGids.append(gid);
+        }
+        g.insert("catalog", cat);
+
+        if (hasShaders)
+            g.insert("shaders", changes.value("shaders").toString() == "0" ? QStringLiteral("0") : QStringLiteral("1"));
+        if (hasVariant)
+            g.insert("variant", changes.value("variant").toString());
+        if (hasUpscale)
+            g.insert("upscale", changes.value("upscale").toString() == "1" ? QStringLiteral("1") : QStringLiteral("0"));
+        if (hasFps)
+            g.insert("fps", changes.value("fps").toString());
+
+        m_games.insert(gid, g);
+        ++updatedCount;
+    }
+
+    if (updatedCount == 0)
+        return false;
+    if (!m_demoMode && !saveGamesStoreLocked(true)) {
+        m_games = prevGames;
+        return false;
+    }
+    for (const QString &gid : archivedGids)
+        removeDesktopShortcutQuiet(gid);
+
+    m_batchSelectedGids.clear();
+    m_batchMode = false;
+    emit batchChanged();
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
+    schedulePreviewRefresh();
+    showToast(tr("Updated %Ln game(s).", "", updatedCount));
+    return true;
+}
+
+void Backend::refreshSaves() {
+    if (m_selectedGid.isEmpty() || m_demoMode)
+        return;
+    const QString gid = m_selectedGid;
+    m_savesBusy = true;
+    emit savesChanged();
+    runCoreJson({"saves-inspect", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        if (m_selectedGid != gid)
+            return;
+        m_savesBusy = false;
+        if (ok)
+            m_savesState = obj.toVariantMap();
+        else
+            m_savesState = QVariantMap{{"ok", false}, {"error", err}};
+        emit savesChanged();
+    });
+}
+
+void Backend::openSaveFolder() {
+    const QString dir = m_savesState.value("primary_dir").toString().trimmed();
+    if (!dir.isEmpty() && QDir(dir).exists())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+}
+
+void Backend::browseCustomSavePath() {
+    if (!m_picker || m_selectedGid.isEmpty())
+        return;
+    const QString gid = m_selectedGid;
+    m_picker->pickDirectory(tr("Select Save Folder"), lastBrowseDir(), [this, gid](const QString &path) {
+        if (path.isEmpty() || m_selectedGid != gid)
+            return;
+        rememberBrowseDir(path);
+        if (updateField(QStringLiteral("save_path"), path))
+            refreshSaves();
+    });
+}
+
+void Backend::clearCustomSavePath() {
+    if (m_selectedGid.isEmpty())
+        return;
+    if (updateField(QStringLiteral("save_path"), QString()))
+        refreshSaves();
+}
+
+void Backend::createSaveSnapshot(const QString &label) {
+    if (m_selectedGid.isEmpty() || m_savesBusy)
+        return;
+    const QString gid = m_selectedGid;
+    m_savesBusy = true;
+    emit savesChanged();
+    QStringList args{"saves-snapshot", "--gid", gid};
+    if (!label.trimmed().isEmpty())
+        args << "--label" << label.trimmed();
+    runCoreJson(args, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        if (m_selectedGid != gid)
+            return;
+        m_savesBusy = false;
+        emit savesChanged();
+        if (!ok || !obj.value("ok").toBool()) {
+            const QString msg = obj.value("error").toString(err);
+            showToast(msg.isEmpty() ? tr("Could not create snapshot.") : msg, true);
+            return;
+        }
+        showToast(tr("Snapshot created (%1 files).").arg(obj.value("total_files").toInt(0)));
+        refreshSaves();
+    });
+}
+
+void Backend::restoreSaveSnapshot(const QString &snapshotId) {
+    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || m_savesBusy)
+        return;
+    const QString gid = m_selectedGid;
+    m_savesBusy = true;
+    emit savesChanged();
+    runCoreJson({"saves-restore", "--gid", gid, "--id", snapshotId.trimmed()},
+                [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+                    if (m_selectedGid != gid)
+                        return;
+                    m_savesBusy = false;
+                    emit savesChanged();
+                    if (!ok || !obj.value("ok").toBool()) {
+                        const QString msg = obj.value("error").toString(err);
+                        showToast(msg.isEmpty() ? tr("Could not restore snapshot.") : msg, true);
+                        return;
+                    }
+                    showToast(tr("Restored %1 save file(s).").arg(obj.value("restored").toInt(0)));
+                    refreshSaves();
+                });
+}
+
+void Backend::deleteSaveSnapshot(const QString &snapshotId) {
+    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || m_savesBusy)
+        return;
+    const QString gid = m_selectedGid;
+    m_savesBusy = true;
+    emit savesChanged();
+    runCoreJson({"saves-delete", "--gid", gid, "--id", snapshotId.trimmed()},
+                [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+                    if (m_selectedGid != gid)
+                        return;
+                    m_savesBusy = false;
+                    emit savesChanged();
+                    if (!ok || !obj.value("ok").toBool()) {
+                        const QString msg = obj.value("error").toString(err);
+                        showToast(msg.isEmpty() ? tr("Could not delete snapshot.") : msg, true);
+                        return;
+                    }
+                    showToast(tr("Snapshot deleted."));
+                    refreshSaves();
+                });
+}
+
+void Backend::refreshPrefixInfo() {
+    if (m_selectedGid.isEmpty() || m_demoMode)
+        return;
+    const QString gid = m_selectedGid;
+    if (m_games.value(gid).toObject().value("runner").toString("proton") != "proton")
+        return;
+    m_prefixBusy = true;
+    emit prefixChanged();
+    runCoreJson({"prefix-info", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &) {
+        if (m_selectedGid != gid)
+            return;
+        m_prefixBusy = false;
+        if (ok)
+            m_prefixInfo = obj.toVariantMap();
+        emit prefixChanged();
+    });
+}
+
+void Backend::startPrefixToolProcess(const QString &tool, const QStringList &verbs) {
+    if (m_selectedGid.isEmpty() || m_prefixToolProc)
+        return;
+    const QString gid = m_selectedGid;
+    QStringList args{"prefix-cmd", "--gid", gid, "--tool", tool};
+    for (const QString &v : verbs)
+        args << "--verb" << v;
+    runCoreJson(args, [this, tool](const QJsonObject &obj, bool ok, const QString &err) {
+        if (!ok || !obj.value("ok").toBool()) {
+            const QString msg = obj.value("error").toString(err);
+            showToast(msg.isEmpty() ? tr("Failed to start %1.").arg(tool) : msg, true);
+            return;
+        }
+        QStringList argv;
+        for (const QJsonValue &v : obj.value("argv").toArray())
+            argv.append(v.toString());
+        if (argv.isEmpty())
+            return;
+        QProcessEnvironment env = coreEnv();
+        const QJsonObject envObj = obj.value("env").toObject();
+        for (auto it = envObj.constBegin(); it != envObj.constEnd(); ++it)
+            env.insert(it.key(), it.value().toString());
+
+        auto *proc = new QProcess(this);
+        proc->setProcessEnvironment(env);
+        proc->setProcessChannelMode(QProcess::MergedChannels);
+        proc->setChildProcessModifier([]() { ::setsid(); });
+        m_prefixToolProc = proc;
+        m_prefixToolLog.append(QStringLiteral("$ %1\n").arg(argv.join(' ')));
+        emit prefixChanged();
+
+        connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
+            m_prefixToolLog.append(QString::fromUtf8(proc->readAllStandardOutput()));
+            emit prefixChanged();
+        });
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc, tool](int code, QProcess::ExitStatus status) {
+                    const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
+                    if (!tail.isEmpty())
+                        m_prefixToolLog.append(tail);
+                    m_prefixToolProc = nullptr;
+                    proc->deleteLater();
+                    emit prefixChanged();
+                    if (status == QProcess::NormalExit && code == 0)
+                        showToast(tr("%1 completed.").arg(tool));
+                    else
+                        showToast(tr("%1 exited with code %2.").arg(tool).arg(code), true);
+                    refreshPrefixInfo();
+                });
+        const QString prog = argv.takeFirst();
+        proc->start(prog, argv);
+    });
+}
+
+void Backend::runPrefixWinecfg() {
+    startPrefixToolProcess(QStringLiteral("winecfg"), {});
+}
+
+void Backend::runPrefixWinetricks(const QStringList &verbs) {
+    startPrefixToolProcess(QStringLiteral("winetricks"), verbs);
+}
+
+void Backend::cancelPrefixTool() {
+    if (!m_prefixToolProc)
+        return;
+    killProcessGroup(m_prefixToolProc, SIGTERM);
+}
+
+void Backend::clearPrefixToolLog() {
+    if (m_prefixToolLog.isEmpty())
+        return;
+    m_prefixToolLog.clear();
+    emit prefixChanged();
+}
+
+void Backend::resetIsolatedPrefix() {
+    if (m_selectedGid.isEmpty() || m_prefixToolProc)
+        return;
+    const QString gid = m_selectedGid;
+    m_prefixBusy = true;
+    emit prefixChanged();
+    runCoreJson({"prefix-reset", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        if (m_selectedGid != gid)
+            return;
+        m_prefixBusy = false;
+        emit prefixChanged();
+        if (!ok || !obj.value("ok").toBool()) {
+            const QString msg = obj.value("error").toString(err);
+            showToast(msg.isEmpty() ? tr("Could not reset prefix.") : msg, true);
+            return;
+        }
+        showToast(tr("Isolated prefix moved to Trash."));
+        refreshPrefixInfo();
+    });
+}
+
+void Backend::exportLibraryZip(bool includeCovers) {
+    if (!m_picker || m_portableBusy)
+        return;
+    m_picker->saveFile(
+        tr("Export Library"),
+        QDir::homePath(),
+        QStringLiteral("migaki-library.migaki.zip"),
+        tr("Migaki Backup (*.migaki.zip *.zip)"),
+        {QStringLiteral("*.migaki.zip"), QStringLiteral("*.zip")},
+        [this, includeCovers](const QString &path) {
+            if (path.isEmpty())
+                return;
+            m_portableBusy = true;
+            emit portableChanged();
+            QStringList args{"library-export", "--output", path, "--format", "zip"};
+            if (includeCovers)
+                args << "--include-covers";
+            runCoreJson(args, [this](const QJsonObject &obj, bool ok, const QString &err) {
+                m_portableBusy = false;
+                emit portableChanged();
+                if (!ok || !obj.value("ok").toBool()) {
+                    const QString msg = obj.value("error").toString(err);
+                    showToast(msg.isEmpty() ? tr("Export failed.") : msg, true);
+                    return;
+                }
+                showToast(tr("Exported %Ln game(s).", "", obj.value("game_count").toInt(0)));
+            });
+        });
+}
+
+void Backend::exportLibraryCsv() {
+    if (!m_picker || m_portableBusy)
+        return;
+    m_picker->saveFile(
+        tr("Export CSV"),
+        QDir::homePath(),
+        QStringLiteral("migaki-library.csv"),
+        tr("CSV (*.csv)"),
+        {QStringLiteral("*.csv")},
+        [this](const QString &path) {
+            if (path.isEmpty())
+                return;
+            m_portableBusy = true;
+            emit portableChanged();
+            runCoreJson({"library-export", "--output", path, "--format", "csv"},
+                        [this](const QJsonObject &obj, bool ok, const QString &err) {
+                            m_portableBusy = false;
+                            emit portableChanged();
+                            if (!ok || !obj.value("ok").toBool()) {
+                                const QString msg = obj.value("error").toString(err);
+                                showToast(msg.isEmpty() ? tr("Export failed.") : msg, true);
+                                return;
+                            }
+                            showToast(tr("Exported %Ln game(s).", "", obj.value("game_count").toInt(0)));
+                        });
+        });
+}
+
+void Backend::pickImportLibrary() {
+    if (!m_picker || m_portableBusy)
+        return;
+    m_picker->pickFile(
+        tr("Import Library"),
+        QDir::homePath(),
+        tr("Migaki Backup (*.migaki.zip *.zip)"),
+        {QStringLiteral("*.migaki.zip"), QStringLiteral("*.zip")},
+        [this](const QString &path) {
+            if (path.isEmpty())
+                return;
+            m_portableBusy = true;
+            emit portableChanged();
+            runCoreJson({"library-import", "--input", path, "--mode", "merge", "--dry-run"},
+                        [this](const QJsonObject &obj, bool ok, const QString &err) {
+                            m_portableBusy = false;
+                            if (!ok || !obj.value("ok").toBool()) {
+                                m_importPreview.clear();
+                                emit portableChanged();
+                                const QString msg = obj.value("error").toString(err);
+                                showToast(msg.isEmpty() ? tr("Invalid backup archive.") : msg, true);
+                                return;
+                            }
+                            m_importPreview = obj.toVariantMap();
+                            emit portableChanged();
+                        });
+        });
+}
+
+void Backend::applyImportLibrary(const QString &mode) {
+    const QString path = m_importPreview.value("path").toString().trimmed();
+    if (path.isEmpty() || m_portableBusy)
+        return;
+    const QString effMode = (mode == "replace") ? QStringLiteral("replace") : QStringLiteral("merge");
+    m_portableBusy = true;
+    emit portableChanged();
+    runCoreJson({"library-import", "--input", path, "--mode", effMode},
+                [this](const QJsonObject &obj, bool ok, const QString &err) {
+                    m_portableBusy = false;
+                    m_importPreview.clear();
+                    emit portableChanged();
+                    if (!ok || !obj.value("ok").toBool()) {
+                        const QString msg = obj.value("error").toString(err);
+                        showToast(msg.isEmpty() ? tr("Import failed.") : msg, true);
+                        return;
+                    }
+                    reloadFromDisk();
+                    showToast(tr("Imported: %1 added, %2 updated.")
+                                  .arg(obj.value("added").toInt(0))
+                                  .arg(obj.value("updated").toInt(0)));
+                });
+}
+
+void Backend::clearImportPreview() {
+    if (m_importPreview.isEmpty())
+        return;
+    m_importPreview.clear();
+    emit portableChanged();
+}
+
+void Backend::refreshDesktopShortcutStatus() {
+    if (m_selectedGid.isEmpty() || m_demoMode) {
+        if (m_desktopShortcutExists) {
+            m_desktopShortcutExists = false;
+            emit desktopShortcutChanged();
+        }
+        return;
+    }
+    const QString gid = m_selectedGid;
+    runCoreJson({"desktop-entry-status", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &) {
+        if (m_selectedGid != gid)
+            return;
+        const bool exists = ok && obj.value("managed").toBool();
+        if (m_desktopShortcutExists != exists) {
+            m_desktopShortcutExists = exists;
+            emit desktopShortcutChanged();
+        }
+    });
+}
+
+void Backend::toggleDesktopShortcut() {
+    if (m_selectedGid.isEmpty() || m_demoMode)
+        return;
+    const QString gid = m_selectedGid;
+    const QString cmd = m_desktopShortcutExists
+                            ? QStringLiteral("desktop-entry-remove")
+                            : QStringLiteral("desktop-entry-create");
+    runCoreJson({cmd, "--gid", gid}, [this, gid, cmd](const QJsonObject &obj, bool ok, const QString &err) {
+        if (!ok || !obj.value("ok").toBool()) {
+            const QString msg = obj.value("error").toString(err);
+            showToast(msg.isEmpty() ? tr("Desktop shortcut action failed.") : msg, true);
+            return;
+        }
+        const bool created = (cmd == "desktop-entry-create");
+        if (m_selectedGid == gid) {
+            m_desktopShortcutExists = created;
+            emit desktopShortcutChanged();
+        }
+        showToast(created ? tr("Desktop shortcut created.") : tr("Desktop shortcut removed."));
+    });
+}
+
+void Backend::removeDesktopShortcutQuiet(const QString &gid) {
+    if (m_demoMode || gid.isEmpty())
+        return;
+    runCoreJson({"desktop-entry-remove", "--gid", gid}, [this, gid](const QJsonObject &, bool, const QString &) {
+        if (m_selectedGid == gid && m_desktopShortcutExists) {
+            m_desktopShortcutExists = false;
+            emit desktopShortcutChanged();
+        }
+    });
 }

@@ -23,6 +23,16 @@ Item {
     property var rpgDecrypterDialog: null
     property var catalogSearchDialog: null
     property var updateGameDialog: null
+    property var prefixToolsDialog: null
+    property var batchEditDialog: null
+    property var actionConfirmDialog: null
+    property string confirmTitle: ""
+    property string confirmBody: ""
+    property string confirmActionLabel: ""
+    property bool confirmDanger: false
+    property var confirmCallback: null
+    property var importConfirmDialog: null
+    property bool exportIncludeCovers: false
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
                                     || Boolean(folderScanDialog && folderScanDialog.visible)
@@ -37,6 +47,10 @@ Item {
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
                                     || Boolean(catalogSearchDialog && catalogSearchDialog.visible)
                                     || Boolean(updateGameDialog && updateGameDialog.visible)
+                                    || Boolean(prefixToolsDialog && prefixToolsDialog.visible)
+                                    || Boolean(batchEditDialog && batchEditDialog.visible)
+                                    || Boolean(actionConfirmDialog && actionConfirmDialog.visible)
+                                    || Boolean(importConfirmDialog && importConfirmDialog.visible)
 
     function ensureInlineDialog(propName, comp) {
         if (!dialogs[propName])
@@ -121,7 +135,28 @@ Item {
         const d = ensureDialog("rpgDecrypterDialog", decrypterComponent)
         if (d) d.open()
     }
+    function openPrefixTools() {
+        const d = ensureDialog("prefixToolsDialog", prefixToolsComponent)
+        if (d) d.open()
+    }
+    function openBatchEdit() {
+        const d = ensureDialog("batchEditDialog", batchEditComponent)
+        if (d) d.open()
+    }
+    function openConfirmAction(title, body, actionLabel, danger, callback) {
+        confirmTitle = title
+        confirmBody = body
+        confirmActionLabel = actionLabel
+        confirmDanger = Boolean(danger)
+        confirmCallback = callback
+        const d = ensureInlineDialog("actionConfirmDialog", actionConfirmComponent)
+        if (d) d.open()
+    }
     function closeActive() {
+        if (actionConfirmDialog && actionConfirmDialog.visible) { actionConfirmDialog.close(); return }
+        if (importConfirmDialog && importConfirmDialog.visible) { backend.clearImportPreview(); importConfirmDialog.close(); return }
+        if (batchEditDialog && batchEditDialog.visible) { batchEditDialog.close(); return }
+        if (prefixToolsDialog && prefixToolsDialog.visible) { prefixToolsDialog.close(); return }
         if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
         if (updateGameDialog && updateGameDialog.visible) { updateGameDialog.close(); return }
         if (catalogSearchDialog && catalogSearchDialog.visible) { catalogSearchDialog.close(); return }
@@ -152,6 +187,14 @@ Item {
                 if (d) d.open()
             } else if (dialogs.promptDialog && dialogs.promptDialog.opened) {
                 dialogs.promptDialog.close()
+            }
+        }
+        function onPortableChanged() {
+            if (backend.importPreview && backend.importPreview.ok) {
+                const d = dialogs.ensureInlineDialog("importConfirmDialog", importConfirmComponent)
+                if (d && !d.visible) d.open()
+            } else if (dialogs.importConfirmDialog && dialogs.importConfirmDialog.visible) {
+                dialogs.importConfirmDialog.close()
             }
         }
     }
@@ -790,6 +833,13 @@ Item {
                         checked: backend.autoEnrichNewGames
                         onToggled: backend.autoEnrichNewGames = checked
                     }
+                    CheckBox {
+                        objectName: "autoCheckUpdatesCheck"
+                        text: qsTr("Check for catalog updates on startup (every 12h)")
+                        font.pixelSize: theme.textSize - 2
+                        checked: backend.autoCheckUpdates
+                        onToggled: backend.autoCheckUpdates = checked
+                    }
                     AppButton {
                         compact: true
                         iconName: "sparkles"
@@ -1017,6 +1067,38 @@ Item {
                     objectName: "restoreConfigBackupButton"
                     text: qsTr("Restore config backup")
                     onClicked: backend.restoreBackup("config")
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
+            Label { text: qsTr("Backup & Portability"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+            CheckBox {
+                objectName: "exportIncludeCoversCheck"
+                text: qsTr("Include cached covers")
+                font.pixelSize: theme.textSize - 2
+                checked: dialogs.exportIncludeCovers
+                onToggled: dialogs.exportIncludeCovers = checked
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                AppButton {
+                    objectName: "exportLibraryBtn"
+                    enabled: !backend.portableBusy
+                    text: backend.portableBusy ? qsTr("Exporting…") : qsTr("Export Library…")
+                    onClicked: backend.exportLibraryZip(dialogs.exportIncludeCovers)
+                }
+                AppButton {
+                    enabled: !backend.portableBusy
+                    text: qsTr("Export CSV…")
+                    onClicked: backend.exportLibraryCsv()
+                }
+                AppButton {
+                    objectName: "importLibraryBtn"
+                    enabled: !backend.portableBusy
+                    text: qsTr("Import Library…")
+                    onClicked: backend.pickImportLibrary()
                 }
             }
 
@@ -1656,5 +1738,138 @@ Item {
     Component {
         id: updateGameComponent
         UpdateGameDialog {}
+    }
+
+    Component {
+        id: prefixToolsComponent
+        PrefixToolsDialog {}
+    }
+
+    Component {
+        id: batchEditComponent
+        BatchEditDialog {}
+    }
+
+    Component {
+        id: actionConfirmComponent
+        Dialog {
+            id: acDlg
+            objectName: "actionConfirmDialog"
+            width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 680) - 40)
+            anchors.centerIn: Overlay.overlay
+            modal: true
+            focus: true
+            padding: 20
+            Material.roundedScale: theme.panelRadius
+            Overlay.modal: Rectangle { color: theme.scrim }
+            background: Rectangle {
+                color: theme.surface
+                border.width: 1
+                border.color: theme.borderStrong
+                radius: theme.panelRadius
+            }
+            ColumnLayout {
+                width: acDlg.availableWidth
+                spacing: 12
+                Label {
+                    Layout.fillWidth: true
+                    text: dialogs.confirmTitle
+                    font.pixelSize: theme.textSize + 2
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: dialogs.confirmBody
+                    wrapMode: Text.Wrap
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.textSecondary
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Item { Layout.fillWidth: true }
+                    AppButton { text: qsTr("Cancel"); onClicked: acDlg.close() }
+                    AppButton {
+                        primary: !dialogs.confirmDanger
+                        danger: dialogs.confirmDanger
+                        text: dialogs.confirmActionLabel
+                        onClicked: {
+                            const cb = dialogs.confirmCallback
+                            dialogs.confirmCallback = null
+                            acDlg.close()
+                            if (typeof cb === "function") cb()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: importConfirmComponent
+        Dialog {
+            id: icDlg
+            objectName: "importConfirmDialog"
+            width: Math.min(460, (Overlay.overlay ? Overlay.overlay.width : 680) - 40)
+            anchors.centerIn: Overlay.overlay
+            modal: true
+            focus: true
+            padding: 20
+            Material.roundedScale: theme.panelRadius
+            Overlay.modal: Rectangle { color: theme.scrim }
+            background: Rectangle {
+                color: theme.surface
+                border.width: 1
+                border.color: theme.borderStrong
+                radius: theme.panelRadius
+            }
+            onRejected: backend.clearImportPreview()
+            ColumnLayout {
+                width: icDlg.availableWidth
+                spacing: 12
+                readonly property var prev: backend.importPreview || ({})
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Import Library")
+                    font.pixelSize: theme.textSize + 2
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.textSecondary
+                    text: qsTr("Preview: %1 new, %2 updated, %3 skipped, %4 cover(s).")
+                              .arg(Number(prev.added || 0))
+                              .arg(Number(prev.updated || 0))
+                              .arg(Number(prev.skipped || 0))
+                              .arg(Number(prev.covers_count || 0))
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AppButton {
+                        primary: true
+                        text: qsTr("Merge")
+                        onClicked: backend.applyImportLibrary("merge")
+                    }
+                    AppButton {
+                        danger: true
+                        text: qsTr("Replace")
+                        onClicked: backend.applyImportLibrary("replace")
+                    }
+                    AppButton {
+                        ghost: true
+                        text: qsTr("Cancel")
+                        onClicked: {
+                            backend.clearImportPreview()
+                            icDlg.close()
+                        }
+                    }
+                }
+            }
+        }
     }
 }

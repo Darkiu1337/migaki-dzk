@@ -14,6 +14,25 @@ ColumnLayout {
     signal openUnrenRequested()
     signal openLiveEditorRequested()
     signal openDecrypterRequested()
+    signal openPrefixToolsRequested()
+    signal resetPrefixRequested()
+    signal restoreSnapshotRequested(string snapshotId, string snapshotLabel)
+    signal deleteSnapshotRequested(string snapshotId, string snapshotLabel)
+
+    property string snapLabelDraft: ""
+    readonly property var saves: backend.savesState || ({})
+    readonly property var saveLocs: saves.locations ? saves.locations : []
+    readonly property var saveSnaps: saves.snapshots ? saves.snapshots : []
+    readonly property var pfxInfo: backend.prefixInfo || ({})
+
+    function formatBytes(b) {
+        const n = Number(b || 0)
+        if (!isFinite(n) || n <= 0) return "0 B"
+        if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB"
+        if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
+        if (n >= 1024) return (n / 1024).toFixed(0) + " KB"
+        return n + " B"
+    }
 
     spacing: 10
 
@@ -1143,6 +1162,215 @@ ColumnLayout {
                 }
             }
 
+            // Proton Version override (E1)
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                columns: root.width < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 6
+                Label {
+                    text: qsTr("Proton Version")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppComboBox {
+                    objectName: "gameProtonCombo"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: 320
+                    implicitHeight: 34
+                    readonly property var items: {
+                        void translator.language
+                        const out = [{ label: qsTr("Global default"), value: "" }]
+                        const list = backend.protons || []
+                        for (let i = 0; i < list.length; ++i) {
+                            const lbl = String(list[i].label || "")
+                            const val = String(list[i].value || "")
+                            out.push({
+                                label: val === "" ? qsTr("umu-managed (UMU-Proton)") : lbl,
+                                value: val === "" ? "umu" : val
+                            })
+                        }
+                        return out
+                    }
+                    model: items
+                    textRole: "label"
+                    currentIndex: {
+                        const cur = (root.game && root.game.proton) ? String(root.game.proton) : ""
+                        for (let i = 0; i < items.length; ++i)
+                            if (items[i].value === cur) return i
+                        return 0
+                    }
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < items.length)
+                            backend.updateField("proton", items[idx].value)
+                    }
+                }
+            }
+
+            // Prefix Tools row (E3)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: pfxRow.implicitHeight + 16
+                radius: theme.controlRadius
+                color: theme.background
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: pfxRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 6
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 8
+                        Label {
+                            text: qsTr("Prefix Tools")
+                            font.weight: Font.DemiBold
+                            font.pixelSize: theme.textSize - 1
+                            color: theme.foreground
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.muted
+                            text: backend.prefixBusy
+                                  ? qsTr("Inspecting prefix…")
+                                  : (root.pfxInfo.exists
+                                     ? qsTr("%1 · %2").arg(String(root.pfxInfo.mode || "shared")).arg(root.formatBytes(root.pfxInfo.size_bytes))
+                                     : qsTr("Not created yet — launches create it automatically."))
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 6
+                        AppButton {
+                            compact: true
+                            enabled: !backend.prefixToolRunning && Boolean(root.pfxInfo.umu_available !== false)
+                            text: qsTr("Open winecfg")
+                            onClicked: backend.runPrefixWinecfg()
+                        }
+                        AppButton {
+                            compact: true
+                            objectName: "openWinetricksBtn"
+                            text: qsTr("Winetricks…")
+                            onClicked: root.openPrefixToolsRequested()
+                        }
+                        AppButton {
+                            compact: true
+                            danger: true
+                            visible: Boolean(root.pfxInfo.can_reset)
+                            enabled: !backend.prefixToolRunning && !backend.prefixBusy
+                            text: qsTr("Reset Prefix")
+                            onClicked: root.resetPrefixRequested()
+                        }
+                    }
+                }
+            }
+
+            // Per-game Environment Variables & Launch Arguments (E1)
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 4
+                Label {
+                    text: qsTr("Environment Variables")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 58
+                    Layout.minimumHeight: 58
+                    Layout.maximumHeight: 58
+                    radius: theme.controlRadius
+                    color: theme.surfaceRecessed
+                    border.width: 1
+                    border.color: protonLaunchEnvField.activeFocus ? theme.accent : theme.borderStrong
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        contentWidth: width
+                        contentHeight: Math.max(height, protonLaunchEnvField.contentHeight)
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Label {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            visible: protonLaunchEnvField.text.length === 0
+                            text: "KEY=VALUE"
+                            font.family: theme.monoFont
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.muted
+                        }
+
+                        TextEdit {
+                            id: protonLaunchEnvField
+                            objectName: "protonLaunchEnvField"
+                            width: parent.width
+                            height: Math.max(parent.height, contentHeight)
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: qsTr("Environment Variables")
+                            font.family: theme.monoFont
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.foreground
+                            selectionColor: theme.accent
+                            selectedTextColor: theme.accentForeground
+                            text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
+                            onActiveFocusChanged: {
+                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || ""))
+                                    backend.updateField("launch_env", text)
+                            }
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Plain text; do not store secrets.")
+                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                    color: theme.muted
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label {
+                    text: qsTr("Launch Arguments")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppTextField {
+                    objectName: "protonLaunchArgsField"
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    font.family: theme.monoFont
+                    font.pixelSize: theme.textSize - 2
+                    accessibleLabel: qsTr("Launch Arguments")
+                    placeholderText: "-windowed --skip-intro"
+                    text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
+                    onEditingFinished: {
+                        if (text !== String((root.game && root.game.launch_args) || ""))
+                            backend.updateField("launch_args", text)
+                    }
+                }
+            }
+
             GridLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -1258,6 +1486,99 @@ ColumnLayout {
                     }
                 }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 4
+                Label {
+                    text: qsTr("Environment Variables")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: 58
+                    Layout.minimumHeight: 58
+                    Layout.maximumHeight: 58
+                    radius: theme.controlRadius
+                    color: theme.surfaceRecessed
+                    border.width: 1
+                    border.color: nativeLaunchEnvField.activeFocus ? theme.accent : theme.borderStrong
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        contentWidth: width
+                        contentHeight: Math.max(height, nativeLaunchEnvField.contentHeight)
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Label {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            visible: nativeLaunchEnvField.text.length === 0
+                            text: "KEY=VALUE"
+                            font.family: theme.monoFont
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.muted
+                        }
+
+                        TextEdit {
+                            id: nativeLaunchEnvField
+                            objectName: "nativeLaunchEnvField"
+                            width: parent.width
+                            height: Math.max(parent.height, contentHeight)
+                            wrapMode: TextEdit.Wrap
+                            selectByMouse: true
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: qsTr("Environment Variables")
+                            font.family: theme.monoFont
+                            font.pixelSize: theme.textSize - 2
+                            color: theme.foreground
+                            selectionColor: theme.accent
+                            selectedTextColor: theme.accentForeground
+                            text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
+                            onActiveFocusChanged: {
+                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || ""))
+                                    backend.updateField("launch_env", text)
+                            }
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Plain text; do not store secrets.")
+                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                    color: theme.muted
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label {
+                    text: qsTr("Launch Arguments")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppTextField {
+                    objectName: "nativeLaunchArgsField"
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    font.family: theme.monoFont
+                    font.pixelSize: theme.textSize - 2
+                    accessibleLabel: qsTr("Launch Arguments")
+                    placeholderText: "-windowed --skip-intro"
+                    text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
+                    onEditingFinished: {
+                        if (text !== String((root.game && root.game.launch_args) || ""))
+                            backend.updateField("launch_args", text)
+                    }
+                }
+            }
         }
     }
 
@@ -1317,6 +1638,208 @@ ColumnLayout {
                 text: qsTr("Enable Upscale to change this.")
                 font.pixelSize: theme.textSize - 2
                 color: theme.muted
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Label {
+                    text: qsTr("Extra Gamescope Flags")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                AppTextField {
+                    objectName: "gamescopeArgsField"
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    font.family: theme.monoFont
+                    font.pixelSize: theme.textSize - 2
+                    accessibleLabel: qsTr("Extra Gamescope Flags")
+                    placeholderText: "--force-grab-cursor"
+                    enabled: root.upscaleOn
+                    text: (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
+                    onEditingFinished: {
+                        if (text.trim() !== String((root.game && root.game.gamescope_args) || "").trim())
+                            backend.setGamescopeArgs(text)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Saves & Snapshots (E2) ---
+    Rectangle {
+        id: savesCard
+        objectName: "savesCard"
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        implicitHeight: savesCol.implicitHeight + 20
+        radius: theme.panelRadius
+        color: theme.surface
+        border.width: 1
+        border.color: theme.borderSubtle
+
+        ColumnLayout {
+            id: savesCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 10
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Saves & Snapshots")
+                    font.pixelSize: theme.textSize
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
+                AppButton {
+                    compact: true
+                    iconName: "refresh"
+                    enabled: !backend.savesBusy
+                    text: qsTr("Refresh")
+                    onClicked: backend.refreshSaves()
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: theme.textSize - 2
+                color: theme.muted
+                text: backend.savesBusy
+                      ? qsTr("Checking saves…")
+                      : (Number(root.saves.total_files || 0) > 0
+                         ? qsTr("%1 file(s) · %2 · %3 location(s)")
+                               .arg(Number(root.saves.total_files || 0))
+                               .arg(root.formatBytes(root.saves.total_bytes))
+                               .arg(root.saveLocs.length)
+                         : qsTr("No save files detected."))
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                AppButton {
+                    compact: true
+                    iconName: "folder"
+                    enabled: Boolean(root.saves.primary_dir)
+                    text: qsTr("Open Folder")
+                    onClicked: backend.openSaveFolder()
+                }
+                AppButton {
+                    compact: true
+                    text: qsTr("Set Save Folder…")
+                    onClicked: backend.browseCustomSavePath()
+                }
+                AppButton {
+                    compact: true
+                    ghost: true
+                    visible: Boolean(root.game && root.game.save_path)
+                    text: qsTr("Clear")
+                    onClicked: backend.clearCustomSavePath()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                AppTextField {
+                    objectName: "snapshotLabelField"
+                    Layout.fillWidth: true
+                    implicitHeight: 32
+                    accessibleLabel: qsTr("Snapshot label")
+                    placeholderText: qsTr("Snapshot label (optional)")
+                    text: root.snapLabelDraft
+                    onTextEdited: root.snapLabelDraft = text
+                }
+                AppButton {
+                    objectName: "createSnapshotBtn"
+                    primary: true
+                    compact: true
+                    enabled: !backend.savesBusy && Number(root.saves.total_files || 0) > 0
+                    text: qsTr("Create Snapshot")
+                    onClicked: {
+                        backend.createSaveSnapshot(root.snapLabelDraft)
+                        root.snapLabelDraft = ""
+                    }
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: root.saveSnaps.length === 0
+                font.pixelSize: theme.textSize - 2
+                color: theme.muted
+                text: qsTr("No snapshots yet.")
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.saveSnaps.length > 0
+                spacing: 4
+                Repeater {
+                    model: root.saveSnaps
+                    Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: snapRow.implicitHeight + 10
+                        radius: theme.controlRadius
+                        color: theme.background
+                        border.width: 1
+                        border.color: theme.border
+                        RowLayout {
+                            id: snapRow
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 8
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 1
+                                Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    font.pixelSize: theme.textSize - 2
+                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    text: String(modelData.label || modelData.id || "")
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Math.max(10, theme.textSize - 3)
+                                    color: theme.muted
+                                    text: qsTr("%1 · %2 file(s) · %3")
+                                              .arg(String(modelData.created_at || "").replace("T", " ").replace("Z", ""))
+                                              .arg(Number(modelData.total_files || 0))
+                                              .arg(root.formatBytes(modelData.total_bytes))
+                                }
+                            }
+                            AppButton {
+                                compact: true
+                                enabled: !backend.savesBusy && !(backend.running && backend.runningGid === (root.game ? root.game.gid : ""))
+                                tooltip: (backend.running && backend.runningGid === (root.game ? root.game.gid : ""))
+                                         ? qsTr("Stop the game before restoring saves.")
+                                         : ""
+                                text: qsTr("Restore")
+                                onClicked: root.restoreSnapshotRequested(String(modelData.id || ""), String(modelData.label || modelData.id || ""))
+                            }
+                            AppButton {
+                                compact: true
+                                ghost: true
+                                enabled: !backend.savesBusy
+                                text: qsTr("Delete")
+                                onClicked: root.deleteSnapshotRequested(String(modelData.id || ""), String(modelData.label || modelData.id || ""))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
