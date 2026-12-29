@@ -11,6 +11,7 @@ Dialog {
     anchors.centerIn: Overlay.overlay
     modal: true
     focus: true
+    closePolicy: dlg.busy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     padding: 20
     Material.roundedScale: theme.panelRadius
     Overlay.modal: Rectangle { color: theme.scrim }

@@ -1157,7 +1157,8 @@ def apply_upgrade(
         if tres.get("ok"):
             old_folder_removed = True
         else:
-            old_folder_warning = str(tres.get("error") or "Could not remove old folder.")
+            trash_err = str(tres.get("error") or "Could not remove old folder.")
+            old_folder_warning = " | ".join(w for w in (old_folder_warning, trash_err) if w)
 
     return {
         "ok": True,

@@ -94,7 +94,8 @@ def _unity_app_info(game_folder: str) -> tuple[str, str]:
         info_path = os.path.join(game_folder, name, "app.info")
         if os.path.isfile(info_path) and not os.path.islink(info_path):
             try:
-                lines = [ln.strip() for ln in open(info_path, encoding="utf-8", errors="replace").read(4096).splitlines()]
+                with open(info_path, encoding="utf-8", errors="replace") as f:
+                    lines = [ln.strip() for ln in f.read(4096).splitlines()]
                 if len(lines) >= 2 and lines[0] and lines[1]:
                     if any(sep in v or ".." in v for v in lines[:2] for sep in ("/", "\\")):
                         continue
@@ -484,6 +485,8 @@ def restore_snapshot(
     # Automatic pre-restore safety backup.
     pre_res = create_snapshot(gid, game, label="pre-restore", kind="pre-restore",
                               backup_root=backup_root, config=config)
+    if not pre_res.get("ok") and not pre_res.get("skipped"):
+        return {"ok": False, "error": str(pre_res.get("error") or "Pre-restore backup failed.")}
     pre_id = pre_res.get("id", "") if pre_res.get("ok") else ""
 
     restored = 0

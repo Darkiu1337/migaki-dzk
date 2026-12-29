@@ -135,6 +135,41 @@ class SavesTests(unittest.TestCase):
         snaps = saves.list_snapshots("my-rpg", backup_root=self.backup_root)
         self.assertTrue(any(s["kind"] == "pre-update" for s in snaps))
 
+    def test_restore_aborts_on_pre_restore_failure_and_upgrade_keeps_both_warnings(self):
+        snap = saves.create_snapshot("my-rpg", self.game, label="base", backup_root=self.backup_root)
+        self.assertTrue(snap["ok"])
+        orig_create = saves.create_snapshot
+
+        def _fail_pre_restore(gid, game, **kwargs):
+            if kwargs.get("kind") == "pre-restore":
+                return {"ok": False, "error": "disk full"}
+            return orig_create(gid, game, **kwargs)
+
+        with mock.patch("core.saves.create_snapshot", side_effect=_fail_pre_restore):
+            res = saves.restore_snapshot("my-rpg", self.game, snap["id"], backup_root=self.backup_root, config={})
+        self.assertFalse(res["ok"])
+        self.assertIn("disk full", res["error"])
+
+        new_dir = self.root / "Game_v3"
+        (new_dir / "www" / "save").mkdir(parents=True)
+        games_json = self.root / "games.json"
+        games_json.write_text(json.dumps({"games": {"my-rpg": self.game}}), encoding="utf-8")
+        with mock.patch.object(paths, "GAMES_JSON", str(games_json)), \
+             mock.patch("core.saves.create_snapshot", return_value={"ok": False, "error": "snap err"}), \
+             mock.patch("core.upgrade.trash_old_folder", return_value={"ok": False, "error": "trash err"}):
+            up_res = upgrade.apply_upgrade(
+                "my-rpg",
+                str(new_dir),
+                new_runner="rpgmaker",
+                new_version="3.0",
+                migrate_saves_flag=True,
+                remove_old_folder_flag=True,
+                backup_root=self.backup_root,
+            )
+        self.assertTrue(up_res["ok"])
+        self.assertIn("snap err", up_res["old_folder_warning"])
+        self.assertIn("trash err", up_res["old_folder_warning"])
+
 
 class PrefixTests(unittest.TestCase):
     def setUp(self):

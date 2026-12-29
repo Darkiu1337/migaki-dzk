@@ -3079,6 +3079,15 @@ private slots:
 
         // E4: DLsite date update flag + runner/tag filters + activeFilterCount + clearCatalogFilters.
         QCOMPARE(backend.updatesAvailableCount(), 1);
+        // R4 #1: dual-provider (semantic version already up-to-date + newer DLsite date) must ignore dlsite-date:<iso>.
+        QVERIFY(backend.updateCatalogFields(QVariantMap{{"installed_version", "1.0"}, {"latest_version", "1.0"}}));
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+        QVERIFY(backend.ignoreLatestUpdate());
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("ignored_version").toString(),
+                 QString("dlsite-date:2026-12-01"));
+        QCOMPARE(backend.updatesAvailableCount(), 0);
+        QVERIFY(backend.clearIgnoredUpdate());
+        QCOMPARE(backend.updatesAvailableCount(), 1);
         backend.setRunnerFilter("native");
         QCOMPARE(backend.gamesModel()->rowCount(), 1);
         QCOMPARE(backend.activeFilterCount(), 1);

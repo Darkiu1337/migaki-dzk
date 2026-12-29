@@ -5794,9 +5794,13 @@ bool Backend::ignoreLatestUpdate() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
     const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
+    const QString inst = cat.value("installed_version").toString().trimmed();
     const QString lat = cat.value("latest_version").toString().trimmed();
+    const QString ign = cat.value("ignored_version").toString().trimmed();
     const QString dlDate = dlsitePendingUpdateDate(cat);
-    const QString ignVal = !lat.isEmpty() ? lat : (dlDate.isEmpty() ? QString() : QStringLiteral("dlsite-date:") + dlDate);
+    const QString ignVal = catalogVersionsDiffer(inst, lat, ign)
+                               ? lat
+                               : (dlDate.isEmpty() ? QString() : QStringLiteral("dlsite-date:") + dlDate);
     if (ignVal.isEmpty())
         return false;
     if (!updateCatalogField("ignored_version", ignVal))

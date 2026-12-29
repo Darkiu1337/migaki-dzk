@@ -636,7 +636,8 @@ def install_game_update(
                 if tres.get("ok"):
                     old_folder_removed = True
                 else:
-                    old_folder_warning = str(tres.get("error") or "Could not move old folder to Trash.")
+                    trash_err = str(tres.get("error") or "Could not move old folder to Trash.")
+                    old_folder_warning = " | ".join(w for w in (old_folder_warning, trash_err) if w)
             else:
                 suffix = re.sub(r"[^A-Za-z0-9._-]+", "_", old_ver or "old").strip("_") or "old"
                 keep_path = _disambiguate_dest(eff_install_dir, f"{folder_name}_old_{suffix}")
