@@ -1861,13 +1861,20 @@ Item {
                               .arg(Number(prev.skipped || 0))
                               .arg(Number(prev.covers_count || 0))
                 }
+                Label {
+                    Layout.fillWidth: true
+                    visible: backend.portableBusy
+                    font.pixelSize: theme.textSize - 2
+                    color: theme.muted
+                    text: qsTr("Importing…")
+                }
                 Flow {
                     Layout.fillWidth: true
                     spacing: 8
                     AppButton {
                         primary: true
                         enabled: !backend.portableBusy
-                        text: backend.portableBusy ? qsTr("Importing…") : qsTr("Merge")
+                        text: qsTr("Merge")
                         onClicked: backend.applyImportLibrary("merge")
                     }
                     AppButton {

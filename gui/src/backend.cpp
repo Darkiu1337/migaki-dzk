@@ -5562,9 +5562,10 @@ bool Backend::updateCatalogFieldsForGid(const QString &gid, const QVariantMap &f
         if (k == "archived" || k == "user_status" || k == "dev_status"
             || k == "favorite" || k == "rating"
             || k == "installed_version" || k == "latest_version" || k == "ignored_version"
+            || k == "updated_date" || k == "sources"
             || k == "added_at"
             || (!m_searchQuery.trimmed().isEmpty()
-                && (k == "developer" || k == "notes" || k == "tags" || k == "sources"))) {
+                && (k == "developer" || k == "notes" || k == "tags"))) {
             affectsSidebar = true;
             break;
         }
@@ -5815,21 +5816,23 @@ bool Backend::ignoreLatestUpdate() {
     QVariantMap updates;
     if (semDiff) {
         updates.insert("ignored_version", lat);
-        if (!dlDate.isEmpty()) {
-            QJsonArray nextSources;
-            for (const QJsonValue &sv : cat.value("sources").toArray()) {
-                QJsonObject so = sv.toObject();
-                if (so.value("provider").toString().toLower() == "dlsite") {
-                    QJsonObject extra = so.value("extra").toObject();
-                    extra.insert("ignored_update_date", dlDate);
-                    so.insert("extra", extra);
-                }
-                nextSources.append(so);
-            }
-            updates.insert("sources", nextSources.toVariantList());
-        }
-    } else {
+    } else if (ign.isEmpty() || ign.startsWith(QStringLiteral("dlsite-date:"), Qt::CaseInsensitive)) {
+        // Keep dlsite-date:<iso> when no semantic version is ignored so the UI row stays visible.
+        // Never overwrite an already-ignored semantic version (prevents dual-provider ping-pong).
         updates.insert("ignored_version", QStringLiteral("dlsite-date:") + dlDate);
+    }
+    if (!dlDate.isEmpty()) {
+        QJsonArray nextSources;
+        for (const QJsonValue &sv : cat.value("sources").toArray()) {
+            QJsonObject so = sv.toObject();
+            if (so.value("provider").toString().toLower() == "dlsite") {
+                QJsonObject extra = so.value("extra").toObject();
+                extra.insert("ignored_update_date", dlDate);
+                so.insert("extra", extra);
+            }
+            nextSources.append(so);
+        }
+        updates.insert("sources", nextSources.toVariantList());
     }
     if (!updateCatalogFields(updates))
         return false;

@@ -3095,6 +3095,13 @@ private slots:
         QCOMPARE(backend.updatesAvailableCount(), 0);
         QVERIFY(backend.clearIgnoredUpdate());
         QCOMPARE(backend.updatesAvailableCount(), 1);
+        // R5 #1: new DLsite date arriving AFTER semantic version is already ignored must not ping-pong.
+        QVERIFY(backend.updateCatalogFields(QVariantMap{{"ignored_version", "2.0"}}));
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+        QVERIFY(backend.ignoreLatestUpdate());
+        QCOMPARE(backend.selectedGame().value("catalog").toMap().value("ignored_version").toString(), QString("2.0"));
+        QCOMPARE(backend.updatesAvailableCount(), 0);
+        QVERIFY(backend.clearIgnoredUpdate());
         // Restore semantic match so following tests match original setup.
         QVERIFY(backend.updateCatalogFields(QVariantMap{{"installed_version", "1.0"}, {"latest_version", "1.0"}}));
 
