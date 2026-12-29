@@ -665,6 +665,12 @@ def detect_summary(path: str | Path) -> dict:
     is_rpgmaker = engine == "rpgmaker-mv"
     is_renpy = engine in ("renpy-native", "renpy-windows", "renpy-unknown")
     cands = _launch_candidates_from_detection(t, detected) if (t and os.path.exists(t)) else []
+    suggested_name = ""
+    if t and os.path.exists(t):
+        from . import catalog_local as _cat_local
+        folder_base = os.path.basename((root or (t if os.path.isdir(t) else os.path.dirname(t))).rstrip(os.sep))
+        local_meta = _cat_local.detect_local_metadata(target or t, runner if runner != "ask" else "", folder_base)
+        suggested_name = str(local_meta.get("acronym_title") or local_meta.get("engine_title") or "").strip()
     return {
         "engine": engine,
         "runner": runner,
@@ -674,6 +680,7 @@ def detect_summary(path: str | Path) -> dict:
         "target": target,
         "arch": arch,
         "candidates": cands,
+        "suggested_name": suggested_name,
         "supports_rpgmaker_tools": is_rpgmaker,
         "supports_renpy_tools": is_renpy,
     }
@@ -1031,6 +1038,9 @@ def scan_folder(parent_dir: str | Path, games: dict | None = None, max_depth: in
         meta = _cat_local.detect_local_metadata(it.get("target") or folder, runner, name)
         item_metas[id(it)] = meta
         it["version"] = str(meta.get("detected_version") or "").strip()
+        better_name = str(meta.get("acronym_title") or "").strip()
+        if better_name and _cat_local._is_short_acronym(_cat_local._clean_title(name)):
+            it["name"] = better_name
         if meta.get("dlsite_code"):
             return "dlsite:" + str(meta["dlsite_code"]).upper()
         keys = _upgrade.title_keys(meta.get("engine_title") or meta.get("clean_title") or name)

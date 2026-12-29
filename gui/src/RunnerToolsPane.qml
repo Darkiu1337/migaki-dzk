@@ -53,6 +53,7 @@ ColumnLayout {
             spacing: 8
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 2
                 RowLayout {
                     spacing: 6
@@ -1003,17 +1004,22 @@ ColumnLayout {
             }
 
             // Ren'Py renderer override (Windows/Proton builds)
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 visible: root.runner === "proton"
-                spacing: 10
+                columns: root.width < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 6
                 Label {
                     text: qsTr("Ren'Py Renderer")
                     font.pixelSize: theme.textSize - 1
                     color: theme.foreground
                 }
                 AppComboBox {
-                    Layout.preferredWidth: 230
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: 260
                     implicitHeight: 34
                     model: root.renpyRendererItems
                     textRole: "label"
@@ -1025,7 +1031,6 @@ ColumnLayout {
                         backend.updateField("renpy_renderer", root.renpyRendererValues[idx])
                     }
                 }
-                Item { Layout.fillWidth: true }
             }
         }
     }
@@ -1107,40 +1112,52 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.minimumWidth: 0
+                columns: root.width < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 6
                 Label {
                     text: qsTr("Wine Prefix")
                     font.pixelSize: theme.textSize - 1
                     color: theme.foreground
                 }
-                AppComboBox {
-                    Layout.preferredWidth: 210
-                    implicitHeight: 34
-                    model: root.winePrefixItems
-                    currentIndex: (root.game && root.game.prefix_mode === "game") ? 1 : 0
-                    onActivated: function(idx) {
-                        backend.updateField("prefix_mode", idx === 1 ? "game" : "shared")
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 8
+                    AppComboBox {
+                        width: root.width < 460 ? Math.min(260, parent.width) : Math.min(220, Math.max(120, parent.width - 120))
+                        implicitHeight: 34
+                        model: root.winePrefixItems
+                        currentIndex: (root.game && root.game.prefix_mode === "game") ? 1 : 0
+                        onActivated: function(idx) {
+                            backend.updateField("prefix_mode", idx === 1 ? "game" : "shared")
+                        }
+                    }
+                    AppButton {
+                        text: qsTr("Open Prefix")
+                        onClicked: backend.openPrefixFolder()
                     }
                 }
-                AppButton {
-                    text: qsTr("Open Prefix")
-                    onClicked: backend.openPrefixFolder()
-                }
-                Item { Layout.fillWidth: true }
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.minimumWidth: 0
+                columns: root.width < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 6
                 Label {
                     text: qsTr("Game Locale")
                     font.pixelSize: theme.textSize - 1
                     color: theme.foreground
                 }
                 AppComboBox {
-                    Layout.preferredWidth: 220
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: 260
                     implicitHeight: 34
                     model: backend.locales
                     labelForItem: function(item) {
@@ -1156,7 +1173,6 @@ ColumnLayout {
                         backend.updateField("lang", backend.locales[idx])
                     }
                 }
-                Item { Layout.fillWidth: true }
             }
         }
     }
@@ -1211,16 +1227,21 @@ ColumnLayout {
                 }
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                Layout.minimumWidth: 0
+                columns: root.width < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 6
                 Label {
                     text: qsTr("Game Locale")
                     font.pixelSize: theme.textSize - 1
                     color: theme.foreground
                 }
                 AppComboBox {
-                    Layout.preferredWidth: 220
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: 260
                     implicitHeight: 34
                     model: backend.locales
                     labelForItem: function(item) {
@@ -1236,7 +1257,6 @@ ColumnLayout {
                         backend.updateField("lang", backend.locales[idx])
                     }
                 }
-                Item { Layout.fillWidth: true }
             }
         }
     }

@@ -190,8 +190,8 @@ ApplicationWindow {
             // --- Left Sidebar: Library (responsive width for tiling WMs) ---
                 Rectangle {
                     id: sidebarPanel
-                    Layout.preferredWidth: Math.round(Math.max(196, Math.min(272, win.width * 0.24)))
-                    Layout.minimumWidth: 196
+                    Layout.preferredWidth: Math.round(Math.max(176, Math.min(264, win.width * 0.23)))
+                    Layout.minimumWidth: 176
                     Layout.fillHeight: true
                     color: theme.sidebar
 
@@ -765,19 +765,36 @@ ApplicationWindow {
                             }
 
                             AppButton {
+                                objectName: "bgUpdateStatusPill"
+                                visible: Boolean(backend.updateJobsState && Number(backend.updateJobsState.activeCount || 0) > 0)
+                                compact: true
+                                ghost: true
+                                iconName: "download"
+                                text: String((backend.updateJobsState && backend.updateJobsState.summaryText) || "")
+                                onClicked: {
+                                    const g = backend.firstBusyUpdateGid()
+                                    if (g.length > 0) {
+                                        backend.selectGame(g)
+                                        dialogs.openUpdateGame()
+                                    }
+                                }
+                            }
+
+                            AppButton {
                                 visible: Boolean(backend.rpgEditor && backend.rpgEditor.connected)
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "sliders"
-                                text: qsTr("Live Editor")
+                                text: detailPane.width < 520 ? "" : qsTr("Live Editor")
+                                tooltip: qsTr("Live Editor")
                                 onClicked: dialogs.openLiveEditor()
                             }
 
                             AppButton {
                                 objectName: "scanFolderButton"
                                 ghost: true
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "folder"
-                                text: qsTr("Scan Folder")
+                                text: detailPane.width < 520 ? "" : qsTr("Scan Folder")
                                 tooltip: qsTr("Scan a parent folder for games")
                                 onClicked: dialogs.openFolderScan()
                             }
@@ -785,7 +802,7 @@ ApplicationWindow {
                             AppButton {
                                 objectName: "addGameButton"
                                 primary: true
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "plus"
                                 text: qsTr("Add Game")
                                 onClicked: dialogs.openAdd()
@@ -793,23 +810,25 @@ ApplicationWindow {
 
                             AppButton {
                                 ghost: true
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "wrench"
-                                text: qsTr("Doctor")
+                                text: detailPane.width < 520 ? "" : qsTr("Doctor")
+                                tooltip: qsTr("Doctor")
                                 onClicked: dialogs.openDoctor()
                             }
 
                             AppButton {
                                 ghost: true
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "settings"
-                                text: qsTr("Settings")
+                                text: detailPane.width < 520 ? "" : qsTr("Settings")
+                                tooltip: qsTr("Settings")
                                 onClicked: dialogs.openSettings()
                             }
 
                             AppButton {
                                 ghost: true
-                                compact: win.width < 760
+                                compact: win.width < 940
                                 iconName: "help"
                                 accessibleName: qsTr("Keyboard Shortcuts")
                                 tooltip: qsTr("Show or hide shortcuts")
@@ -1020,10 +1039,11 @@ ApplicationWindow {
                                     }
 
                                     // Priority Action Buttons (never clipped or hidden on narrow widths)
-                                    RowLayout {
+                                    Flow {
                                         id: heroActionsRow
                                         objectName: "heroActionsRow"
-                                        Layout.fillWidth: false
+                                        Layout.fillWidth: heroCol.stacked
+                                        Layout.minimumWidth: 0
                                         Layout.alignment: heroCol.stacked ? Qt.AlignLeft : Qt.AlignVCenter
                                         spacing: 6
 
@@ -1117,23 +1137,29 @@ ApplicationWindow {
                                     border.width: 1
                                     border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.45)
 
-                                    RowLayout {
+                                    ColumnLayout {
                                         id: missRow
                                         anchors.fill: parent
                                         anchors.margins: 8
-                                        spacing: 8
+                                        spacing: 6
                                         Label {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             text: qsTr("Path not found.")
                                             wrapMode: Text.Wrap
                                             font.pixelSize: theme.textSize - 2
                                             font.weight: Font.DemiBold
                                             color: theme.foreground
                                         }
-                                        AppButton { text: qsTr("Relocate…"); onClicked: backend.relocateSelected() }
-                                        AppButton { text: qsTr("Archive"); onClicked: backend.archiveSelectedGame(true, false) }
-                                        AppButton { text: qsTr("Re-detect"); onClicked: backend.redetectSelected() }
-                                        AppButton { text: qsTr("Remove"); onClicked: dialogs.openDeleteConfirm() }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 6
+                                            AppButton { compact: true; text: qsTr("Relocate…"); onClicked: backend.relocateSelected() }
+                                            AppButton { compact: true; text: qsTr("Archive"); onClicked: backend.archiveSelectedGame(true, false) }
+                                            AppButton { compact: true; text: qsTr("Re-detect"); onClicked: backend.redetectSelected() }
+                                            AppButton { compact: true; text: qsTr("Remove"); onClicked: dialogs.openDeleteConfirm() }
+                                        }
                                     }
                                 }
 
@@ -1360,8 +1386,9 @@ ApplicationWindow {
                                     // --- Split Grid: Shaders | Upscale (stacks vertically when narrow) ---
                                     GridLayout {
                                         id: visSplit
-                                        readonly property bool verticalStack: detailPane.width < 680
+                                        readonly property bool verticalStack: detailPane.width < 720
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         Layout.fillHeight: true
                                         columns: verticalStack ? 1 : 2
                                         columnSpacing: 12
@@ -1370,6 +1397,7 @@ ApplicationWindow {
                                         // LEFT / TOP: Shaders
                                         Rectangle {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             Layout.fillHeight: true
                                             Layout.preferredWidth: visSplit.verticalStack
                                                                    ? -1
@@ -1644,6 +1672,7 @@ ApplicationWindow {
                                         // RIGHT / BOTTOM: Upscale
                                         Rectangle {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             Layout.fillHeight: true
                                             Layout.preferredWidth: visSplit.verticalStack
                                                                    ? -1
@@ -2208,13 +2237,29 @@ ApplicationWindow {
 
                                                 RowLayout {
                                                     Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                                                    Layout.maximumWidth: Math.max(180, perfGrid.width)
                                                     spacing: 6
 
-                                                // Segmented pill track for FPS options
+                                                // Segmented pill track for FPS options (horizontally scrollable when narrow)
+                                                Flickable {
+                                                    id: fpsFlick
+                                                    Layout.fillWidth: fpsTrack.implicitWidth > Math.max(120, perfGrid.width - (customFpsBox.visible ? 68 : 0))
+                                                    Layout.preferredWidth: fpsTrack.implicitWidth
+                                                    Layout.maximumWidth: Math.max(120, perfGrid.width - (customFpsBox.visible ? 68 : 0))
+                                                    implicitHeight: 30
+                                                    height: 30
+                                                    contentWidth: fpsTrack.implicitWidth
+                                                    contentHeight: 30
+                                                    clip: true
+                                                    interactive: contentWidth > width
+                                                    boundsBehavior: Flickable.StopAtBounds
+
                                                 Rectangle {
                                                     id: fpsTrack
                                                     implicitWidth: fpsTrackRow.implicitWidth + 6
                                                     implicitHeight: 30
+                                                    width: implicitWidth
+                                                    height: 30
                                                     radius: theme.controlRadius
                                                     color: theme.surfaceRecessed
                                                     border.width: 1
@@ -2332,6 +2377,7 @@ ApplicationWindow {
                                                             }
                                                         }
                                                     }
+                                                }
                                                 }
 
                                                 Rectangle {
@@ -2504,13 +2550,15 @@ ApplicationWindow {
 
                                                     GridLayout {
                                                         Layout.fillWidth: true
-                                                        columns: 2
+                                                        Layout.minimumWidth: 0
+                                                        columns: sysCol.width < 500 ? 1 : 2
                                                         columnSpacing: 14
-                                                        rowSpacing: 10
+                                                        rowSpacing: 8
 
                                                         Label { text: qsTr("Name"); font.pixelSize: theme.textSize - 1; color: theme.muted }
                                                         AppTextField {
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             implicitHeight: 34
                                                             text: sysFlick.tabGame.name || ""
                                                             onEditingFinished: {
@@ -2529,6 +2577,7 @@ ApplicationWindow {
                                                             objectName: "launchTargetCombo"
                                                             visible: Boolean(sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates && sysFlick.tabTools.detect.candidates.length > 1)
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             implicitHeight: 34
                                                             model: (sysFlick.tabTools && sysFlick.tabTools.detect && sysFlick.tabTools.detect.candidates)
                                                                    ? sysFlick.tabTools.detect.candidates
@@ -2559,6 +2608,7 @@ ApplicationWindow {
                                                         AppComboBox {
                                                             objectName: "runnerCombo"
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             implicitHeight: 34
                                                             model: [
                                                                 { value: "proton", label: qsTr("Proton (Windows)") },
@@ -2577,11 +2627,14 @@ ApplicationWindow {
                                                         }
 
                                                         Label { text: qsTr("Location"); font.pixelSize: theme.textSize - 1; color: theme.muted }
-                                                        RowLayout {
+                                                        Flow {
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             spacing: 6
                                                             AppTextField {
-                                                                Layout.fillWidth: true
+                                                                width: sysCol.width < 500
+                                                                       ? Math.max(120, parent.width)
+                                                                       : Math.max(120, parent.width - 186)
                                                                 implicitHeight: 34
                                                                 font.family: theme.monoFont
                                                                 font.pixelSize: theme.textSize - 2
@@ -2604,10 +2657,12 @@ ApplicationWindow {
                                                         Label { text: qsTr("GPU"); font.pixelSize: theme.textSize - 1; color: theme.muted }
                                                         RowLayout {
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             spacing: 6
                                                             AppComboBox {
                                                                 objectName: "gpuCombo"
                                                                 Layout.fillWidth: true
+                                                                Layout.minimumWidth: 0
                                                                 implicitHeight: 34
                                                                 model: backend.gpus
                                                                 labelForItem: function(item) {
@@ -2845,6 +2900,7 @@ ApplicationWindow {
                                             dialogs.openCatalogSearch(initialQuery)
                                         }
                                         onArchiveRequested: dialogs.openArchiveConfirm()
+                                        onOpenUpdateRequested: dialogs.openUpdateGame()
                                     }
                                 }
                             }

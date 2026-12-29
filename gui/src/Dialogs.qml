@@ -22,6 +22,7 @@ Item {
     property var rpgLiveEditorDialog: null
     property var rpgDecrypterDialog: null
     property var catalogSearchDialog: null
+    property var updateGameDialog: null
 
     readonly property bool anyOpen: Boolean(addDialog && addDialog.visible)
                                     || Boolean(folderScanDialog && folderScanDialog.visible)
@@ -35,6 +36,7 @@ Item {
                                     || Boolean(rpgLiveEditorDialog && rpgLiveEditorDialog.visible)
                                     || Boolean(rpgDecrypterDialog && rpgDecrypterDialog.visible)
                                     || Boolean(catalogSearchDialog && catalogSearchDialog.visible)
+                                    || Boolean(updateGameDialog && updateGameDialog.visible)
 
     function ensureInlineDialog(propName, comp) {
         if (!dialogs[propName])
@@ -85,6 +87,10 @@ Item {
         const d = ensureDialog("catalogSearchDialog", catalogSearchComponent)
         if (d) d.openWithQuery(initialQuery || "")
     }
+    function openUpdateGame() {
+        const d = ensureDialog("updateGameDialog", updateGameComponent)
+        if (d) d.openForSelected()
+    }
     function openDoctor() {
         const d = ensureInlineDialog("doctorDialog", doctorComponent)
         if (d) d.open()
@@ -117,6 +123,7 @@ Item {
     }
     function closeActive() {
         if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
+        if (updateGameDialog && updateGameDialog.visible) { updateGameDialog.close(); return }
         if (catalogSearchDialog && catalogSearchDialog.visible) { catalogSearchDialog.close(); return }
         if (deleteDialog && deleteDialog.visible) { deleteDialog.close(); return }
         if (archiveDialog && archiveDialog.visible) { archiveDialog.close(); return }
@@ -854,18 +861,77 @@ Item {
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
 
+            Label { text: qsTr("Updates & Downloads"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                columns: settingsDialog.availableWidth < 460 ? 1 : 2
+                columnSpacing: 10
+                rowSpacing: 8
+                Label { text: qsTr("Default install folder"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 4
+                    AppTextField {
+                        objectName: "settingsInstallDirField"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        implicitHeight: 32
+                        accessibleLabel: qsTr("Default install folder")
+                        placeholderText: qsTr("Same parent folder as each game")
+                        text: backend.settings.install_dir || ""
+                        onEditingFinished: {
+                            if (!backend.saveSetting("install_dir", text.trim()))
+                                text = backend.settings.install_dir || ""
+                        }
+                    }
+                    AppButton { text: qsTr("Browse…"); onClicked: backend.browseSettingDir("install_dir") }
+                    AppButton { text: qsTr("Clear"); onClicked: backend.saveSetting("install_dir", "") }
+                }
+                Label { text: qsTr("Download backend"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                AppComboBox {
+                    objectName: "settingsDownloadBackendCombo"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: 32
+                    fontSize: theme.textSize - 2
+                    accessibleLabel: qsTr("Download backend")
+                    readonly property var items: [
+                        { value: "auto", label: qsTr("Auto (Built-in + Cascade)") },
+                        { value: "builtin", label: qsTr("Built-in segmented") },
+                        { value: "cascade", label: qsTr("Cascade CLI") }
+                    ]
+                    model: items
+                    textRole: "label"
+                    currentIndex: {
+                        const cur = backend.settings.download_backend || "auto"
+                        for (let i = 0; i < items.length; ++i)
+                            if (items[i].value === cur) return i
+                        return 0
+                    }
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < items.length)
+                            backend.saveSetting("download_backend", items[idx].value)
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: theme.border }
+
             Label { text: qsTr("Runtime paths"); font.weight: Font.DemiBold; font.pixelSize: theme.textSize - 1; color: theme.foreground }
             GridLayout {
                 Layout.fillWidth: true
-                columns: 2
+                Layout.minimumWidth: 0
+                columns: settingsDialog.availableWidth < 460 ? 1 : 2
                 columnSpacing: 10
                 rowSpacing: 8
                 Label { text: qsTr("Shared prefix"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
                     AppTextField {
                         objectName: "settingsPrefixField"
-                        Layout.fillWidth: true; implicitHeight: 32
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: 32
                         accessibleLabel: qsTr("Shared prefix")
                         text: backend.settings.prefix || ""
                         onEditingFinished: {
@@ -878,9 +944,9 @@ Item {
                 }
                 Label { text: qsTr("Shader directory"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
                     AppTextField {
-                        Layout.fillWidth: true; implicitHeight: 32
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: 32
                         accessibleLabel: qsTr("Shader directory")
                         text: backend.settings.shader_dir || ""
                         onEditingFinished: {
@@ -893,9 +959,9 @@ Item {
                 }
                 Label { text: qsTr("Layer directory"); font.pixelSize: theme.textSize - 2; color: theme.muted }
                 RowLayout {
-                    Layout.fillWidth: true; spacing: 4
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
                     AppTextField {
-                        Layout.fillWidth: true; implicitHeight: 32
+                        Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: 32
                         accessibleLabel: qsTr("Layer directory")
                         text: backend.settings.layer_dir || ""
                         onEditingFinished: {
@@ -1585,5 +1651,10 @@ Item {
     Component {
         id: catalogSearchComponent
         CatalogSearchDialog {}
+    }
+
+    Component {
+        id: updateGameComponent
+        UpdateGameDialog {}
     }
 }

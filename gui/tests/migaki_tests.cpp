@@ -2866,6 +2866,158 @@ private slots:
         QVERIFY(QDir(xdgData.path() + "/Trash/files").exists());
         Q_UNUSED(origPath);
     }
+
+    void catalogCoverFitNarrowTilingAndUpdateDialog() {
+        QTemporaryDir cfgDir, gameDir, installDir;
+        QVERIFY(cfgDir.isValid() && gameDir.isValid() && installDir.isValid());
+        const QString exe = gameDir.path() + "/Game.exe";
+        QVERIFY(writeTextFile(exe, QByteArray("MZ") + QByteArray(64, '\0')));
+        // Create a wide 3:1 banner cover image.
+        QImage banner(600, 200, QImage::Format_RGB32);
+        banner.fill(Qt::darkBlue);
+        const QString coverPath = cfgDir.path() + "/banner.png";
+        QVERIFY(banner.save(coverPath));
+
+        const QString gid = QStringLiteral("banner-game");
+        QJsonObject entry{
+            {"name", "Banner Game"}, {"runner", "proton"}, {"path", exe},
+            {"variant", "L"}, {"shaders", "1"}, {"upscale", "0"}, {"fps", "off"},
+            {"catalog", QJsonObject{
+                {"installed_version", "1.0"}, {"latest_version", "2.0"},
+                {"cover", coverPath}, {"archived", "0"},
+                {"sources", QJsonArray{QJsonObject{
+                    {"provider", "f95zone"}, {"id", "68318"},
+                    {"url", "https://f95zone.to/threads/68318/"},
+                    {"title", "Banner Game"}
+                }}}
+            }}
+        };
+        QJsonObject doc{{"games", QJsonObject{{gid, entry}}}};
+        QVERIFY(writeTextFile(cfgDir.path() + "/games.json", QJsonDocument(doc).toJson()));
+        QVERIFY(writeTextFile(cfgDir.path() + "/language", "en\n"));
+
+        FakeFilePicker picker;
+        Backend backend("", cfgDir.path(), &picker);
+        Theme theme(cfgDir.path());
+        Translator translator;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(win != nullptr);
+
+        // Resize to 50% tiling width on a 1440p monitor (~720x800).
+        win->resize(720, 800);
+        win->show();
+        backend.selectGame(gid);
+        win->setProperty("activeTab", 5);
+        QObject *catPane = nullptr;
+        QTRY_VERIFY((catPane = win->findChild<QObject *>("catalogPane")) != nullptr);
+        QTest::qWait(100);
+
+        // Cover must use PreserveAspectFit (enum value 1, never cropped) and adapt to banner aspect ratio.
+        auto *coverImg = win->findChild<QQuickItem *>("catalogCoverImage");
+        auto *coverFrame = win->findChild<QQuickItem *>("catalogCoverFrame");
+        QVERIFY(coverImg != nullptr);
+        QVERIFY(coverFrame != nullptr);
+        QCOMPARE(coverImg->property("fillMode").toInt(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(coverImg->property("status").toInt(), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(coverFrame->width() > coverFrame->height(), 2000);
+
+        // CatalogPane must switch to narrow (single-column) layout at 720px window width.
+        auto *catPaneItem = qobject_cast<QQuickItem *>(catPane);
+        QVERIFY(catPaneItem != nullptr);
+        QVERIFY(catPane->property("narrow").toBool());
+
+        // Verify key controls stay within CatalogPane horizontal bounds (no overflow in 50% tiling).
+        for (const char *name : {"catalogCoverFrame", "catalogDevStatusCombo", "catalogUpdateBtn"}) {
+            auto *ctrl = win->findChild<QQuickItem *>(QString::fromLatin1(name));
+            QVERIFY2(ctrl != nullptr, name);
+            const QPointF rightEdge = ctrl->mapToItem(catPaneItem, QPointF(ctrl->width(), 0.0));
+            QVERIFY2(rightEdge.x() <= catPaneItem->width() + 1.0,
+                     qPrintable(QString("%1 right edge %2 exceeds pane width %3")
+                                    .arg(QString::fromLatin1(name))
+                                    .arg(rightEdge.x())
+                                    .arg(catPaneItem->width())));
+        }
+
+        // Verify install_dir setting persists cleanly.
+        QVERIFY(backend.saveSetting("install_dir", installDir.path()));
+        QCOMPARE(backend.settings().value("install_dir").toString(), installDir.path());
+
+        // Open UpdateGameDialog and confirm it renders without crashing.
+        QObject *dialogs = win->findChild<QObject *>("dialogs");
+        QVERIFY(dialogs != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(dialogs, "openUpdateGame"));
+        QObject *updDlg = win->findChild<QObject *>("updateGameDialog");
+        QVERIFY(updDlg != nullptr);
+        QTRY_VERIFY(updDlg->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(updDlg, "close"));
+    }
+
+    void persistentAutoInstallAndSmartMatching() {
+        QTemporaryDir cfgDir, gameDir;
+        QVERIFY(cfgDir.isValid() && gameDir.isValid());
+        const QString exeA = gameDir.path() + "/SML.exe";
+        const QString exeB = gameDir.path() + "/Alicia.exe";
+        QVERIFY(writeTextFile(exeA, QByteArray("MZ") + QByteArray(64, '\0')));
+        QVERIFY(writeTextFile(exeB, QByteArray("MZ") + QByteArray(64, '\0')));
+
+        QJsonObject gameA{
+            {"name", "Spooky Milk Life: Reborn"}, {"runner", "proton"}, {"path", exeA},
+            {"variant", "L"}, {"shaders", "1"}, {"upscale", "0"}, {"fps", "off"},
+            {"catalog", QJsonObject{{"installed_version", "0.0.5"}, {"latest_version", "0.0.6"}}}
+        };
+        QJsonObject gameB{
+            {"name", "The Branded Mother Alicia"}, {"runner", "proton"}, {"path", exeB},
+            {"variant", "L"}, {"shaders", "1"}, {"upscale", "0"}, {"fps", "off"},
+            {"catalog", QJsonObject{
+                {"installed_version", "1.0"}, {"latest_version", "1.1"},
+                {"sources", QJsonArray{QJsonObject{{"provider", "dlsite"}, {"id", "RJ01355493"}}}}
+            }}
+        };
+        QJsonObject doc{{"games", QJsonObject{{"sml", gameA}, {"alicia", gameB}}}};
+        QVERIFY(writeTextFile(cfgDir.path() + "/games.json", QJsonDocument(doc).toJson()));
+        QVERIFY(writeTextFile(cfgDir.path() + "/language", "en\n"));
+
+        FakeFilePicker picker;
+        Backend backend("", cfgDir.path(), &picker);
+
+        // Smart matching: acronym + DLsite code + negative case.
+        QVERIFY(backend.scoreArchiveForGame("SML_0.0.6.zip", "sml"));
+        QVERIFY(backend.scoreArchiveForGame("Spooky_Milk_Life_0.0.6.7z", "sml"));
+        QVERIFY(!backend.scoreArchiveForGame("RJ01355493-The_Branded_Mother_Alicia.7z", "sml"));
+        QVERIFY(backend.scoreArchiveForGame("RJ01355493-Game.7z", "alicia"));
+
+        // Arm auto-install on Game A; switching dialog to Game B keeps Game A armed.
+        backend.prepareGameUpdate("sml");
+        backend.armCascadeAutoInstall("dl-123", QVariantMap{{"gid", "sml"}, {"installDir", gameDir.path()}});
+        QCOMPARE(backend.updateJobsState().value("activeCount").toInt(), 1);
+        QCOMPARE(backend.firstBusyUpdateGid(), QString("sml"));
+
+        backend.prepareGameUpdate("alicia");
+        QCOMPARE(backend.updateJobsState().value("activeCount").toInt(), 1);
+        QCOMPARE(backend.firstBusyUpdateGid(), QString("sml"));
+
+        // Duplicate claim by Game B on same cascadeId must be refused.
+        backend.armCascadeAutoInstall("dl-123", QVariantMap{{"gid", "alicia"}, {"installDir", gameDir.path()}});
+        QCOMPARE(backend.updateJobsState().value("pendingWatches").toList().size(), 1);
+        QCOMPARE(backend.updateJobsState().value("pendingWatches").toList().first().toMap().value("gid").toString(), QString("sml"));
+
+        // Refreshing Cascade downloads must NOT emit updateF95StateChanged (zero cross-section teardown).
+        QSignalSpy f95Spy(&backend, &Backend::updateF95StateChanged);
+        backend.refreshCascadeDownloads();
+        QTest::qWait(80);
+        QCOMPARE(f95Spy.count(), 0);
+
+        // Disarm clears watch cleanly.
+        backend.disarmCascadeAutoInstall("sml");
+        QCOMPARE(backend.updateJobsState().value("activeCount").toInt(), 0);
+    }
 };
 
 QTEST_MAIN(MigakiTests)

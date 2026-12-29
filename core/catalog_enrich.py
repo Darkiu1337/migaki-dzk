@@ -179,14 +179,24 @@ def _dedupe_titles(items: list[str]) -> list[str]:
     return out
 
 
-def _pick_best_candidate(titles: list[str], candidates: list[dict], threshold: float = MATCH_THRESHOLD) -> tuple[dict | None, float]:
+def _pick_best_candidate(
+    titles: list[str],
+    candidates: list[dict],
+    threshold: float = MATCH_THRESHOLD,
+    detected_developer: str = "",
+) -> tuple[dict | None, float]:
     best_item = None
     best_score = 0.0
+    dev_norm = _normalize_for_match(detected_developer) if detected_developer else ""
     for item in candidates:
         cand_title = str(item.get("title") or "").strip()
         if not cand_title:
             continue
         sc = score_title_match(titles, cand_title)
+        if dev_norm and sc > 0.0:
+            cand_dev = _normalize_for_match(str(item.get("developer") or ""))
+            if cand_dev and (dev_norm in cand_dev or cand_dev in dev_norm):
+                sc = min(0.99, round(sc + 0.05, 4))
         if sc > best_score:
             best_score = sc
             best_item = item
@@ -211,6 +221,9 @@ def resolve_best_metadata(
     name = str(game.get("name") or gid)
 
     local_hints = catalog_local.detect_local_metadata(path=path, runner=runner, name=name)
+    acronym_title = str(local_hints.get("acronym_title") or "").strip()
+    detected_developer = str(local_hints.get("detected_developer") or "").strip()
+    local_f95_tid = str(local_hints.get("f95_thread_id") or "").strip()
     engine_title = str(local_hints.get("engine_title") or "").strip()
     engine_main = ""
     if len(engine_title) > 45:
@@ -218,6 +231,7 @@ def resolve_best_metadata(
         if split_main and split_main != engine_title:
             engine_main = split_main
     titles = _dedupe_titles([
+        acronym_title,
         engine_title,
         engine_main,
         local_hints.get("exe_title", ""),
@@ -229,6 +243,7 @@ def resolve_best_metadata(
     if local_hints.get("dlsite_code") and text_query.upper() == local_hints["dlsite_code"].upper():
         text_query = next((t for t in titles if t.upper() != local_hints["dlsite_code"].upper()), "")
     search_queries = _dedupe_titles([
+        acronym_title,
         engine_main or engine_title,
         local_hints.get("exe_title", ""),
         local_hints.get("name_title", ""),
@@ -255,6 +270,8 @@ def resolve_best_metadata(
             if pid == "f95zone":
                 f95_src = linked.get("f95zone")
                 tid = f95zone.parse_thread_id((f95_src.get("id") or f95_src.get("url") or "") if f95_src else "")
+                if not tid and local_f95_tid:
+                    tid = f95zone.parse_thread_id(local_f95_tid)
                 if tid and f95_has_cookie:
                     hit = prov.lookup(tid)
                     if hit and hit.get("title"):
@@ -289,7 +306,7 @@ def resolve_best_metadata(
                         break
                 for qi, q in enumerate(f95_queries):
                     hits = prov.search(q, limit=30, allow_fallback=(qi == 0))
-                    best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
+                    best, sc = _pick_best_candidate(titles, hits, threshold=threshold, detected_developer=detected_developer)
                     if best:
                         return {"match": best, "score": sc, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": best.get("version", "")}
 
@@ -303,7 +320,7 @@ def resolve_best_metadata(
                     if len(_normalize_for_match(q)) < 4:
                         continue
                     hits = prov.search(q, limit=6)
-                    best, sc = _pick_best_candidate(titles, hits, threshold=threshold)
+                    best, sc = _pick_best_candidate(titles, hits, threshold=threshold, detected_developer=detected_developer)
                     if best:
                         return {"match": best, "score": sc, "provider": pid, "local_hints": local_hints, "errors": errors, "notes": notes, "f95_version": f95_version_only}
 

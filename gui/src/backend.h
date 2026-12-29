@@ -89,6 +89,11 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap activePrompt READ activePrompt NOTIFY promptChanged)
     Q_PROPERTY(QString toastMessage READ toastMessage NOTIFY toastChanged)
     Q_PROPERTY(bool toastIsError READ toastIsError NOTIFY toastChanged)
+    Q_PROPERTY(QVariantMap updateState READ updateState NOTIFY updateStateChanged)
+    Q_PROPERTY(QVariantMap updateF95State READ updateF95State NOTIFY updateF95StateChanged)
+    Q_PROPERTY(QVariantList updateCascadeItems READ updateCascadeItems NOTIFY updateCascadeItemsChanged)
+    Q_PROPERTY(bool cascadeAvailable READ cascadeAvailable NOTIFY updateCascadeItemsChanged)
+    Q_PROPERTY(QVariantMap updateJobsState READ updateJobsState NOTIFY updateJobsStateChanged)
     Q_PROPERTY(QVariantMap addDraft READ addDraft NOTIFY addDraftChanged)
     Q_PROPERTY(bool addBusy READ addBusy NOTIFY addDraftChanged)
     Q_PROPERTY(QVariantMap folderScan READ folderScan NOTIFY folderScanChanged)
@@ -170,6 +175,11 @@ public:
     QVariantMap activePrompt() const { return m_activePrompt; }
     QString toastMessage() const { return m_toastMessage; }
     bool toastIsError() const { return m_toastIsError; }
+    QVariantMap updateState() const { return m_updateState; }
+    QVariantMap updateF95State() const { return m_updateF95State; }
+    QVariantList updateCascadeItems() const { return m_updateCascadeItems; }
+    bool cascadeAvailable() const { return m_cascadeAvailable; }
+    QVariantMap updateJobsState() const { return m_updateJobsState; }
     QVariantMap addDraft() const { return m_addDraft; }
     bool addBusy() const { return m_addBusy; }
     QVariantMap folderScan() const { return m_folderScan; }
@@ -213,6 +223,20 @@ public:
     Q_INVOKABLE void saveF95Cookie(const QString &cookie);
     Q_INVOKABLE void clearF95Cookie();
     Q_INVOKABLE void testF95Connection();
+    Q_INVOKABLE void prepareGameUpdate(const QString &gid = {});
+    Q_INVOKABLE void setUpdateDialogOpen(bool open);
+    Q_INVOKABLE void noteUpdateMirrorOpened(const QString &gid);
+    Q_INVOKABLE void refreshF95Downloads(bool force = false);
+    Q_INVOKABLE void refreshCascadeDownloads();
+    Q_INVOKABLE void browseUpdateInstallDir();
+    Q_INVOKABLE void browseUpdateArchive();
+    Q_INVOKABLE QString clipboardText() const;
+    Q_INVOKABLE void armCascadeAutoInstall(const QString &cascadeId, const QVariantMap &params);
+    Q_INVOKABLE void disarmCascadeAutoInstall(const QString &gid);
+    Q_INVOKABLE void startGameUpdate(const QVariantMap &params);
+    Q_INVOKABLE void cancelGameUpdate(const QString &gid = {});
+    Q_INVOKABLE QString firstBusyUpdateGid() const;
+    Q_INVOKABLE bool scoreArchiveForGame(const QString &archiveName, const QString &gid) const;
 
     Q_INVOKABLE void selectGame(const QString &gid);
     Q_INVOKABLE void selectIndex(int row);
@@ -328,6 +352,10 @@ signals:
     void doctorChanged();
     void promptChanged();
     void toastChanged();
+    void updateStateChanged();
+    void updateF95StateChanged();
+    void updateCascadeItemsChanged();
+    void updateJobsStateChanged();
     void addDraftChanged();
     void addCompleted();
     void folderScanChanged();
@@ -518,6 +546,52 @@ private:
 
     QProcess *m_doctorProc = nullptr;
     QVariantList m_doctorRows;
+
+    struct UpdateJobSpec {
+        QString gid;
+        QString gameName;
+        QString url;
+        QString archive;
+        QString installDir;
+        QString version;
+        QString password;
+        bool migrateSaves = true;
+        bool removeOld = true;
+        bool deleteArchive = false;
+        QString downloadBackend = QStringLiteral("auto");
+        QString cascadeId;
+        QString archiveName;
+    };
+
+    void updateCascadePollTimer();
+    void rebuildCascadeItemsForDialog();
+    void rebuildUpdateJobsState();
+    void checkPendingCascadeWatches();
+    void enqueueUpdateJob(const UpdateJobSpec &spec);
+    void pumpUpdateQueue();
+    UpdateJobSpec buildUpdateJobSpec(const QVariantMap &params) const;
+    static bool isArchiveFileName(const QString &name);
+    static QString defaultDownloadsDir();
+
+    QVariantMap m_updateState;
+    QVariantMap m_updateF95State;
+    QVariantList m_rawCascadeItems;
+    QVariantList m_updateCascadeItems;
+    QString m_lastCascadeSig;
+    bool m_cascadeAvailable = false;
+    bool m_updateDialogOpen = false;
+    QTimer m_cascadeWatchTimer;
+    QHash<QString, UpdateJobSpec> m_pendingCascadeWatches;
+    QHash<QString, QSet<QString>> m_mirrorBaselineIds;
+    QList<UpdateJobSpec> m_updateQueue;
+    bool m_hasActiveUpdate = false;
+    UpdateJobSpec m_activeUpdateJob;
+    QVariantMap m_activeUpdateProgress;
+    QHash<QString, QVariantMap> m_gameUpdateResults;
+    QVariantMap m_updateJobsState;
+    QProcess *m_updateProc = nullptr;
+    QProcess *m_cascadeProc = nullptr;
+    QByteArray m_updateStdoutBuf;
 
     QVariantMap m_activePrompt;
     QString m_pendingKind;

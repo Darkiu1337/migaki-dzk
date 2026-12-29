@@ -536,7 +536,7 @@ Item {
                     Layout.fillHeight: true
                     Layout.preferredHeight: 280
                     Layout.minimumHeight: 190
-                    columns: root.width < 680 ? 1 : 2
+                    columns: root.width < 760 ? 1 : 2
                     columnSpacing: 10
                     rowSpacing: 10
 
@@ -544,7 +544,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.minimumWidth: 220
+                        Layout.minimumWidth: root.width < 760 ? 0 : 220
                         radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1
@@ -704,8 +704,8 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.preferredWidth: 330
-                        Layout.minimumWidth: 260
+                        Layout.preferredWidth: root.width < 760 ? -1 : 330
+                        Layout.minimumWidth: root.width < 760 ? 0 : 260
                         radius: theme.panelRadius
                         color: theme.surface
                         border.width: 1

@@ -19,6 +19,7 @@
     <file>MemoryPopoutWindow.qml</file>
     <file>CatalogPane.qml</file>
     <file>CatalogSearchDialog.qml</file>
+    <file>UpdateGameDialog.qml</file>
     <file>migaki.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/pt-BR.json</file>

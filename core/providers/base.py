@@ -10,6 +10,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 USER_AGENT = "Migaki/2.5 (Linux desktop catalog; +https://github.com/dzk/migaki-dzk)"
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
@@ -167,6 +168,38 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
+def _decompress_bounded(data: bytes, encoding: str, max_bytes: int, provider: str, status: int) -> bytes:
+    enc = str(encoding or "").strip().lower()
+    if enc not in ("gzip", "x-gzip", "deflate"):
+        return data
+    wbits = 16 + zlib.MAX_WBITS if "gzip" in enc else zlib.MAX_WBITS
+    try:
+        dec = zlib.decompressobj(wbits)
+        out = dec.decompress(data, max_bytes + 1)
+        if len(out) <= max_bytes:
+            tail = dec.flush(max_bytes + 1 - len(out))
+            out += tail
+    except zlib.error:
+        # Some servers emit raw deflate without zlib header.
+        if enc == "deflate":
+            try:
+                dec = zlib.decompressobj(-zlib.MAX_WBITS)
+                out = dec.decompress(data, max_bytes + 1)
+                if len(out) <= max_bytes:
+                    out += dec.flush(max_bytes + 1 - len(out))
+            except zlib.error as exc:
+                raise ProviderError(f"Invalid compressed response: {exc}", provider=provider, status_code=status) from exc
+        else:
+            raise ProviderError("Invalid gzip response.", provider=provider, status_code=status)
+    if len(out) > max_bytes or dec.unconsumed_tail:
+        raise ProviderError(
+            f"Decompressed response exceeded {max_bytes} bytes.",
+            provider=provider,
+            status_code=status,
+        )
+    return out
+
+
 def safe_http_request(
     url: str,
     *,
@@ -184,6 +217,8 @@ def safe_http_request(
     cur_headers = {"User-Agent": USER_AGENT}
     if headers:
         cur_headers.update(headers)
+    if not any(k.lower() == "accept-encoding" for k in cur_headers):
+        cur_headers["Accept-Encoding"] = "gzip, deflate"
     cur_method = method.upper()
     cur_body = body
     initial_origin: tuple[str, str, int] | None = None
@@ -211,6 +246,7 @@ def safe_http_request(
                         provider=provider,
                         status_code=status,
                     )
+                data = _decompress_bounded(data, resp_headers.get("content-encoding", ""), max_bytes, provider, status)
                 if status not in allowed_statuses:
                     raise ProviderError(
                         f"Unexpected HTTP {status}.",

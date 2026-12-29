@@ -46,8 +46,10 @@ _STAGE_RANK = {
     "": 4,
 }
 _RPG_XP_SAVE_RE = re.compile(r"^save.*\.(?:rxdata|rvdata|rvdata2)$", re.IGNORECASE)
-_GENERIC_SAVE_DIRS = ("saves", "Save", "SaveData", "savedata", "save_data")
+_ROOT_SAV_FILE_RE = re.compile(r"^(?:.+\.sav|savedata\.json)$", re.IGNORECASE)
+_GENERIC_SAVE_DIRS = ("saves", "Save", "SaveData", "savedata", "save_data", "UserData")
 _MAX_GENERIC_SAVE_BYTES = 512 * 1024 * 1024
+_MAX_ROOT_SAV_BYTES = 64 * 1024 * 1024
 _SYSTEM_FORBIDDEN_DIRS = frozenset({
     "/", "/home", "/tmp", "/usr", "/var", "/opt", "/mnt", "/media", "/etc", "/root", "/boot", "/proc", "/sys",
 })
@@ -537,9 +539,40 @@ def detect_folder_saves(
     for rel in _GENERIC_SAVE_DIRS:
         _add_dir_location("generic", rel, rel, size_limit=_MAX_GENERIC_SAVE_BYTES)
 
+    # 5. Root-level *.sav / savedata.json files (bounded to 64 MiB total)
+    root_sav_files: list[str] = []
+    root_sav_bytes = 0
+    try:
+        for fn in sorted(os.listdir(old_folder)):
+            if not _ROOT_SAV_FILE_RE.match(fn):
+                continue
+            full = os.path.join(old_folder, fn)
+            if os.path.isfile(full) and not os.path.islink(full):
+                sz = os.path.getsize(full)
+                if root_sav_bytes + sz <= _MAX_ROOT_SAV_BYTES:
+                    root_sav_files.append(fn)
+                    root_sav_bytes += sz
+    except OSError:
+        pass
+    if root_sav_files:
+        locations.append({
+            "kind": "root_sav",
+            "rel_src": "",
+            "rel_dst": "",
+            "files": root_sav_files,
+            "count": len(root_sav_files),
+        })
+        total_files += len(root_sav_files)
+        total_bytes += root_sav_bytes
+
     summary_parts = []
     for loc in locations:
-        label = loc["rel_src"] or "Save*.*"
+        if loc["rel_src"]:
+            label = loc["rel_src"]
+        elif loc["kind"] == "root_sav":
+            label = "*.sav"
+        else:
+            label = "Save*.*"
         n = loc["count"]
         summary_parts.append(f"{label} ({n} {'file' if n == 1 else 'files'})")
 

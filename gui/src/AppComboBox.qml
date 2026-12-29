@@ -48,7 +48,7 @@ Item {
     readonly property string currentText: textForIndex(currentIndex)
     readonly property string effectiveDisplayText: displayText.length > 0 ? displayText : (currentText.length > 0 ? currentText : placeholderText)
 
-    implicitWidth: 180
+    implicitWidth: 120
     implicitHeight: 34
     opacity: enabled ? 1.0 : 0.45
     activeFocusOnTab: true

@@ -8,7 +8,8 @@ Item {
 
     property var curGame: backend.selectedGame || ({})
     property var cat: curGame.catalog || ({})
-    property bool narrow: width < 680
+    property bool narrow: width < 840
+    readonly property bool compactCard: (narrow ? catCol.width : Math.max(0, (catCol.width - 14) / 2)) < 380
     property string tagDraft: ""
     property string sourceRefDraft: ""
     property string sourceProviderDraft: "auto"
@@ -25,6 +26,7 @@ Item {
 
     signal openSearchRequested(string initialQuery)
     signal archiveRequested()
+    signal openUpdateRequested()
 
     readonly property bool isArchived: Boolean(cat && cat.archived === "1")
     readonly property bool updateAvailable: Boolean(cat && cat.update_available)
@@ -242,12 +244,15 @@ Item {
                 // =========================================================
                 Rectangle {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: pane.narrow ? -1 : 1
                     Layout.alignment: Qt.AlignTop
                     implicitHeight: personalCol.implicitHeight + 28
                     radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
+                    clip: true
 
                     ColumnLayout {
                         id: personalCol
@@ -267,8 +272,11 @@ Item {
                         // My Status
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 4
                             Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: qsTr("My Status")
                                 font.pixelSize: theme.textSize - 2
                                 color: theme.muted
@@ -276,6 +284,7 @@ Item {
                             AppComboBox {
                                 objectName: "catalogUserStatusCombo"
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 implicitHeight: 34
                                 fontSize: theme.textSize - 1
                                 accessibleLabel: qsTr("My Status")
@@ -304,8 +313,9 @@ Item {
                         }
 
                         // Favorite + Rating
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 12
 
                             RowLayout {
@@ -324,8 +334,6 @@ Item {
                                     }
                                 }
                             }
-
-                            Item { Layout.fillWidth: true }
 
                             Row {
                                 spacing: 2
@@ -449,10 +457,12 @@ Item {
                             }
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 spacing: 6
                                 AppTextField {
                                     objectName: "catalogTagInput"
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     implicitHeight: 32
                                     accessibleLabel: qsTr("Add tag")
                                     placeholderText: qsTr("Add tag…")
@@ -553,12 +563,15 @@ Item {
                 // =========================================================
                 Rectangle {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: pane.narrow ? -1 : 1
                     Layout.alignment: Qt.AlignTop
                     implicitHeight: sheetCol.implicitHeight + 28
                     radius: theme.panelRadius
                     color: theme.surface
                     border.width: 1
                     border.color: theme.border
+                    clip: true
 
                     ColumnLayout {
                         id: sheetCol
@@ -569,20 +582,43 @@ Item {
                         spacing: 12
 
                         Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: qsTr("Game Sheet")
                             font.pixelSize: theme.textSize + 1
                             font.weight: Font.DemiBold
                             color: theme.foreground
                         }
 
-                        // Cover preview + actions
-                        RowLayout {
+                        // Cover preview (uncropped, aspect-adaptive) + actions
+                        GridLayout {
+                            id: coverSection
                             Layout.fillWidth: true
-                            spacing: 12
+                            Layout.minimumWidth: 0
+                            readonly property bool hasCover: Boolean(pane.cat.coverUrl && pane.cat.coverUrl.length > 0)
+                            readonly property real coverRatio: (coverImg.status === Image.Ready && coverImg.implicitHeight > 0)
+                                                               ? (coverImg.implicitWidth / coverImg.implicitHeight)
+                                                               : 1.777
+                            readonly property bool coverIsPortrait: hasCover && coverImg.status === Image.Ready && coverRatio < 1.15
+                            readonly property bool coverSideBySide: coverIsPortrait && !pane.compactCard
+                            columns: coverSideBySide ? 2 : 1
+                            columnSpacing: 12
+                            rowSpacing: 10
 
                             Rectangle {
-                                Layout.preferredWidth: 88
-                                Layout.preferredHeight: 112
+                                id: coverFrame
+                                objectName: "catalogCoverFrame"
+                                Layout.fillWidth: !coverSection.coverSideBySide
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: coverSection.coverSideBySide
+                                                       ? Math.round(Math.max(116, Math.min(190, 190 * coverSection.coverRatio)))
+                                                       : -1
+                                Layout.preferredHeight: coverSection.coverSideBySide
+                                                        ? 190
+                                                        : (coverSection.hasCover
+                                                           ? Math.round(Math.max(110, Math.min(280, Math.max(200, width) / Math.max(0.65, coverSection.coverRatio))))
+                                                           : 108)
+                                Layout.alignment: coverSection.coverSideBySide ? Qt.AlignTop : Qt.AlignHCenter
                                 radius: theme.controlRadius
                                 color: theme.surfaceRecessed
                                 border.width: 1
@@ -590,11 +626,12 @@ Item {
                                 clip: true
 
                                 Image {
+                                    id: coverImg
+                                    objectName: "catalogCoverImage"
                                     anchors.fill: parent
                                     source: pane.visible ? (pane.cat.coverUrl || "") : ""
-                                    sourceSize.width: 176
-                                    sourceSize.height: 224
-                                    fillMode: Image.PreserveAspectCrop
+                                    sourceSize.width: 1024
+                                    fillMode: Image.PreserveAspectFit
                                     asynchronous: true
                                     cache: true
                                     smooth: true
@@ -603,34 +640,51 @@ Item {
                                 }
                                 AppIcon {
                                     anchors.centerIn: parent
-                                    visible: !(pane.cat.coverUrl && pane.cat.coverUrl.length > 0)
+                                    visible: !coverSection.hasCover
                                     name: "image"
-                                    size: 24
+                                    size: 28
                                     color: theme.muted
                                 }
                             }
 
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                Layout.minimumWidth: 0
+                                Layout.alignment: coverSection.coverSideBySide ? Qt.AlignVCenter : Qt.AlignLeft
+                                spacing: 8
                                 Label {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: pane.prefTitleDraft.length > 0 ? pane.prefTitleDraft : (pane.curGame.name || "")
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
                                     elide: Text.ElideRight
                                     font.pixelSize: theme.textSize
                                     font.weight: Font.DemiBold
                                     color: theme.foreground
                                 }
-                                AppButton {
-                                    iconName: "image"
-                                    text: qsTr("Choose Cover…")
-                                    onClicked: backend.browseCatalogCover()
-                                }
-                                AppButton {
-                                    iconName: "bookmark"
-                                    enabled: Boolean(pane.cat.coverUrl && pane.cat.coverUrl.length > 0)
-                                    text: qsTr("Use as Icon")
-                                    onClicked: backend.promoteCoverToIcon("")
+                                Flow {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 6
+                                    AppButton {
+                                        iconName: "image"
+                                        text: qsTr("Choose Cover…")
+                                        onClicked: backend.browseCatalogCover()
+                                    }
+                                    AppButton {
+                                        iconName: "bookmark"
+                                        enabled: coverSection.hasCover
+                                        text: qsTr("Use as Icon")
+                                        onClicked: backend.promoteCoverToIcon("")
+                                    }
+                                    AppButton {
+                                        objectName: "catalogInstallUpdateBtn"
+                                        iconName: "download"
+                                        enabled: Boolean(pane.curGame.gid)
+                                        text: pane.isArchived ? qsTr("Install…") : qsTr("Update…")
+                                        onClicked: pane.openUpdateRequested()
+                                    }
                                 }
                             }
                         }
@@ -638,8 +692,11 @@ Item {
                         // Dev Status
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 4
                             Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: qsTr("Game Status")
                                 font.pixelSize: theme.textSize - 2
                                 color: theme.muted
@@ -647,6 +704,7 @@ Item {
                             AppComboBox {
                                 objectName: "catalogDevStatusCombo"
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 implicitHeight: 34
                                 fontSize: theme.textSize - 1
                                 accessibleLabel: qsTr("Game Status")
@@ -675,49 +733,62 @@ Item {
                         // Versions
                         GridLayout {
                             Layout.fillWidth: true
-                            columns: 2
+                            Layout.minimumWidth: 0
+                            columns: pane.compactCard ? 1 : 2
                             columnSpacing: 8
-                            rowSpacing: 4
+                            rowSpacing: 8
 
-                            Label { text: qsTr("Installed Version"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                            Label { text: qsTr("Latest Version"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-
-                            AppTextField {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                accessibleLabel: qsTr("Installed Version")
-                                placeholderText: "v1.0"
-                                text: pane.instVerDraft
-                                onTextEdited: pane.instVerDraft = text
-                                onEditingFinished: {
-                                    const v = pane.instVerDraft.trim()
-                                    if (v !== (pane.cat.installed_version || ""))
-                                        backend.updateCatalogField("installed_version", v)
+                                Layout.minimumWidth: 0
+                                spacing: 4
+                                Label { text: qsTr("Installed Version"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: 32
+                                    accessibleLabel: qsTr("Installed Version")
+                                    placeholderText: "v1.0"
+                                    text: pane.instVerDraft
+                                    onTextEdited: pane.instVerDraft = text
+                                    onEditingFinished: {
+                                        const v = pane.instVerDraft.trim()
+                                        if (v !== (pane.cat.installed_version || ""))
+                                            backend.updateCatalogField("installed_version", v)
+                                    }
                                 }
                             }
-                            AppTextField {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                accessibleLabel: qsTr("Latest Version")
-                                placeholderText: "v1.1"
-                                text: pane.latVerDraft
-                                onTextEdited: pane.latVerDraft = text
-                                onEditingFinished: {
-                                    const v = pane.latVerDraft.trim()
-                                    if (v !== (pane.cat.latest_version || ""))
-                                        backend.updateCatalogField("latest_version", v)
+                                Layout.minimumWidth: 0
+                                spacing: 4
+                                Label { text: qsTr("Latest Version"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: 32
+                                    accessibleLabel: qsTr("Latest Version")
+                                    placeholderText: "v1.1"
+                                    text: pane.latVerDraft
+                                    onTextEdited: pane.latVerDraft = text
+                                    onEditingFinished: {
+                                        const v = pane.latVerDraft.trim()
+                                        if (v !== (pane.cat.latest_version || ""))
+                                            backend.updateCatalogField("latest_version", v)
+                                    }
                                 }
                             }
                         }
 
-                        RowLayout {
+                        Flow {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             visible: pane.updateAvailable
                             spacing: 8
                             Rectangle {
                                 implicitWidth: updLbl.implicitWidth + 14
-                                implicitHeight: 22
-                                radius: 11
+                                implicitHeight: 24
+                                radius: 12
                                 color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.16)
                                 border.width: 1
                                 border.color: Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.5)
@@ -730,7 +801,14 @@ Item {
                                     color: theme.warning
                                 }
                             }
-                            Item { Layout.fillWidth: true }
+                            AppButton {
+                                objectName: "catalogUpdateBtn"
+                                primary: true
+                                compact: true
+                                iconName: "download"
+                                text: qsTr("Update…")
+                                onClicked: pane.openUpdateRequested()
+                            }
                             AppButton {
                                 objectName: "catalogIgnoreUpdateBtn"
                                 compact: true
@@ -747,10 +825,12 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             visible: pane.updateIgnored
                             spacing: 8
                             Label {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: qsTr("Ignored: %1").arg(pane.cat.ignored_version || "")
                                 elide: Text.ElideRight
                                 font.pixelSize: theme.textSize - 2
@@ -766,53 +846,77 @@ Item {
                         }
 
                         // Developer + Dates
-                        GridLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            columns: 2
-                            columnSpacing: 8
-                            rowSpacing: 4
+                            Layout.minimumWidth: 0
+                            spacing: 8
 
-                            Label { Layout.columnSpan: 2; text: qsTr("Developer"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                            AppTextField {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                Layout.columnSpan: 2
-                                implicitHeight: 32
-                                accessibleLabel: qsTr("Developer")
-                                text: pane.devDraft
-                                onTextEdited: pane.devDraft = text
-                                onEditingFinished: {
-                                    const v = pane.devDraft.trim()
-                                    if (v !== (pane.cat.developer || ""))
-                                        backend.updateCatalogField("developer", v)
+                                Layout.minimumWidth: 0
+                                spacing: 4
+                                Label { text: qsTr("Developer"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    implicitHeight: 32
+                                    accessibleLabel: qsTr("Developer")
+                                    text: pane.devDraft
+                                    onTextEdited: pane.devDraft = text
+                                    onEditingFinished: {
+                                        const v = pane.devDraft.trim()
+                                        if (v !== (pane.cat.developer || ""))
+                                            backend.updateCatalogField("developer", v)
+                                    }
                                 }
                             }
 
-                            Label { text: qsTr("Release Date"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                            Label { text: qsTr("Updated Date"); font.pixelSize: theme.textSize - 2; color: theme.muted }
-                            AppTextField {
+                            GridLayout {
                                 Layout.fillWidth: true
-                                implicitHeight: 32
-                                accessibleLabel: qsTr("Release Date")
-                                placeholderText: "YYYY-MM-DD"
-                                text: pane.relDateDraft
-                                onTextEdited: pane.relDateDraft = text
-                                onEditingFinished: {
-                                    const v = pane.relDateDraft.trim()
-                                    if (v !== (pane.cat.release_date || ""))
-                                        backend.updateCatalogField("release_date", v)
+                                Layout.minimumWidth: 0
+                                columns: pane.compactCard ? 1 : 2
+                                columnSpacing: 8
+                                rowSpacing: 8
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 4
+                                    Label { text: qsTr("Release Date"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                                    AppTextField {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        implicitHeight: 32
+                                        accessibleLabel: qsTr("Release Date")
+                                        placeholderText: "YYYY-MM-DD"
+                                        text: pane.relDateDraft
+                                        onTextEdited: pane.relDateDraft = text
+                                        onEditingFinished: {
+                                            const v = pane.relDateDraft.trim()
+                                            if (v !== (pane.cat.release_date || ""))
+                                                backend.updateCatalogField("release_date", v)
+                                        }
+                                    }
                                 }
-                            }
-                            AppTextField {
-                                Layout.fillWidth: true
-                                implicitHeight: 32
-                                accessibleLabel: qsTr("Updated Date")
-                                placeholderText: "YYYY-MM-DD"
-                                text: pane.updDateDraft
-                                onTextEdited: pane.updDateDraft = text
-                                onEditingFinished: {
-                                    const v = pane.updDateDraft.trim()
-                                    if (v !== (pane.cat.updated_date || ""))
-                                        backend.updateCatalogField("updated_date", v)
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 4
+                                    Label { text: qsTr("Updated Date"); font.pixelSize: theme.textSize - 2; color: theme.muted }
+                                    AppTextField {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        implicitHeight: 32
+                                        accessibleLabel: qsTr("Updated Date")
+                                        placeholderText: "YYYY-MM-DD"
+                                        text: pane.updDateDraft
+                                        onTextEdited: pane.updDateDraft = text
+                                        onEditingFinished: {
+                                            const v = pane.updDateDraft.trim()
+                                            if (v !== (pane.cat.updated_date || ""))
+                                                backend.updateCatalogField("updated_date", v)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -867,11 +971,13 @@ Item {
             // =========================================================
             Rectangle {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 implicitHeight: srcCol.implicitHeight + 28
                 radius: theme.panelRadius
                 color: theme.surface
                 border.width: 1
                 border.color: theme.border
+                clip: true
 
                 ColumnLayout {
                     id: srcCol
@@ -901,77 +1007,99 @@ Item {
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             implicitHeight: sRow.implicitHeight + 14
                             radius: theme.controlRadius
                             color: theme.surfaceRecessed
                             border.width: 1
                             border.color: theme.borderSubtle
+                            clip: true
 
-                            RowLayout {
+                            GridLayout {
                                 id: sRow
-                                anchors.fill: parent
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
                                 anchors.margins: 7
-                                spacing: 8
+                                columns: pane.width < 520 ? 1 : 2
+                                columnSpacing: 8
+                                rowSpacing: 6
 
-                                Rectangle {
-                                    implicitWidth: provLbl.implicitWidth + 12
-                                    implicitHeight: 20
-                                    radius: 4
-                                    color: theme.surfaceElevated
-                                    border.width: 1
-                                    border.color: theme.borderStrong
-                                    Label {
-                                        id: provLbl
-                                        anchors.centerIn: parent
-                                        text: pane.providerLabel(modelData.provider || "manual")
-                                        font.pixelSize: Math.max(10, theme.textSize - 3)
-                                        font.weight: Font.DemiBold
-                                        color: theme.accent
-                                    }
-                                }
-
-                                Label {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: {
-                                        const t = modelData.title || modelData.id || modelData.url || ""
-                                        const v = modelData.version ? (" · " + modelData.version) : ""
-                                        const d = (modelData.dev_status && modelData.dev_status !== "unknown")
-                                                  ? (" · " + pane.devStatusLabel(modelData.dev_status))
-                                                  : ""
-                                        return t + v + d
+                                    Layout.minimumWidth: 0
+                                    spacing: 8
+
+                                    Rectangle {
+                                        implicitWidth: provLbl.implicitWidth + 12
+                                        implicitHeight: 20
+                                        radius: 4
+                                        color: theme.surfaceElevated
+                                        border.width: 1
+                                        border.color: theme.borderStrong
+                                        Label {
+                                            id: provLbl
+                                            anchors.centerIn: parent
+                                            text: pane.providerLabel(modelData.provider || "manual")
+                                            font.pixelSize: Math.max(10, theme.textSize - 3)
+                                            font.weight: Font.DemiBold
+                                            color: theme.accent
+                                        }
                                     }
-                                    elide: Text.ElideMiddle
-                                    font.pixelSize: theme.textSize - 2
-                                    color: theme.foreground
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        text: {
+                                            const t = modelData.title || modelData.id || modelData.url || ""
+                                            const v = modelData.version ? (" · " + modelData.version) : ""
+                                            const d = (modelData.dev_status && modelData.dev_status !== "unknown")
+                                                      ? (" · " + pane.devStatusLabel(modelData.dev_status))
+                                                      : ""
+                                            return t + v + d
+                                        }
+                                        elide: Text.ElideMiddle
+                                        font.pixelSize: theme.textSize - 2
+                                        color: theme.foreground
+                                    }
                                 }
 
-                                AppButton {
-                                    compact: true
-                                    visible: /^https?:\/\//i.test(String(modelData.url || ""))
-                                    iconName: "external-link"
-                                    text: qsTr("Open")
-                                    onClicked: {
-                                        const u = String(modelData.url || "")
-                                        if (/^https?:\/\//i.test(u))
-                                            Qt.openUrlExternally(u)
+                                Flow {
+                                    Layout.fillWidth: pane.width < 520
+                                    spacing: 6
+                                    AppButton {
+                                        compact: true
+                                        visible: /^https?:\/\//i.test(String(modelData.url || ""))
+                                        iconName: "external-link"
+                                        text: qsTr("Open")
+                                        onClicked: {
+                                            const u = String(modelData.url || "")
+                                            if (/^https?:\/\//i.test(u))
+                                                Qt.openUrlExternally(u)
+                                        }
                                     }
-                                }
-                                AppButton {
-                                    compact: true
-                                    ghost: true
-                                    iconName: "trash"
-                                    text: qsTr("Remove")
-                                    onClicked: backend.removeCatalogSource(index)
+                                    AppButton {
+                                        compact: true
+                                        ghost: true
+                                        iconName: "trash"
+                                        text: qsTr("Remove")
+                                        onClicked: backend.removeCatalogSource(index)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 6
+                        Layout.minimumWidth: 0
+                        columns: pane.width < 500 ? 1 : 3
+                        columnSpacing: 6
+                        rowSpacing: 6
                         AppComboBox {
-                            Layout.preferredWidth: 118
+                            Layout.fillWidth: pane.width < 500
+                            Layout.preferredWidth: pane.width < 500 ? -1 : 118
+                            Layout.minimumWidth: 0
                             implicitHeight: 32
                             fontSize: theme.textSize - 2
                             accessibleLabel: qsTr("Provider")
@@ -994,6 +1122,7 @@ Item {
                         }
                         AppTextField {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             implicitHeight: 32
                             accessibleLabel: qsTr("URL or ID")
                             placeholderText: qsTr("Paste URL or ID (e.g. f95zone thread, v17, RJ01014447)")

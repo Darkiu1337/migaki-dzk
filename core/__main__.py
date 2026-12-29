@@ -542,6 +542,7 @@ _NET_SUBCOMMANDS = frozenset({
     "catalog-check-updates",
     "catalog-auto-enrich",
     "provider-auth-test",
+    "f95-downloads",
 })
 
 
@@ -809,6 +810,77 @@ def _provider_auth_test(args):
         return _fail(str(exc))
     _jprint(res)
     return 0
+
+
+def _f95_downloads(args):
+    from . import f95_downloads
+    res = f95_downloads.fetch_f95_thread_downloads(args.ref, force=bool(getattr(args, "force", False)))
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _cascade_downloads(args):
+    from . import downloader
+    res = downloader.list_cascade_downloads(downloads_dir=args.downloads_dir or "")
+    _jprint(res)
+    return 0
+
+
+def _update_preview(args):
+    from . import updater
+    res = updater.update_preview(args.gid)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _update_install(args):
+    from . import updater
+    import signal
+    import threading
+    stream = bool(getattr(args, "stream", False))
+    cancel_evt = threading.Event()
+
+    def _on_term(_sig, _frame):
+        cancel_evt.set()
+
+    prev_term = None
+    prev_int = None
+    if stream:
+        prev_term = signal.signal(signal.SIGTERM, _on_term)
+        prev_int = signal.signal(signal.SIGINT, _on_term)
+
+    def _emit_cb(payload: dict) -> None:
+        if stream:
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+    try:
+        res = updater.install_game_update(
+            args.gid,
+            install_dir=args.install_dir or "",
+            url=args.url or "",
+            archive_path=args.archive or "",
+            new_version=args.version or "",
+            password=args.password or "",
+            migrate_saves=not bool(args.no_migrate_saves),
+            remove_old=not bool(args.keep_old),
+            delete_archive=bool(args.delete_archive),
+            download_backend=args.backend or "auto",
+            progress_cb=_emit_cb if stream else None,
+            cancel_event=cancel_evt,
+        )
+    finally:
+        if stream:
+            if prev_term is not None:
+                signal.signal(signal.SIGTERM, prev_term)
+            if prev_int is not None:
+                signal.signal(signal.SIGINT, prev_int)
+
+    if stream:
+        if not res.get("ok"):
+            print(json.dumps(res, ensure_ascii=False), flush=True)
+    else:
+        _jprint(res)
+    return 0 if res.get("ok") else 1
 
 
 def _worker(_args):
@@ -1147,6 +1219,33 @@ def build_parser():
     p = sub.add_parser("provider-auth-test")
     p.add_argument("provider")
     p.set_defaults(fn=_provider_auth_test)
+
+    p = sub.add_parser("f95-downloads")
+    p.add_argument("ref")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=_f95_downloads)
+
+    p = sub.add_parser("cascade-downloads")
+    p.add_argument("--downloads-dir", default="")
+    p.set_defaults(fn=_cascade_downloads)
+
+    p = sub.add_parser("update-preview")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_update_preview)
+
+    p = sub.add_parser("update-install")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--url", default="")
+    p.add_argument("--archive", default="")
+    p.add_argument("--install-dir", default="")
+    p.add_argument("--version", default="")
+    p.add_argument("--password", default="")
+    p.add_argument("--no-migrate-saves", action="store_true")
+    p.add_argument("--keep-old", action="store_true")
+    p.add_argument("--delete-archive", action="store_true")
+    p.add_argument("--backend", choices=("auto", "builtin", "cascade"), default="auto")
+    p.add_argument("--stream", action="store_true")
+    p.set_defaults(fn=_update_install)
 
     p = sub.add_parser("worker")
     p.set_defaults(fn=_worker)
