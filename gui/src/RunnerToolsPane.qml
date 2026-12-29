@@ -25,6 +25,20 @@ ColumnLayout {
     readonly property var saveSnaps: saves.snapshots ? saves.snapshots : []
     readonly property var pfxInfo: backend.prefixInfo || ({})
 
+    function syncOverrideFields() {
+        const envVal = (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
+        const argsVal = (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
+        const gsVal = (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
+        if (protonLaunchEnvField) protonLaunchEnvField.text = envVal
+        if (protonLaunchArgsField) protonLaunchArgsField.text = argsVal
+        if (nativeLaunchEnvField) nativeLaunchEnvField.text = envVal
+        if (nativeLaunchArgsField) nativeLaunchArgsField.text = argsVal
+        if (gamescopeArgsField) gamescopeArgsField.text = gsVal
+    }
+
+    onGameChanged: syncOverrideFields()
+    Component.onCompleted: syncOverrideFields()
+
     function formatBytes(b) {
         const n = Number(b || 0)
         if (!isFinite(n) || n <= 0) return "0 B"
@@ -1160,15 +1174,7 @@ ColumnLayout {
                         onClicked: backend.openPrefixFolder()
                     }
                 }
-            }
 
-            // Proton Version override (E1)
-            GridLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                columns: root.width < 460 ? 1 : 2
-                columnSpacing: 10
-                rowSpacing: 6
                 Label {
                     text: qsTr("Proton Version")
                     font.pixelSize: theme.textSize - 1
@@ -1333,8 +1339,10 @@ ColumnLayout {
                             selectedTextColor: theme.accentForeground
                             text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
                             onActiveFocusChanged: {
-                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || ""))
-                                    backend.updateField("launch_env", text)
+                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
+                                    if (!backend.updateField("launch_env", text))
+                                        text = String((root.game && root.game.launch_env) || "")
+                                }
                             }
                         }
                     }
@@ -1356,6 +1364,7 @@ ColumnLayout {
                     color: theme.foreground
                 }
                 AppTextField {
+                    id: protonLaunchArgsField
                     objectName: "protonLaunchArgsField"
                     Layout.fillWidth: true
                     implicitHeight: 34
@@ -1365,8 +1374,10 @@ ColumnLayout {
                     placeholderText: "-windowed --skip-intro"
                     text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
                     onEditingFinished: {
-                        if (text !== String((root.game && root.game.launch_args) || ""))
-                            backend.updateField("launch_args", text)
+                        if (text !== String((root.game && root.game.launch_args) || "")) {
+                            if (!backend.updateField("launch_args", text))
+                                text = String((root.game && root.game.launch_args) || "")
+                        }
                     }
                 }
             }
@@ -1542,8 +1553,10 @@ ColumnLayout {
                             selectedTextColor: theme.accentForeground
                             text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
                             onActiveFocusChanged: {
-                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || ""))
-                                    backend.updateField("launch_env", text)
+                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
+                                    if (!backend.updateField("launch_env", text))
+                                        text = String((root.game && root.game.launch_env) || "")
+                                }
                             }
                         }
                     }
@@ -1565,6 +1578,7 @@ ColumnLayout {
                     color: theme.foreground
                 }
                 AppTextField {
+                    id: nativeLaunchArgsField
                     objectName: "nativeLaunchArgsField"
                     Layout.fillWidth: true
                     implicitHeight: 34
@@ -1574,8 +1588,10 @@ ColumnLayout {
                     placeholderText: "-windowed --skip-intro"
                     text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
                     onEditingFinished: {
-                        if (text !== String((root.game && root.game.launch_args) || ""))
-                            backend.updateField("launch_args", text)
+                        if (text !== String((root.game && root.game.launch_args) || "")) {
+                            if (!backend.updateField("launch_args", text))
+                                text = String((root.game && root.game.launch_args) || "")
+                        }
                     }
                 }
             }
@@ -1649,6 +1665,7 @@ ColumnLayout {
                     color: theme.foreground
                 }
                 AppTextField {
+                    id: gamescopeArgsField
                     objectName: "gamescopeArgsField"
                     Layout.fillWidth: true
                     implicitHeight: 34
@@ -1659,8 +1676,10 @@ ColumnLayout {
                     enabled: root.upscaleOn
                     text: (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
                     onEditingFinished: {
-                        if (text.trim() !== String((root.game && root.game.gamescope_args) || "").trim())
-                            backend.setGamescopeArgs(text)
+                        if (text.trim() !== String((root.game && root.game.gamescope_args) || "").trim()) {
+                            if (!backend.setGamescopeArgs(text))
+                                text = String((root.game && root.game.gamescope_args) || "")
+                        }
                     }
                 }
             }

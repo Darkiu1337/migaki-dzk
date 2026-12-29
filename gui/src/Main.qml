@@ -216,7 +216,7 @@ ApplicationWindow {
                                 implicitHeight: 34
                                 searchStyle: true
                                 showClear: true
-                                placeholderText: qsTr("Search library… (/)")
+                                placeholderText: sidebarPanel.width < 200 ? qsTr("Search…") : qsTr("Search library… (/)")
                                 text: backend.searchQuery
                                 onTextEdited: {
                                     if (text.length === 0) {
@@ -260,9 +260,9 @@ ApplicationWindow {
                                 spacing: 1
                                 Repeater {
                                     model: [
-                                        { val: "all", lbl: qsTr("All") },
-                                        { val: "installed", lbl: qsTr("Installed") },
-                                        { val: "archived", lbl: qsTr("Archived") }
+                                        { val: "all", lbl: qsTr("All"), shortLbl: qsTr("All") },
+                                        { val: "installed", lbl: qsTr("Installed"), shortLbl: qsTr("Inst.") },
+                                        { val: "archived", lbl: qsTr("Archived"), shortLbl: qsTr("Arch.") }
                                     ]
                                     Rectangle {
                                         required property var modelData
@@ -273,12 +273,15 @@ ApplicationWindow {
                                         color: act ? theme.surfaceElevated : (avHov.hovered ? theme.surfaceHover : "transparent")
                                         border.width: act ? 1 : 0
                                         border.color: theme.borderStrong
+                                        ToolTip.visible: avHov.hovered && sidebarPanel.width < 205
+                                        ToolTip.delay: 300
+                                        ToolTip.text: modelData.lbl
                                         Label {
                                             anchors.centerIn: parent
                                             width: parent.width - 2
                                             horizontalAlignment: Text.AlignHCenter
                                             elide: Text.ElideRight
-                                            text: modelData.lbl
+                                            text: sidebarPanel.width < 205 ? modelData.shortLbl : modelData.lbl
                                             font.pixelSize: Math.max(9.5, theme.textSize - 3.5)
                                             font.weight: act ? Font.DemiBold : Font.Medium
                                             color: act ? theme.foreground : theme.muted
@@ -1303,112 +1306,174 @@ ApplicationWindow {
                                 }
 
                                 // --- Recessed Segmented Tab Strip (horizontally scrollable when narrow) ---
-                                Flickable {
-                                    id: tabStripFlick
+                                Item {
+                                    id: tabStripWrap
                                     Layout.fillWidth: true
                                     Layout.leftMargin: detailPane.width < 560 ? 14 : 20
                                     Layout.rightMargin: detailPane.width < 560 ? 14 : 20
                                     Layout.bottomMargin: 10
                                     implicitHeight: 34
                                     height: 34
-                                    contentWidth: tabTrack.implicitWidth
-                                    contentHeight: height
-                                    clip: true
-                                    interactive: contentWidth > width
-                                    boundsBehavior: Flickable.StopAtBounds
 
-                                    Rectangle {
-                                        id: tabTrack
-                                        implicitWidth: tabRow.implicitWidth + 6
-                                        width: implicitWidth
-                                        height: 34
-                                        radius: theme.controlRadius
-                                        color: theme.surfaceRecessed
-                                        border.width: 1
-                                        border.color: theme.borderSubtle
+                                    Flickable {
+                                        id: tabStripFlick
+                                        anchors.fill: parent
+                                        contentWidth: tabTrack.implicitWidth
+                                        contentHeight: height
+                                        clip: true
+                                        interactive: contentWidth > width
+                                        boundsBehavior: Flickable.StopAtBounds
 
-                                        Row {
-                                            id: tabRow
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            x: 3
-                                            spacing: 2
+                                        Rectangle {
+                                            id: tabTrack
+                                            implicitWidth: tabRow.implicitWidth + 6
+                                            width: implicitWidth
+                                            height: 34
+                                            radius: theme.controlRadius
+                                            color: theme.surfaceRecessed
+                                            border.width: 1
+                                            border.color: theme.borderSubtle
 
-                                            Repeater {
-                                                model: [
-                                                    { idx: 0, title: qsTr("Shaders & Upscale") },
-                                                    { idx: 1, title: qsTr("Runner Tools") },
-                                                    { idx: 2, title: qsTr("System") },
-                                                    { idx: 3, title: qsTr("Logs & Command") },
-                                                    { idx: 4, title: qsTr("Memory") },
-                                                    { idx: 5, title: qsTr("Catalog") }
-                                                ]
-                                                Item {
-                                                    objectName: "detailTab_" + modelData.idx
-                                                    required property var modelData
-                                                    readonly property bool active: win.activeTab === modelData.idx
-                                                    width: tabLbl.implicitWidth + (heroCol.compactTabs ? 16 : 22)
-                                                    height: 28
-                                                    activeFocusOnTab: true
-                                                    Accessible.role: Accessible.PageTab
-                                                    Accessible.name: modelData.title
-                                                    Accessible.selected: active
-                                                    Accessible.focusable: true
-                                                    Keys.onReturnPressed: function(event) {
-                                                        win.activeTab = modelData.idx
-                                                        event.accepted = true
-                                                    }
-                                                    Keys.onEnterPressed: function(event) {
-                                                        win.activeTab = modelData.idx
-                                                        event.accepted = true
-                                                    }
-                                                    Keys.onSpacePressed: function(event) {
-                                                        win.activeTab = modelData.idx
-                                                        event.accepted = true
-                                                    }
+                                            Row {
+                                                id: tabRow
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                x: 3
+                                                spacing: 2
 
-                                                    Rectangle {
-                                                        anchors.fill: parent
-                                                        radius: Math.max(4, theme.controlRadius - 2)
-                                                        color: active
-                                                               ? theme.surfaceElevated
-                                                               : (tabHover.hovered ? theme.surfaceHover
-                                                                                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
-                                                        border.width: activeFocus ? 2 : (active ? 1 : 0)
-                                                        border.color: activeFocus ? theme.accent : theme.borderStrong
+                                                Repeater {
+                                                    model: [
+                                                        { idx: 0, title: qsTr("Shaders & Upscale") },
+                                                        { idx: 1, title: qsTr("Runner Tools") },
+                                                        { idx: 2, title: qsTr("System") },
+                                                        { idx: 3, title: qsTr("Logs & Command") },
+                                                        { idx: 4, title: qsTr("Memory") },
+                                                        { idx: 5, title: qsTr("Catalog") }
+                                                    ]
+                                                    Item {
+                                                        objectName: "detailTab_" + modelData.idx
+                                                        required property var modelData
+                                                        readonly property bool active: win.activeTab === modelData.idx
+                                                        width: tabLbl.implicitWidth + (heroCol.compactTabs ? 16 : 22)
+                                                        height: 28
+                                                        activeFocusOnTab: true
+                                                        Accessible.role: Accessible.PageTab
+                                                        Accessible.name: modelData.title
+                                                        Accessible.selected: active
+                                                        Accessible.focusable: true
+                                                        Keys.onReturnPressed: function(event) {
+                                                            win.activeTab = modelData.idx
+                                                            event.accepted = true
+                                                        }
+                                                        Keys.onEnterPressed: function(event) {
+                                                            win.activeTab = modelData.idx
+                                                            event.accepted = true
+                                                        }
+                                                        Keys.onSpacePressed: function(event) {
+                                                            win.activeTab = modelData.idx
+                                                            event.accepted = true
+                                                        }
 
                                                         Rectangle {
-                                                            visible: active
-                                                            anchors.horizontalCenter: parent.horizontalCenter
-                                                            anchors.bottom: parent.bottom
-                                                            anchors.bottomMargin: 2
-                                                            width: Math.max(14, parent.width - 20)
-                                                            height: 2
-                                                            radius: 1
-                                                            color: theme.accent
+                                                            anchors.fill: parent
+                                                            radius: Math.max(4, theme.controlRadius - 2)
+                                                            color: active
+                                                                   ? theme.surfaceElevated
+                                                                   : (tabHover.hovered ? theme.surfaceHover
+                                                                                       : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0))
+                                                            border.width: activeFocus ? 2 : (active ? 1 : 0)
+                                                            border.color: activeFocus ? theme.accent : theme.borderStrong
+
+                                                            Rectangle {
+                                                                visible: active
+                                                                anchors.horizontalCenter: parent.horizontalCenter
+                                                                anchors.bottom: parent.bottom
+                                                                anchors.bottomMargin: 2
+                                                                width: Math.max(14, parent.width - 20)
+                                                                height: 2
+                                                                radius: 1
+                                                                color: theme.accent
+                                                            }
                                                         }
-                                                    }
 
-                                                    Label {
-                                                        id: tabLbl
-                                                        anchors.centerIn: parent
-                                                        anchors.verticalCenterOffset: active ? -1 : 0
-                                                        text: modelData.title
-                                                        font.pixelSize: heroCol.compactTabs ? (theme.textSize - 2) : (theme.textSize - 1)
-                                                        font.weight: active ? Font.DemiBold : Font.Medium
-                                                        color: active ? theme.foreground : (tabHover.hovered ? theme.foreground : theme.textSecondary)
-                                                    }
+                                                        Label {
+                                                            id: tabLbl
+                                                            anchors.centerIn: parent
+                                                            anchors.verticalCenterOffset: active ? -1 : 0
+                                                            text: modelData.title
+                                                            font.pixelSize: heroCol.compactTabs ? (theme.textSize - 2) : (theme.textSize - 1)
+                                                            font.weight: active ? Font.DemiBold : Font.Medium
+                                                            color: active ? theme.foreground : (tabHover.hovered ? theme.foreground : theme.textSecondary)
+                                                        }
 
-                                                    HoverHandler {
-                                                        id: tabHover
-                                                        cursorShape: Qt.PointingHandCursor
-                                                    }
-                                                    TapHandler {
-                                                        onTapped: {
-                                                            win.activeTab = modelData.idx
+                                                        HoverHandler {
+                                                            id: tabHover
+                                                            cursorShape: Qt.PointingHandCursor
+                                                        }
+                                                        TapHandler {
+                                                            onTapped: {
+                                                                win.activeTab = modelData.idx
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    // Overflow fade + scroll buttons when tabs exceed narrow viewport width
+                                    Rectangle {
+                                        objectName: "tabOverflowLeft"
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        width: 28
+                                        visible: tabStripFlick.contentWidth > tabStripFlick.width && tabStripFlick.contentX > 1
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0.0; color: theme.background }
+                                            GradientStop { position: 1.0; color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0) }
+                                        }
+                                        Label {
+                                            anchors.left: parent.left
+                                            anchors.leftMargin: 4
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "‹"
+                                            font.pixelSize: theme.textSize + 4
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                        }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                        TapHandler {
+                                            onTapped: tabStripFlick.contentX = Math.max(0, tabStripFlick.contentX - 120)
+                                        }
+                                    }
+                                    Rectangle {
+                                        objectName: "tabOverflowRight"
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        width: 28
+                                        visible: tabStripFlick.contentWidth > tabStripFlick.width
+                                                 && tabStripFlick.contentX + tabStripFlick.width < tabStripFlick.contentWidth - 1
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0.0; color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0) }
+                                            GradientStop { position: 1.0; color: theme.background }
+                                        }
+                                        Label {
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: 4
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "›"
+                                            font.pixelSize: theme.textSize + 4
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                        }
+                                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                        TapHandler {
+                                            onTapped: tabStripFlick.contentX = Math.min(
+                                                          tabStripFlick.contentWidth - tabStripFlick.width,
+                                                          tabStripFlick.contentX + 120)
                                         }
                                     }
                                 }

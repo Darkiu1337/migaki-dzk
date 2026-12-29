@@ -184,7 +184,7 @@ public:
     bool savesBusy() const { return m_savesBusy; }
     QVariantMap prefixInfo() const { return m_prefixInfo; }
     bool prefixBusy() const { return m_prefixBusy; }
-    bool prefixToolRunning() const { return m_prefixToolProc != nullptr; }
+    bool prefixToolRunning() const { return m_prefixCmdResolving || m_prefixToolProc != nullptr; }
     QString prefixToolLog() const { return m_prefixToolLog; }
     bool portableBusy() const { return m_portableBusy; }
     QVariantMap importPreview() const { return m_importPreview; }
@@ -594,6 +594,7 @@ private:
     bool m_savesBusy = false;
     QVariantMap m_prefixInfo;
     bool m_prefixBusy = false;
+    bool m_prefixCmdResolving = false;
     QProcess *m_prefixToolProc = nullptr;
     QString m_prefixToolLog;
     bool m_portableBusy = false;

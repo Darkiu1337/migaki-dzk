@@ -45,6 +45,26 @@ Dialog {
     readonly property bool hasAnyChange: setUserStatus || addTagOn || removeTagOn
                                          || setShadersOn || setUpscaleOn || setFpsOn || archiveSelected
 
+    function variantIndex(id) {
+        const arr = backend.variants || []
+        for (let i = 0; i < arr.length; ++i)
+            if (String(arr[i].id || "") === id) return i
+        return 0
+    }
+
+    function statusIndex(val) {
+        const items = batchStatusCombo.items || []
+        for (let i = 0; i < items.length; ++i)
+            if (items[i].value === val) return i
+        return 1
+    }
+
+    function fpsIndex(val) {
+        const arr = batchFpsCombo.model || []
+        const idx = arr.indexOf(val)
+        return idx >= 0 ? idx : 0
+    }
+
     function resetForm() {
         setUserStatus = false
         userStatusVal = "backlog"
@@ -61,6 +81,9 @@ Dialog {
         fpsVal = "off"
         archiveSelected = false
         errorText = ""
+        batchStatusCombo.currentIndex = statusIndex("backlog")
+        batchVariantCombo.currentIndex = variantIndex("L")
+        batchFpsCombo.currentIndex = fpsIndex("off")
     }
 
     function apply() {
@@ -79,7 +102,8 @@ Dialog {
         if (removeTagOn) changes.remove_tag = removeTagVal.trim()
         if (setShadersOn) {
             changes.shaders = shadersVal ? "1" : "0"
-            changes.variant = variantVal
+            if (shadersVal)
+                changes.variant = variantVal
         }
         if (setUpscaleOn) changes.upscale = upscaleVal ? "1" : "0"
         if (setFpsOn) changes.fps = fpsVal
@@ -115,6 +139,8 @@ Dialog {
                 onToggled: dlg.setUserStatus = checked
             }
             AppComboBox {
+                id: batchStatusCombo
+                objectName: "batchStatusCombo"
                 Layout.fillWidth: true
                 enabled: dlg.setUserStatus
                 implicitHeight: 32
@@ -193,11 +219,14 @@ Dialog {
                 onToggled: function(val) { dlg.shadersVal = val }
             }
             AppComboBox {
+                id: batchVariantCombo
+                objectName: "batchVariantCombo"
                 Layout.fillWidth: true
                 enabled: dlg.setShadersOn && dlg.shadersVal
                 implicitHeight: 32
                 model: backend.variants
                 textRole: "id"
+                currentIndex: dlg.variantIndex(dlg.variantVal)
                 onActivated: function(idx) {
                     const arr = backend.variants || []
                     if (idx >= 0 && idx < arr.length)
@@ -233,6 +262,8 @@ Dialog {
                 onToggled: dlg.setFpsOn = checked
             }
             AppComboBox {
+                id: batchFpsCombo
+                objectName: "batchFpsCombo"
                 Layout.fillWidth: true
                 enabled: dlg.setFpsOn
                 implicitHeight: 32

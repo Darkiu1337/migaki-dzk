@@ -36,8 +36,14 @@
     "one": "%Ln game · N Add · Space Play",
     "other": "%Ln games · N Add · Space Play"
   },
-  "%Ln selected": "%Ln selected",
-  "%Ln update(s) found.": "%Ln update(s) found.",
+  "%Ln selected": {
+    "one": "%Ln selected",
+    "other": "%Ln selected"
+  },
+  "%Ln update(s) found.": {
+    "one": "%Ln update found.",
+    "other": "%Ln updates found."
+  },
   "(%1 saved, %2 frozen)": "(%1 saved, %2 frozen)",
   "(%1)": "(%1)",
   "(%1, showing 250)": "(%1, showing 250)",
@@ -115,9 +121,13 @@
   "Apply": "Apply",
   "Apply (%1)": "Apply (%1)",
   "Apply Selected": "Apply Selected",
-  "Apply to %Ln game(s)": "Apply to %Ln game(s)",
+  "Apply to %Ln game(s)": {
+    "one": "Apply to %Ln game",
+    "other": "Apply to %Ln games"
+  },
   "Applying…": "Applying…",
   "Apply…": "Apply…",
+  "Arch.": "Arch.",
   "Archive": "Archive",
   "Archive & Trash Files": "Archive & Trash Files",
   "Archive Extraction & Decompilation": "Archive Extraction & Decompilation",
@@ -367,7 +377,10 @@
   "Export failed: %1": "Export failed: %1",
   "Export table as .json": "Export table as .json",
   "Exported %1 entry(ies) to %2.": "Exported %1 entry(ies) to %2.",
-  "Exported %Ln game(s).": "Exported %Ln game(s).",
+  "Exported %Ln game(s).": {
+    "one": "Exported %Ln game.",
+    "other": "Exported %Ln games."
+  },
   "Exporting…": "Exporting…",
   "Extra": "Extra",
   "Extra Gamescope Flags": "Extra Gamescope Flags",
@@ -387,6 +400,7 @@
   "Failed to build launch command: %1": "Failed to build launch command: %1",
   "Failed to launch game: %1": "Failed to launch game: %1",
   "Failed to start %1.": "Failed to start %1.",
+  "Failed to start %1: %2\n": "Failed to start %1: %2\n",
   "Failed to start core worker.": "Failed to start core worker.",
   "Fast Scan": "Fast Scan",
   "Fav": "Fav",
@@ -507,6 +521,7 @@
   "Inspect": "Inspect",
   "Inspect in Struct Dissector": "Inspect in Struct Dissector",
   "Inspecting prefix…": "Inspecting prefix…",
+  "Inst.": "Inst.",
   "Install": "Install",
   "Install Archive": "Install Archive",
   "Install Destination & Options": "Install Destination & Options",
@@ -517,12 +532,15 @@
   "Installs cached 0x52_URM.rpa into game/.": "Installs cached 0x52_URM.rpa into game/.",
   "Install…": "Install…",
   "Instantly win every battle when it begins.": "Instantly win every battle when it begins.",
+  "Invalid FPS value.": "Invalid FPS value.",
   "Invalid JSON in %1": "Invalid JSON in %1",
   "Invalid KEY=VALUE pair: %1": "Invalid KEY=VALUE pair: %1",
   "Invalid backup archive.": "Invalid backup archive.",
   "Invalid environment variable name: %1": "Invalid environment variable name: %1",
   "Invalid pointer offsets (use hex separated by commas, e.g. 0x10, 0x28).": "Invalid pointer offsets (use hex separated by commas, e.g. 0x10, 0x28).",
   "Invalid pointer offsets.": "Invalid pointer offsets.",
+  "Invalid shader variant.": "Invalid shader variant.",
+  "Invalid status value.": "Invalid status value.",
   "Inventory": "Inventory",
   "Isolated per-game": "Isolated per-game",
   "Isolated prefix moved to Trash.": "Isolated prefix moved to Trash.",
@@ -889,6 +907,7 @@
   "Search title, ID, or URL": "Search title, ID, or URL",
   "Searching providers…": "Searching providers…",
   "Searching…": "Searching…",
+  "Search…": "Search…",
   "Select": "Select",
   "Select All": "Select All",
   "Select Executable": "Select Executable",
@@ -1043,7 +1062,10 @@
   "Update ignored.": "Update ignored.",
   "Updated %1 (%2).": "Updated %1 (%2).",
   "Updated %1.": "Updated %1.",
-  "Updated %Ln game(s).": "Updated %Ln game(s).",
+  "Updated %Ln game(s).": {
+    "one": "Updated %Ln game.",
+    "other": "Updated %Ln games."
+  },
   "Updated Date": "Updated Date",
   "Updated metadata for %1 of %2 game(s).": "Updated metadata for %1 of %2 game(s).",
   "Updated to %1 (%2 save file(s) migrated).": "Updated to %1 (%2 save file(s) migrated).",
@@ -1099,6 +1121,7 @@
   "e.g. $gameParty.gainGold(5000) or $gameVariables.value(1)": "e.g. $gameParty.gainGold(5000) or $gameVariables.value(1)",
   "e.g. 48 8B ?? 00": "e.g. 48 8B ?? 00",
   "e.g. custom_text=VN, round_corners=6": "e.g. custom_text=VN, round_corners=6",
+  "e.g. d3dcompiler_47 dxvk": "e.g. d3dcompiler_47 dxvk",
   "font family": "font family",
   "font size": "font size",
   "migaki-doctor.sh not found.": "migaki-doctor.sh not found.",

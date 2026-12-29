@@ -633,6 +633,8 @@ Backend::~Backend() {
     m_updateProc = nullptr;
     m_cascadeProc = nullptr;
     m_gameProc = nullptr;
+    m_prefixToolProc = nullptr;
+    m_prefixCmdResolving = false;
 }
 
 QString Backend::resolveRepoRoot() {
@@ -1796,6 +1798,22 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
     const QString prevGid = m_selectedGid;
     const QVariantMap prevTools = m_selectedTools;
     m_selectedGid = gid;
+    if (prevGid != gid) {
+        const bool hadSaves = !m_savesState.isEmpty() || m_savesBusy;
+        const bool hadPrefix = !m_prefixInfo.isEmpty() || m_prefixBusy;
+        const bool hadShortcut = m_desktopShortcutExists;
+        m_savesState.clear();
+        m_savesBusy = false;
+        m_prefixInfo.clear();
+        m_prefixBusy = false;
+        m_desktopShortcutExists = false;
+        if (hadSaves)
+            emit savesChanged();
+        if (hadPrefix)
+            emit prefixChanged();
+        if (hadShortcut)
+            emit desktopShortcutChanged();
+    }
     if (!m_demoMode)
         m_selectedTools = m_toolsCache.value(gid);
     m_logFlushTimer.stop();
@@ -1944,6 +1962,13 @@ void Backend::selectGame(const QString &gid) {
         scheduleSelectionRefresh();
     } else {
         m_selectRefreshTimer.stop();
+        if (m_activeTab == 1) {
+            refreshSaves();
+            if (m_games.value(gid).toObject().value("runner").toString("proton") == "proton")
+                refreshPrefixInfo();
+        } else if (m_activeTab == 2) {
+            refreshDesktopShortcutStatus();
+        }
     }
 }
 
@@ -4832,10 +4857,18 @@ QString Backend::resolvePrefixPath(const QJsonObject &game, const QString &gid) 
                              : m_repoRoot + "/runtime/prefixes";
     if (mode != "game")
         return base + "/default";
-    QString safeGid = gid;
+    QString safeGid = gid.trimmed();
     static const QRegularExpression badChars(QStringLiteral("[^A-Za-z0-9._-]+"));
-    safeGid.replace(badChars, QStringLiteral("-"));
-    if (safeGid.isEmpty())
+    static const QRegularExpression pathSafeRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"));
+    if (safeGid.isEmpty() || !pathSafeRe.match(safeGid).hasMatch() || safeGid.contains(QStringLiteral(".."))) {
+        safeGid.replace(badChars, QStringLiteral("-"));
+        while (safeGid.startsWith('.') || safeGid.startsWith('-'))
+            safeGid.remove(0, 1);
+        while (safeGid.endsWith('.') || safeGid.endsWith('-'))
+            safeGid.chop(1);
+        safeGid.replace(QStringLiteral(".."), QStringLiteral("."));
+    }
+    if (safeGid.isEmpty() || safeGid == QStringLiteral(".") || safeGid == QStringLiteral(".."))
         safeGid = QStringLiteral("game");
     if (safeGid.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0)
         safeGid = QStringLiteral("game-default");
@@ -7438,6 +7471,38 @@ bool Backend::applyBatchUpdate(const QVariantMap &changes) {
 
     const QString addTag = changes.value("add_tag").toString().trimmed().left(64);
     const QString rmTagLow = changes.value("remove_tag").toString().trimmed().toLower();
+    if (hasStatus) {
+        static const QSet<QString> allowedUserStatuses = {
+            QStringLiteral("none"), QStringLiteral("backlog"), QStringLiteral("playing"),
+            QStringLiteral("waiting_update"), QStringLiteral("on_hold"),
+            QStringLiteral("completed"), QStringLiteral("dropped"),
+        };
+        if (!allowedUserStatuses.contains(changes.value("user_status").toString())) {
+            showToast(tr("Invalid status value."), true);
+            return false;
+        }
+    }
+    if (hasVariant) {
+        const QString varId = changes.value("variant").toString();
+        bool validVar = false;
+        for (const QVariant &v : std::as_const(m_variants)) {
+            if (v.toMap().value("id").toString() == varId) {
+                validVar = true;
+                break;
+            }
+        }
+        if (!validVar) {
+            showToast(tr("Invalid shader variant."), true);
+            return false;
+        }
+    }
+    if (hasFps) {
+        static const QRegularExpression fpsRe(QStringLiteral("^(?:off|vsync|[1-9][0-9]{0,3})$"));
+        if (!fpsRe.match(changes.value("fps").toString()).hasMatch()) {
+            showToast(tr("Invalid FPS value."), true);
+            return false;
+        }
+    }
     if (hasAddTag) {
         for (const QChar &ch : addTag) {
             if (ch.unicode() < 32 || ch.unicode() == 127) {
@@ -7655,14 +7720,18 @@ void Backend::refreshPrefixInfo() {
 }
 
 void Backend::startPrefixToolProcess(const QString &tool, const QStringList &verbs) {
-    if (m_selectedGid.isEmpty() || m_prefixToolProc)
+    if (m_selectedGid.isEmpty() || m_prefixToolProc || m_prefixCmdResolving)
         return;
     const QString gid = m_selectedGid;
+    m_prefixCmdResolving = true;
+    emit prefixChanged();
     QStringList args{"prefix-cmd", "--gid", gid, "--tool", tool};
     for (const QString &v : verbs)
         args << "--verb" << v;
     runCoreJson(args, [this, tool](const QJsonObject &obj, bool ok, const QString &err) {
         if (!ok || !obj.value("ok").toBool()) {
+            m_prefixCmdResolving = false;
+            emit prefixChanged();
             const QString msg = obj.value("error").toString(err);
             showToast(msg.isEmpty() ? tr("Failed to start %1.").arg(tool) : msg, true);
             return;
@@ -7670,31 +7739,54 @@ void Backend::startPrefixToolProcess(const QString &tool, const QStringList &ver
         QStringList argv;
         for (const QJsonValue &v : obj.value("argv").toArray())
             argv.append(v.toString());
-        if (argv.isEmpty())
+        if (argv.isEmpty()) {
+            m_prefixCmdResolving = false;
+            emit prefixChanged();
             return;
+        }
         QProcessEnvironment env = coreEnv();
         const QJsonObject envObj = obj.value("env").toObject();
         for (auto it = envObj.constBegin(); it != envObj.constEnd(); ++it)
             env.insert(it.key(), it.value().toString());
+
+        constexpr qsizetype kMaxPrefixLogChars = 262144;
+        auto appendCapped = [this, kMaxPrefixLogChars](const QString &chunk) {
+            if (chunk.isEmpty())
+                return;
+            m_prefixToolLog.append(chunk);
+            if (m_prefixToolLog.size() > kMaxPrefixLogChars)
+                m_prefixToolLog = m_prefixToolLog.right(kMaxPrefixLogChars);
+        };
 
         auto *proc = new QProcess(this);
         proc->setProcessEnvironment(env);
         proc->setProcessChannelMode(QProcess::MergedChannels);
         proc->setChildProcessModifier([]() { ::setsid(); });
         m_prefixToolProc = proc;
-        m_prefixToolLog.append(QStringLiteral("$ %1\n").arg(argv.join(' ')));
+        m_prefixCmdResolving = false;
+        appendCapped(QStringLiteral("$ %1\n").arg(argv.join(' ')));
         emit prefixChanged();
 
-        connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc] {
-            m_prefixToolLog.append(QString::fromUtf8(proc->readAllStandardOutput()));
+        connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, appendCapped] {
+            appendCapped(QString::fromUtf8(proc->readAllStandardOutput()));
             emit prefixChanged();
         });
+        connect(proc, &QProcess::errorOccurred, this,
+                [this, proc, tool, appendCapped](QProcess::ProcessError error) {
+                    if (error != QProcess::FailedToStart)
+                        return;
+                    if (m_prefixToolProc == proc)
+                        m_prefixToolProc = nullptr;
+                    appendCapped(tr("Failed to start %1: %2\n").arg(tool, proc->errorString()));
+                    proc->deleteLater();
+                    emit prefixChanged();
+                    showToast(tr("Failed to start %1.").arg(tool), true);
+                });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, tool](int code, QProcess::ExitStatus status) {
-                    const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
-                    if (!tail.isEmpty())
-                        m_prefixToolLog.append(tail);
-                    m_prefixToolProc = nullptr;
+                [this, proc, tool, appendCapped](int code, QProcess::ExitStatus status) {
+                    appendCapped(QString::fromUtf8(proc->readAllStandardOutput()));
+                    if (m_prefixToolProc == proc)
+                        m_prefixToolProc = nullptr;
                     proc->deleteLater();
                     emit prefixChanged();
                     if (status == QProcess::NormalExit && code == 0)
@@ -7730,7 +7822,7 @@ void Backend::clearPrefixToolLog() {
 }
 
 void Backend::resetIsolatedPrefix() {
-    if (m_selectedGid.isEmpty() || m_prefixToolProc)
+    if (m_selectedGid.isEmpty() || m_prefixToolProc || m_prefixCmdResolving)
         return;
     const QString gid = m_selectedGid;
     m_prefixBusy = true;

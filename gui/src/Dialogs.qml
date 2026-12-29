@@ -156,7 +156,11 @@ Item {
         if (actionConfirmDialog && actionConfirmDialog.visible) { actionConfirmDialog.close(); return }
         if (importConfirmDialog && importConfirmDialog.visible) { backend.clearImportPreview(); importConfirmDialog.close(); return }
         if (batchEditDialog && batchEditDialog.visible) { batchEditDialog.close(); return }
-        if (prefixToolsDialog && prefixToolsDialog.visible) { prefixToolsDialog.close(); return }
+        if (prefixToolsDialog && prefixToolsDialog.visible) {
+            if (!prefixToolsDialog.busy)
+                prefixToolsDialog.close()
+            return
+        }
         if (promptDialog && promptDialog.visible) { promptDialog.close(); return }
         if (updateGameDialog && updateGameDialog.visible) { updateGameDialog.close(); return }
         if (catalogSearchDialog && catalogSearchDialog.visible) { catalogSearchDialog.close(); return }

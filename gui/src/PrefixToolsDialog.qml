@@ -125,7 +125,7 @@ Dialog {
                 Layout.fillWidth: true
                 implicitHeight: 34
                 accessibleLabel: qsTr("Custom verbs")
-                placeholderText: "e.g. d3dcompiler_47 dxvk"
+                placeholderText: qsTr("e.g. d3dcompiler_47 dxvk")
                 text: dlg.customVerbs
                 enabled: dlg.hasWinetricks && !dlg.busy
                 onTextEdited: dlg.customVerbs = text

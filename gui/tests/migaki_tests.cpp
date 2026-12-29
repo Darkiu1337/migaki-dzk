@@ -3094,6 +3094,11 @@ private slots:
         backend.setBatchMode(true);
         backend.selectAllFiltered();
         QCOMPARE(backend.batchSelectedCount(), 2);
+        // R3 #7: reject invalid allowlisted values without mutating stored entries.
+        QVERIFY(!backend.applyBatchUpdate(QVariantMap{{"user_status", "invalid_status"}}));
+        QVERIFY(!backend.applyBatchUpdate(QVariantMap{{"variant", "INVALID_VAR"}}));
+        QVERIFY(!backend.applyBatchUpdate(QVariantMap{{"fps", "99999"}}));
+        QCOMPARE(backend.batchSelectedCount(), 2);
         QVERIFY(backend.applyBatchUpdate(QVariantMap{
             {"user_status", "backlog"},
             {"add_tag", "Curated"},
@@ -3107,6 +3112,121 @@ private slots:
         backend.selectGame("beta");
         QCOMPARE(backend.selectedGame().value("fps").toString(), QString("60"));
         QCOMPARE(backend.selectedGame().value("variant").toString(), QString("M")); // untouched
+
+        // R3 #1: switching games clears saves/prefix/shortcut state and busy flags.
+        backend.selectGame("alpha");
+        backend.refreshSaves();
+        backend.refreshPrefixInfo();
+        backend.refreshDesktopShortcutStatus();
+        backend.selectGame("beta");
+        QVERIFY(backend.savesState().isEmpty());
+        QVERIFY(backend.prefixInfo().isEmpty());
+        QVERIFY(!backend.desktopShortcutExists());
+        QVERIFY(!backend.savesBusy());
+        QVERIFY(!backend.prefixBusy());
+    }
+
+    void r3PluralI18nBatchDialogAndNarrowOverflow() {
+        QTemporaryDir cfg;
+        QVERIFY(cfg.isValid());
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "pt-BR\n"));
+        Translator translator(langFile);
+        QCOMPARE(translator.translate("", "%Ln selected", nullptr, 1), QString("%Ln selecionado"));
+        QCOMPARE(translator.translate("", "%Ln selected", nullptr, 3), QString("%Ln selecionados"));
+        QCOMPARE(translator.translate("", "%Ln update(s) found.", nullptr, 1), QString("%Ln atualização encontrada."));
+        QCOMPARE(translator.translate("", "%Ln update(s) found.", nullptr, 2), QString("%Ln atualizações encontradas."));
+        QCOMPARE(translator.translate("", "Apply to %Ln game(s)", nullptr, 1), QString("Aplicar a %Ln jogo"));
+        QCOMPARE(translator.translate("", "Apply to %Ln game(s)", nullptr, 4), QString("Aplicar a %Ln jogos"));
+        QCOMPARE(translator.translate("", "Exported %Ln game(s).", nullptr, 1), QString("%Ln jogo exportado."));
+        QCOMPARE(translator.translate("", "Updated %Ln game(s).", nullptr, 2), QString("%Ln jogos atualizados."));
+        translator.setLanguage("en");
+        QCOMPARE(translator.translate("", "%Ln update(s) found.", nullptr, 1), QString("%Ln update found."));
+        QCOMPARE(translator.translate("", "%Ln update(s) found.", nullptr, 2), QString("%Ln updates found."));
+        QCOMPARE(translator.translate("", "Apply to %Ln game(s)", nullptr, 1), QString("Apply to %Ln game"));
+        QCOMPARE(translator.translate("", "Apply to %Ln game(s)", nullptr, 2), QString("Apply to %Ln games"));
+
+        // Verify BatchEditDialog resets combo indices and omits variant when shaders are off.
+        Backend demo("", cfg.path(), nullptr, nullptr, /*demoMode=*/true);
+        demo.loadDemoData();
+        Theme theme(cfg.path());
+        QCoreApplication::installTranslator(&translator);
+        TranslatorRemover remover;
+        remover.translator = &translator;
+
+        {
+            QQmlApplicationEngine eng;
+            eng.rootContext()->setContextProperty("translator", &translator);
+            eng.rootContext()->setContextProperty("theme", &theme);
+            eng.rootContext()->setContextProperty("backend", &demo);
+            eng.loadData(QByteArrayLiteral(
+                "import QtQuick\nimport QtQuick.Controls\nimport \"qrc:/\"\n"
+                "ApplicationWindow { width: 800; height: 600; visible: false; BatchEditDialog { id: dlg } }"));
+            QVERIFY(!eng.rootObjects().isEmpty());
+            auto *dlg = eng.rootObjects().constFirst()->findChild<QObject *>("batchEditDialog");
+            QVERIFY(dlg != nullptr);
+            auto *statusCombo = dlg->findChild<QObject *>("batchStatusCombo");
+            auto *varCombo = dlg->findChild<QObject *>("batchVariantCombo");
+            auto *fpsCombo = dlg->findChild<QObject *>("batchFpsCombo");
+            QVERIFY(statusCombo && varCombo && fpsCombo);
+            statusCombo->setProperty("currentIndex", 4);
+            varCombo->setProperty("currentIndex", 0);
+            fpsCombo->setProperty("currentIndex", 3);
+            QMetaObject::invokeMethod(dlg, "resetForm");
+            QCOMPARE(statusCombo->property("currentIndex").toInt(), 1);
+            QCOMPARE(fpsCombo->property("currentIndex").toInt(), 0);
+            int expectedL = 0;
+            const QVariantList vars = demo.variants();
+            for (int i = 0; i < vars.size(); ++i)
+                if (vars[i].toMap().value("id").toString() == "L") expectedL = i;
+            QCOMPARE(varCombo->property("currentIndex").toInt(), expectedL);
+
+            // Applying with shaders=0 must keep the existing variant untouched.
+            demo.setBatchMode(true);
+            demo.selectAllFiltered();
+            const QString firstGid = demo.gamesModel()->data(demo.gamesModel()->index(0, 0), Qt::UserRole + 1).toString();
+            demo.selectGame(firstGid);
+            const QString origVariant = demo.selectedGame().value("variant").toString();
+            dlg->setProperty("setShadersOn", true);
+            dlg->setProperty("shadersVal", false);
+            dlg->setProperty("variantVal", origVariant == "UL" ? "S" : "UL");
+            QMetaObject::invokeMethod(dlg, "apply");
+            demo.selectGame(firstGid);
+            QCOMPARE(demo.selectedGame().value("shaders").toString(), QString("0"));
+            QCOMPARE(demo.selectedGame().value("variant").toString(), origVariant);
+        }
+
+        // Verify narrow 680x500 Main.qml shows tabOverflowRight and RunnerToolsPane stays synced.
+        {
+            QQmlApplicationEngine eng;
+            eng.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+            eng.rootContext()->setContextProperty("translator", &translator);
+            eng.rootContext()->setContextProperty("theme", &theme);
+            eng.rootContext()->setContextProperty("backend", &demo);
+            eng.load(QUrl("qrc:/Main.qml"));
+            QVERIFY(!eng.rootObjects().isEmpty());
+            auto *win = qobject_cast<QQuickWindow *>(eng.rootObjects().constFirst());
+            QVERIFY(win != nullptr);
+            win->resize(680, 500);
+            win->requestActivate();
+            QTest::qWait(150);
+            auto *rightOverflow = win->findChild<QQuickItem *>("tabOverflowRight");
+            QVERIFY(rightOverflow != nullptr);
+            QTRY_VERIFY_WITH_TIMEOUT(rightOverflow->isVisible(), 1500);
+
+            win->setProperty("activeTab", 1);
+            QQuickItem *gsField = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT((gsField = win->findChild<QQuickItem *>("gamescopeArgsField")) != nullptr, 2000);
+            gsField->setProperty("text", "stale-edited-value");
+            const QString gidA = demo.gamesModel()->data(demo.gamesModel()->index(0, 0), Qt::UserRole + 1).toString();
+            const QString gidB = demo.gamesModel()->data(demo.gamesModel()->index(1, 0), Qt::UserRole + 1).toString();
+            demo.selectGame(gidB);
+            QTest::qWait(80);
+            QCOMPARE(gsField->property("text").toString(), demo.selectedGame().value("gamescope_args").toString());
+            demo.selectGame(gidA);
+            QTest::qWait(80);
+            QCOMPARE(gsField->property("text").toString(), demo.selectedGame().value("gamescope_args").toString());
+        }
     }
 };
 
