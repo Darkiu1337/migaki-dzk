@@ -975,6 +975,71 @@ class CatalogAutoEnrichTests(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["id"], "253115")
 
+    def test_e4_multi_provider_update_check_and_dlsite_date_contract(self):
+        from core import __main__ as cli_main
+        from core.providers import dlsite, ryuugames
+        import argparse
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            games_file = os.path.join(tmp, "games.json")
+            games = {
+                "ryuu": {
+                    "name": "Ryuu Game",
+                    "runner": "proton",
+                    "path": "/no/r.exe",
+                    "catalog": {
+                        "archived": "1",
+                        "installed_version": "v1.0",
+                        "sources": [{
+                            "provider": "ryuugames",
+                            "id": "10",
+                            "url": "https://www.ryuugames.com/ryuu-game/",
+                            "version": "v1.0",
+                        }],
+                    },
+                },
+                "dl": {
+                    "name": "DL Game",
+                    "runner": "proton",
+                    "path": "/no/d.exe",
+                    "catalog": {
+                        "archived": "1",
+                        "installed_version": "1.2",
+                        "updated_date": "2026-01-10",
+                        "sources": [{
+                            "provider": "dlsite",
+                            "id": "RJ123456",
+                            "url": "https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html",
+                            "extra": {"last_seen_update_date": "2026-01-10"},
+                        }],
+                    },
+                },
+            }
+            with open(games_file, "w", encoding="utf-8") as f:
+                json.dump({"games": games}, f)
+
+            buf = io.StringIO()
+            with mock.patch.object(paths, "GAMES_JSON", games_file), \
+                 mock.patch.object(ryuugames.RyuugamesProvider, "check_update", return_value={"version": "v1.2", "updated_date": "2026-12-01", "title": "Ryuu Game", "dev_status": "completed"}), \
+                 mock.patch.object(dlsite.DlsiteProvider, "check_update", return_value={"version": "", "updated_date": "2026-12-01", "title": "DL Game", "dev_status": "completed"}), \
+                 mock.patch("sys.stdout", buf):
+                rc = cli_main._catalog_check_updates(argparse.Namespace(gid=""))
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(len(payload["updated"]), 2)
+
+            saved = store.load_json(games_file)["games"]
+            self.assertEqual(saved["ryuu"]["catalog"]["latest_version"], "v1.2")
+            # CRITICAL: DLsite ISO date must NEVER be written into latest_version!
+            self.assertEqual(saved["dl"]["catalog"].get("latest_version", ""), "")
+            self.assertEqual(saved["dl"]["catalog"]["sources"][0]["extra"]["latest_update_date"], "2026-12-01")
+            self.assertTrue(library.has_catalog_update(saved["dl"]["catalog"]))
+            # Ignoring with dlsite-date:<iso> clears the pending flag.
+            saved["dl"]["catalog"]["ignored_version"] = "dlsite-date:2026-12-01"
+            self.assertFalse(library.has_catalog_update(saved["dl"]["catalog"]))
+
 
 if __name__ == "__main__":
     unittest.main()

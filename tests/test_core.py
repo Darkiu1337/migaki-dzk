@@ -481,6 +481,37 @@ class FolderScanTests(unittest.TestCase):
                 self.assertEqual(system.gpu_pci_id("Unknown Renamed GPU"), "")
                 probe.assert_not_called()
 
+    def test_e1_launch_overrides_and_gameid(self):
+        game = {
+            "name": "VN Test",
+            "runner": "proton",
+            "path": "/tmp/vn.exe",
+            "variant": "L",
+            "proton": "GE-Proton9-20",
+            "launch_env": "# comment\nFOO=bar\nENABLE_VKBASALT=1\n",
+            "launch_args": '-windowed --title "Hello World"',
+        }
+        self.assertIsNone(library.validate_field("launch_env", game["launch_env"]))
+        self.assertIsNone(library.validate_field("launch_args", game["launch_args"]))
+        self.assertIsNotNone(library.validate_field("launch_env", "BAD LINE"))
+        self.assertIsNotNone(library.validate_field("launch_args", '"unclosed'))
+
+        argv = commands.build_command(game, gid="my-vn")
+        self.assertIn("--gameid", argv)
+        self.assertEqual(argv[argv.index("--gameid") + 1], "my-vn")
+        self.assertIn("--proton", argv)
+        self.assertEqual(argv[argv.index("--proton") + 1], "GE-Proton9-20")
+        sep = argv.index("--")
+        self.assertEqual(argv[sep - 1], "/tmp/vn.exe")
+        self.assertEqual(argv[sep + 1:], ["-windowed", "--title", "Hello World"])
+
+        normal_env = commands.extra_env(game, unfiltered=False)
+        self.assertEqual(normal_env["FOO"], "bar")
+        self.assertEqual(normal_env["ENABLE_VKBASALT"], "1")
+        ab_env = commands.extra_env(game, unfiltered=True)
+        self.assertEqual(ab_env["FOO"], "bar")
+        self.assertNotIn("ENABLE_VKBASALT", ab_env)
+
 
 if __name__ == "__main__":
     unittest.main()

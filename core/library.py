@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shlex
 
 from . import detect, paths
 
@@ -40,6 +41,7 @@ ALLOWED_FIELDS = {
     "name", "path", "runner", "variant", "gpu", "fps", "hud",
     "prefix_mode", "lang", "upscale", "shaders", "wayland", "wow64",
     "renpy_renderer", "gl_mode", "gamescope_args", "upscale_render",
+    "proton", "launch_env", "launch_args", "save_path",
     "hud_position", "hud_font_size", "hud_bg_alpha", "hud_extra",
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
     "hud_ram", "hud_vram", "hud_temp", "hud_power",
@@ -49,10 +51,57 @@ VARIANTS = {entry["id"] for entry in paths.VARIANT_CATALOG}
 FPS_RE = re.compile(r"(?:off|vsync|[1-9][0-9]{0,3})")
 RENDER_RE = re.compile(r"[0-9]+x[0-9]+")
 PATHSAFE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+DLSITE_IGNORE_PREFIX = "dlsite-date:"
 
 
 def _has_control(value):
     return any(ord(c) < 32 or ord(c) == 127 for c in str(value))
+
+
+def _has_control_except_newlines(value):
+    return any((ord(c) < 32 and c not in ("\n", "\r")) or ord(c) == 127 for c in str(value))
+
+
+def parse_launch_env(raw):
+    """Parse multiline ``KEY=VALUE`` text into a dict, raising ValueError on invalid entries."""
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, str):
+        raise ValueError("launch_env must be a string.")
+    if _has_control_except_newlines(raw):
+        raise ValueError("launch_env must not contain control characters.")
+    out = {}
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "=" not in s:
+            raise ValueError(f"Invalid KEY=VALUE pair: {s}")
+        key, val = s.split("=", 1)
+        key = key.strip()
+        if not ENV_KEY_RE.fullmatch(key):
+            raise ValueError(f"Invalid environment variable name: {key}")
+        out[key] = val
+    return out
+
+
+def parse_launch_args(raw):
+    """Tokenize ``launch_args`` with ``shlex.split``, raising ValueError on invalid quoting."""
+    if raw is None or raw == "":
+        return []
+    if not isinstance(raw, str):
+        raise ValueError("launch_args must be a string.")
+    if _has_control(raw):
+        raise ValueError("launch_args must not contain control characters.")
+    s = raw.strip()
+    if not s:
+        return []
+    try:
+        return shlex.split(s)
+    except ValueError:
+        raise ValueError("Unclosed quote in launch arguments.") from None
 
 
 def slugify(name):
@@ -252,6 +301,45 @@ def versions_differ(installed, latest, ignored=""):
         return False
 
     return True
+
+
+def dlsite_pending_update_date(cat):
+    """Return latest unignored DLsite ISO update date (`YYYY-MM-DD`) newer than baseline, else ''."""
+    if not isinstance(cat, dict):
+        return ""
+    ign_raw = str(cat.get("ignored_version") or "").strip().lower()
+    base_cat_date = str(cat.get("updated_date") or "").strip()[:10]
+    if not ISO_DATE_RE.fullmatch(base_cat_date):
+        base_cat_date = ""
+    best = ""
+    for src in (cat.get("sources") or []):
+        if not isinstance(src, dict) or str(src.get("provider") or "").lower() != "dlsite":
+            continue
+        extra = src.get("extra") if isinstance(src.get("extra"), dict) else {}
+        cand = str(extra.get("latest_update_date") or "").strip()[:10]
+        if not ISO_DATE_RE.fullmatch(cand):
+            continue
+        if ign_raw == f"{DLSITE_IGNORE_PREFIX}{cand.lower()}":
+            continue
+        seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
+        if not ISO_DATE_RE.fullmatch(seen):
+            seen = base_cat_date
+        if seen and cand > seen and cand > best:
+            best = cand
+    return best
+
+
+def has_catalog_update(cat):
+    """True when semantic version differs or a DLsite source has a newer ISO update date."""
+    if not isinstance(cat, dict):
+        return False
+    if versions_differ(
+        cat.get("installed_version", ""),
+        cat.get("latest_version", ""),
+        cat.get("ignored_version", ""),
+    ):
+        return True
+    return bool(dlsite_pending_update_date(cat))
 
 
 def _normalize_tags(value):
@@ -470,6 +558,26 @@ def validate_field(field, value):
             return "hud_bg_alpha must be a number between 0 and 1."
         if not math.isfinite(a) or a < 0.0 or a > 1.0:
             return "hud_bg_alpha must be between 0 and 1."
+    elif field == "proton":
+        if value is not None and not isinstance(value, str):
+            return "proton must be a string."
+        if isinstance(value, str) and (_has_control(value) or len(value) > 512):
+            return "proton must be a single-line build name or path."
+    elif field == "launch_env":
+        try:
+            parse_launch_env(value)
+        except ValueError as exc:
+            return str(exc)
+    elif field == "launch_args":
+        try:
+            parse_launch_args(value)
+        except ValueError as exc:
+            return str(exc)
+    elif field == "save_path":
+        if value is not None and not isinstance(value, str):
+            return "save_path must be a string."
+        if isinstance(value, str) and _has_control(value):
+            return "save_path must be a single-line path."
     elif field in ("gpu", "gamescope_args", "hud_extra"):
         if value is not None and not isinstance(value, str):
             return f"{field} must be a string."
@@ -534,18 +642,8 @@ def validate_entry(data, games=None, gid=None):
 
 def normalize_edit(data, prev):
     data["runner"] = data.get("runner") or prev.get("runner", "proton")
-    if "wow64" not in data and "wow64" in prev:
-        data["wow64"] = prev["wow64"]
-    if "wayland" not in data and "wayland" in prev:
-        data["wayland"] = prev["wayland"]
-    if "upscale" not in data and "upscale" in prev:
-        data["upscale"] = prev["upscale"]
-    if "shaders" not in data and "shaders" in prev:
-        data["shaders"] = prev["shaders"]
-    if "renpy_renderer" not in data and "renpy_renderer" in prev:
-        data["renpy_renderer"] = prev["renpy_renderer"]
-    if "gl_mode" not in data and "gl_mode" in prev:
-        data["gl_mode"] = prev["gl_mode"]
-    if "catalog" not in data and "catalog" in prev:
-        data["catalog"] = prev["catalog"]
+    for keep_key in ("wow64", "wayland", "upscale", "shaders", "renpy_renderer",
+                     "gl_mode", "proton", "launch_env", "launch_args", "save_path", "catalog"):
+        if keep_key not in data and keep_key in prev:
+            data[keep_key] = prev[keep_key]
     return data

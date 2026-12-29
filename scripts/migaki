@@ -332,9 +332,9 @@ cmd_edit() {
   local _erunner
   _erunner="$(lib_get runner "$id")"
   if [ "$_erunner" = "proton" ]; then
-    fields="$fields prefix_mode wayland wow64 renpy_renderer gl_mode lang"
+    fields="$fields proton launch_env launch_args prefix_mode wayland wow64 renpy_renderer gl_mode lang"
   elif [ "$_erunner" = "native" ]; then
-    fields="$fields gl_mode lang"
+    fields="$fields launch_env launch_args gl_mode lang"
   fi
   unset _erunner
   # shellcheck disable=SC2086
@@ -352,6 +352,9 @@ cmd_edit() {
     renpy_renderer) new="$(gum choose "auto" "gl2" "angle2" "angle" "null")" ;;
     gl_mode) new="$(gum choose "zink" "auto")" ;;
     gamescope_args) new="$(gum input --header "Extra gamescope args (space-separated, optional)" --value "$(lib_get gamescope_args "$id")")" ;;
+    proton) new="$(gum input --header "Proton build name/path (empty = global default)" --value "$(lib_get proton "$id")")" ;;
+    launch_env) new="$(gum input --header "Environment override (KEY=VALUE, empty to clear)" --value "$(lib_get launch_env "$id")")" ;;
+    launch_args) new="$(gum input --header "Launch arguments (empty to clear)" --value "$(lib_get launch_args "$id")")" ;;
     prefix_mode) gum confirm "Separate Wine prefix for this game? (default: shared)" && new="game" || new="shared" ;;
     lang)
       new="$(gum choose --header "Game language" "System default" "ja_JP.UTF-8" "zh_CN.UTF-8" "zh_TW.UTF-8" "ko_KR.UTF-8" "Custom…" | cut -d' ' -f1)"
@@ -361,7 +364,7 @@ cmd_edit() {
       [ "$new" = "System" ] && new=""
       ;;
   esac
-  if [ "$field" != "lang" ] && [ -z "$new" ]; then
+  if [ "$field" != "lang" ] && [ "$field" != "proton" ] && [ "$field" != "launch_env" ] && [ "$field" != "launch_args" ] && [ "$field" != "gamescope_args" ] && [ -z "$new" ]; then
     exit 0
   fi
   core_cmd set "$id" "$field" "$new"

@@ -1050,6 +1050,14 @@ def apply_upgrade(
     saves_copied = 0
     saves_backup_dir = ""
     if migrate_saves_flag and old_folder_exists:
+        try:
+            from . import saves
+            snap_game = dict(old_entry)
+            if old_folder != _folder_for_entry(str(old_entry.get("runner") or "proton"), str(old_entry.get("path") or "")):
+                snap_game = {"name": old_entry.get("name", gid), "runner": old_runner, "path": old_folder}
+            saves.create_snapshot(gid, snap_game, label="pre-update", kind="pre-update", backup_root=backup_root)
+        except Exception:
+            pass
         mres = migrate_saves(
             old_folder,
             new_folder,

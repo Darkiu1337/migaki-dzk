@@ -582,6 +582,11 @@ def install_game_update(
         if same_folder:
             if migrate_saves:
                 _emit({"phase": "migrating_saves", "message": "Migrating saves…"})
+                try:
+                    from . import saves
+                    saves.create_snapshot(gid, game, label="pre-update", kind="pre-update")
+                except Exception:
+                    pass
                 mres = upgrade.migrate_saves(
                     old_folder,
                     extracted_root,

@@ -427,6 +427,13 @@ else
 fi
 unset _GS
 
+# 6b. Optional winetricks for Prefix Manager (read-only PATH check, no GPU wake).
+if command -v winetricks >/dev/null 2>&1; then
+  ok "winetricks: $(command -v winetricks)"
+else
+  skip "winetricks: not installed (optional — needed only for Proton dependency presets)"
+fi
+
 # 7. Qt Quick GUI + core smoke test (skip spawning a nested GUI when already inside it).
 if [ "$FROM_GUI" = "1" ]; then
   ok "GUI (Qt Quick session active)"

@@ -72,7 +72,7 @@ class DlsiteProvider(MetadataProvider):
         can_search=True,
         can_lookup_id=True,
         can_lookup_url=True,
-        can_check_updates=False,
+        can_check_updates=True,
         can_browse=False,
         can_download=False,
         requires_auth=False,
@@ -114,3 +114,17 @@ class DlsiteProvider(MetadataProvider):
         if last_err:
             raise last_err
         return None
+
+    def check_update(self, source: dict) -> dict | None:
+        ref = str((source or {}).get("id") or (source or {}).get("url") or "").strip()
+        if not ref:
+            return None
+        item = self.lookup(ref)
+        if not item:
+            return None
+        return {
+            "version": "",  # DLsite product.json has update_date only; never write ISO date into latest_version.
+            "updated_date": str(item.get("updated_date") or "").strip()[:10],
+            "title": str(item.get("title") or "").strip(),
+            "dev_status": str(item.get("dev_status") or "unknown").strip(),
+        }

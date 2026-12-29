@@ -81,7 +81,7 @@ class RyuugamesProvider(MetadataProvider):
         can_search=True,
         can_lookup_id=False,
         can_lookup_url=True,
-        can_check_updates=False,
+        can_check_updates=True,
         can_browse=False,
         can_download=False,
         requires_auth=False,
@@ -121,3 +121,17 @@ class RyuugamesProvider(MetadataProvider):
         if isinstance(data, list) and data and isinstance(data[0], dict):
             return parse_ryuugames_post(data[0])
         return None
+
+    def check_update(self, source: dict) -> dict | None:
+        url = str((source or {}).get("url") or "").strip()
+        if not url or not parse_ryuugames_slug(url):
+            return None
+        item = self.lookup(url)
+        if not item:
+            return None
+        return {
+            "version": str(item.get("version") or "").strip(),
+            "updated_date": str(item.get("updated_date") or "").strip(),
+            "title": str(item.get("title") or "").strip(),
+            "dev_status": str(item.get("dev_status") or "unknown").strip(),
+        }

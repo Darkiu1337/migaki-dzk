@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-from . import paths, system, upscale
+from . import library, paths, system, upscale
 
 
 def gpu_vendor(name):
@@ -113,6 +113,16 @@ def run_mode(game, gid=None, unfiltered=False):
     return " + ".join(parts)
 
 
+def extra_env(game, *, unfiltered=False):
+    """Parsed per-game environment overrides, respecting A/B unfiltered precedence."""
+    env = library.parse_launch_env(game.get("launch_env") or "")
+    if unfiltered or filter_disabled(game):
+        for var in paths.VKBASALT_ENV_VARS:
+            env.pop(var, None)
+        env.pop("DISABLE_VKBASALT", None)
+    return env
+
+
 def build_command(game, gid=None):
     """Argv for a library entry (mirrors the bash runners)."""
     runner = game["runner"]
@@ -127,6 +137,8 @@ def build_command(game, gid=None):
     wayland = game.get("wayland", "1")
     renpy_renderer = (game.get("renpy_renderer") or "").strip()
     gl_mode = (game.get("gl_mode") or "zink").strip()
+    proton = (game.get("proton") or "").strip()
+    launch_args = library.parse_launch_args(game.get("launch_args") or "")
     path = game["path"]
 
     if runner == "proton":
@@ -136,6 +148,10 @@ def build_command(game, gid=None):
             "--fps", fps,
             "--prefix-mode", pmode if pmode in ("shared", "game") else "shared",
         ]
+        if gid:
+            argv += ["--gameid", library.sanitize_id(gid)]
+        if proton:
+            argv += ["--proton", proton]
         if wow64 == "0":
             argv.append("--no-wow64")
         elif wow64 == "1":
@@ -152,6 +168,9 @@ def build_command(game, gid=None):
         if gpu and not gpu.startswith("auto"):
             argv += ["--dxvk-device", gpu]
         argv.append(path)
+        if launch_args:
+            argv.append("--")
+            argv.extend(launch_args)
     elif runner == "rpgmaker":
         argv = [
             os.path.join(paths.SCRIPTS_DIR, "rpgmaker-migaki.sh"),
@@ -173,6 +192,9 @@ def build_command(game, gid=None):
         if lang:
             argv += ["--lang", lang]
         argv.append(path)
+        if launch_args:
+            argv.append("--")
+            argv.extend(launch_args)
     else:
         raise ValueError(f"Unknown runner '{runner}' (expected proton, rpgmaker or native).")
 

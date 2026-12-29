@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import threading
 
@@ -45,6 +46,8 @@ def _launch(args):
         print(f"error: path no longer exists: {path}", file=sys.stderr)
         return 1
     _sync_rpgmaker_plugins(path, args.gid)
+    extra_env = commands.extra_env(game, unfiltered=commands.filter_disabled(game))
+    os.environ.update(extra_env)
     if commands.filter_disabled(game):
         commands.disable_filter_env(os.environ)
     argv = commands.build_command(game, args.gid)
@@ -61,18 +64,25 @@ def _command(args):
     updated_plugins = []
     if getattr(args, "sync_plugins", False):
         updated_plugins = _sync_rpgmaker_plugins(game.get("path", ""), args.gid)
-    if args.mode == "unfiltered":
+    unfiltered = args.mode == "unfiltered"
+    if unfiltered:
         argv = commands.build_unfiltered_command(game, args.gid)
         disable_vk = True
     else:
         argv = commands.build_command(game, args.gid)
         disable_vk = commands.filter_disabled(game)
-    mode_label = commands.run_mode(game, args.gid, unfiltered=(args.mode == "unfiltered"))
+    extra_env = commands.extra_env(game, unfiltered=unfiltered)
+    mode_label = commands.run_mode(game, args.gid, unfiltered=unfiltered)
+    env_parts = [f"{k}={shlex.quote(v)}" for k, v in extra_env.items()]
+    if disable_vk:
+        env_parts.append("DISABLE_VKBASALT=1")
+    cmd_parts = env_parts + [shlex.quote(a) for a in argv]
     _jprint({
         "argv": argv,
+        "extra_env": extra_env,
         "disable_vkbasalt": disable_vk,
         "mode": mode_label,
-        "command": ("DISABLE_VKBASALT=1 " if disable_vk else "") + " ".join(argv),
+        "command": " ".join(cmd_parts),
         "updated_plugins": updated_plugins,
     })
     return 0
@@ -680,36 +690,82 @@ def _catalog_fetch_cover(args):
 
 def _catalog_check_updates(args):
     from . import library, store
-    from .providers import base, f95zone
+    from .providers import base, dlsite, f95zone, ryuugames
     from datetime import datetime, timezone
+    import time
     games = store.load_games()
     target_gids = [args.gid] if args.gid else list(games.keys())
-    gid_to_tid: dict[str, str] = {}
+    f95_gid_to_tid: dict[str, str] = {}
+    ryuu_targets: list[tuple[str, dict]] = []
+    dlsite_targets: list[tuple[str, dict]] = []
+
     for gid in target_gids:
         game = games.get(gid)
         if not isinstance(game, dict):
             continue
         cat = game.get("catalog") if isinstance(game.get("catalog"), dict) else {}
         for src in (cat.get("sources") or []):
-            if isinstance(src, dict) and src.get("provider") == "f95zone":
+            if not isinstance(src, dict):
+                continue
+            prov_name = str(src.get("provider") or "").lower()
+            if prov_name == "f95zone" and gid not in f95_gid_to_tid:
                 tid = f95zone.parse_thread_id(src.get("id") or src.get("url") or "")
                 if tid:
-                    gid_to_tid[gid] = tid
-                    break
-    if not gid_to_tid:
-        _jprint({"ok": True, "checked": 0, "updated": [], "versions": {}})
+                    f95_gid_to_tid[gid] = tid
+            elif prov_name == "ryuugames" and src.get("url") and ryuugames.parse_ryuugames_slug(src.get("url")):
+                if not any(g == gid for g, _ in ryuu_targets):
+                    ryuu_targets.append((gid, src))
+            elif prov_name == "dlsite" and (src.get("id") or src.get("url")):
+                if not any(g == gid for g, _ in dlsite_targets):
+                    dlsite_targets.append((gid, src))
+
+    total_checked = len(f95_gid_to_tid) + len(ryuu_targets) + len(dlsite_targets)
+    if total_checked == 0:
+        _jprint({"ok": True, "checked": 0, "updated": [], "versions": {}, "errors": {}})
         return 0
-    prov = f95zone.F95zoneProvider()
-    try:
-        versions = prov.check_updates(list(gid_to_tid.values()))
-    except base.ProviderError as exc:
-        return _fail(str(exc))
+
+    errors: dict[str, str] = {}
+    f95_versions: dict[str, str] = {}
+    if f95_gid_to_tid:
+        f95_prov = f95zone.F95zoneProvider()
+        try:
+            f95_versions = f95_prov.check_updates(list(f95_gid_to_tid.values()))
+        except base.ProviderError as exc:
+            errors["f95zone"] = str(exc)
+
+    ryuu_results: dict[str, dict] = {}
+    if ryuu_targets:
+        ryuu_prov = ryuugames.RyuugamesProvider()
+        for idx, (gid, src) in enumerate(ryuu_targets):
+            if idx > 0:
+                time.sleep(0.35)
+            try:
+                res = ryuu_prov.check_update(src)
+                if res:
+                    ryuu_results[gid] = res
+            except base.ProviderError as exc:
+                errors["ryuugames"] = str(exc)
+
+    dlsite_results: dict[str, dict] = {}
+    if dlsite_targets:
+        dl_prov = dlsite.DlsiteProvider()
+        for idx, (gid, src) in enumerate(dlsite_targets):
+            if idx > 0:
+                time.sleep(0.35)
+            try:
+                res = dl_prov.check_update(src)
+                if res:
+                    dlsite_results[gid] = res
+            except base.ProviderError as exc:
+                errors["dlsite"] = str(exc)
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     updated = []
+    updated_gids: set[str] = set()
 
     def _apply(items):
-        for gid, tid in gid_to_tid.items():
+        # 1. F95zone batch results
+        for gid, tid in f95_gid_to_tid.items():
             if gid not in items:
                 continue
             cand = dict(items[gid])
@@ -724,7 +780,7 @@ def _catalog_check_updates(args):
             if not matched_indices:
                 continue
             cat["last_checked_at"] = now_iso
-            ver = versions.get(tid, "")
+            ver = f95_versions.get(tid, "")
             if ver:
                 prev_lat = str(cat.get("latest_version") or "")
                 cat["latest_version"] = ver
@@ -733,16 +789,93 @@ def _catalog_check_updates(args):
                     srcs[idx]["synced_at"] = now_iso
                 cat["sources"] = srcs
                 if library.versions_differ(cat.get("installed_version", ""), ver, cat.get("ignored_version", "")) or (ver != prev_lat and not cat.get("installed_version")):
-                    updated.append({"gid": gid, "thread_id": tid, "latest_version": ver})
+                    updated.append({"gid": gid, "provider": "f95zone", "thread_id": tid, "latest_version": ver})
+                    updated_gids.add(gid)
+            cand["catalog"] = library.normalize_catalog(cat)
+            items[gid] = cand
+
+        # 2. Ryuugames per-source results
+        for gid, res in ryuu_results.items():
+            if gid not in items:
+                continue
+            cand = dict(items[gid])
+            cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+            srcs = [dict(s) if isinstance(s, dict) else s for s in (cat.get("sources") or [])]
+            has_f95 = gid in f95_gid_to_tid and bool(f95_versions.get(f95_gid_to_tid[gid]))
+            ver = str(res.get("version") or "").strip()
+            upd_date = str(res.get("updated_date") or "").strip()[:10]
+            cat["last_checked_at"] = now_iso
+            for s in srcs:
+                if isinstance(s, dict) and str(s.get("provider") or "").lower() == "ryuugames":
+                    if ver:
+                        s["version"] = ver
+                    s["synced_at"] = now_iso
+                    if upd_date:
+                        extra = dict(s.get("extra") if isinstance(s.get("extra"), dict) else {})
+                        extra["updated_date"] = upd_date
+                        s["extra"] = extra
+            cat["sources"] = srcs
+            if ver and not has_f95:
+                prev_lat = str(cat.get("latest_version") or "")
+                cat["latest_version"] = ver
+                if gid not in updated_gids and (
+                    library.versions_differ(cat.get("installed_version", ""), ver, cat.get("ignored_version", ""))
+                    or (ver != prev_lat and not cat.get("installed_version"))
+                ):
+                    updated.append({"gid": gid, "provider": "ryuugames", "latest_version": ver})
+                    updated_gids.add(gid)
+            cand["catalog"] = library.normalize_catalog(cat)
+            items[gid] = cand
+
+        # 3. DLsite per-source ISO date comparison (NEVER write ISO date into latest_version)
+        for gid, res in dlsite_results.items():
+            if gid not in items:
+                continue
+            cand = dict(items[gid])
+            cat = dict(cand.get("catalog") if isinstance(cand.get("catalog"), dict) else library.default_catalog())
+            srcs = [dict(s) if isinstance(s, dict) else s for s in (cat.get("sources") or [])]
+            new_date = str(res.get("updated_date") or "").strip()[:10]
+            cat["last_checked_at"] = now_iso
+            base_cat_date = str(cat.get("updated_date") or "").strip()[:10]
+            if not library.ISO_DATE_RE.fullmatch(base_cat_date):
+                base_cat_date = ""
+            if library.ISO_DATE_RE.fullmatch(new_date):
+                for s in srcs:
+                    if isinstance(s, dict) and str(s.get("provider") or "").lower() == "dlsite":
+                        s["synced_at"] = now_iso
+                        extra = dict(s.get("extra") if isinstance(s.get("extra"), dict) else {})
+                        seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
+                        if not library.ISO_DATE_RE.fullmatch(seen):
+                            seen = base_cat_date
+                        if not seen:
+                            extra["last_seen_update_date"] = new_date
+                            if not base_cat_date:
+                                cat["updated_date"] = new_date
+                        elif new_date > seen:
+                            extra["last_seen_update_date"] = seen
+                            extra["latest_update_date"] = new_date
+                            ign = str(cat.get("ignored_version") or "").strip().lower()
+                            if gid not in updated_gids and ign != f"{library.DLSITE_IGNORE_PREFIX}{new_date.lower()}":
+                                updated.append({"gid": gid, "provider": "dlsite", "updated_date": new_date})
+                                updated_gids.add(gid)
+                        else:
+                            extra["last_seen_update_date"] = seen
+                        s["extra"] = extra
+            cat["sources"] = srcs
             cand["catalog"] = library.normalize_catalog(cat)
             items[gid] = cand
 
     store.mutate_games(_apply)
+    if errors and not f95_versions and not ryuu_results and not dlsite_results:
+        first_err = next(iter(errors.values()))
+        _jprint({"ok": False, "error": first_err, "checked": total_checked, "updated": [], "errors": errors})
+        return 1
     _jprint({
         "ok": True,
-        "checked": len(gid_to_tid),
+        "checked": total_checked,
         "updated": updated,
-        "versions": {gid: versions.get(tid, "") for gid, tid in gid_to_tid.items()},
+        "versions": {gid: f95_versions.get(tid, "") for gid, tid in f95_gid_to_tid.items()},
+        "errors": errors,
         "last_checked_at": now_iso,
     })
     return 0
@@ -809,6 +942,122 @@ def _provider_auth_test(args):
     except base.ProviderError as exc:
         return _fail(str(exc))
     _jprint(res)
+    return 0
+
+
+def _prefix_info(args):
+    from . import prefix, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    _jprint(prefix.inspect_prefix(args.gid, game))
+    return 0
+
+
+def _prefix_cmd(args):
+    from . import prefix, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    res = prefix.build_prefix_tool_cmd(args.gid, game, args.tool, verbs=args.verb)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _prefix_reset(args):
+    from . import prefix, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    res = prefix.reset_prefix(args.gid, game, games=games)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _saves_inspect(args):
+    from . import saves, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    det = saves.detect_all_saves(args.gid, game)
+    det["snapshots"] = saves.list_snapshots(args.gid)
+    _jprint(det)
+    return 0
+
+
+def _saves_snapshot(args):
+    from . import saves, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    res = saves.create_snapshot(args.gid, game, label=args.label or "")
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _saves_list(args):
+    from . import saves
+    _jprint({"ok": True, "snapshots": saves.list_snapshots(args.gid)})
+    return 0
+
+
+def _saves_restore(args):
+    from . import saves, store
+    games = store.load_games()
+    game = games.get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    res = saves.restore_snapshot(args.gid, game, args.id)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _saves_delete(args):
+    from . import saves
+    res = saves.delete_snapshot(args.gid, args.id)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _library_export(args):
+    from . import portable
+    res = portable.export_library(args.output, include_covers=bool(args.include_covers), fmt=args.format)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _library_import(args):
+    from . import portable
+    res = portable.import_library(args.input, mode=args.mode, dry_run=bool(args.dry_run))
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _desktop_entry_create(args):
+    from . import desktop_entry, store
+    game = store.load_games().get(args.gid)
+    if not isinstance(game, dict):
+        return _fail(f"unknown game id '{args.gid}'")
+    res = desktop_entry.create_desktop_entry(args.gid, game)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _desktop_entry_remove(args):
+    from . import desktop_entry
+    res = desktop_entry.remove_desktop_entry(args.gid)
+    _jprint(res)
+    return 0 if res.get("ok") else 1
+
+
+def _desktop_entry_status(args):
+    from . import desktop_entry
+    _jprint(desktop_entry.desktop_entry_status(args.gid))
     return 0
 
 
@@ -1246,6 +1495,67 @@ def build_parser():
     p.add_argument("--backend", choices=("auto", "builtin", "cascade"), default="auto")
     p.add_argument("--stream", action="store_true")
     p.set_defaults(fn=_update_install)
+
+    p = sub.add_parser("prefix-info")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_prefix_info)
+
+    p = sub.add_parser("prefix-cmd")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--tool", choices=("winecfg", "winetricks"), required=True)
+    p.add_argument("--verb", action="append", default=[])
+    p.set_defaults(fn=_prefix_cmd)
+
+    p = sub.add_parser("prefix-reset")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_prefix_reset)
+
+    p = sub.add_parser("saves-inspect")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_saves_inspect)
+
+    p = sub.add_parser("saves-snapshot")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--label", default="")
+    p.set_defaults(fn=_saves_snapshot)
+
+    p = sub.add_parser("saves-list")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_saves_list)
+
+    p = sub.add_parser("saves-restore")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--id", required=True)
+    p.set_defaults(fn=_saves_restore)
+
+    p = sub.add_parser("saves-delete")
+    p.add_argument("--gid", required=True)
+    p.add_argument("--id", required=True)
+    p.set_defaults(fn=_saves_delete)
+
+    p = sub.add_parser("library-export")
+    p.add_argument("--output", required=True)
+    p.add_argument("--format", choices=("zip", "csv", "auto"), default="zip")
+    p.add_argument("--include-covers", action="store_true")
+    p.set_defaults(fn=_library_export)
+
+    p = sub.add_parser("library-import")
+    p.add_argument("--input", required=True)
+    p.add_argument("--mode", choices=("merge", "replace"), default="merge")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=_library_import)
+
+    p = sub.add_parser("desktop-entry-create")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_desktop_entry_create)
+
+    p = sub.add_parser("desktop-entry-remove")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_desktop_entry_remove)
+
+    p = sub.add_parser("desktop-entry-status")
+    p.add_argument("--gid", required=True)
+    p.set_defaults(fn=_desktop_entry_status)
 
     p = sub.add_parser("worker")
     p.set_defaults(fn=_worker)
