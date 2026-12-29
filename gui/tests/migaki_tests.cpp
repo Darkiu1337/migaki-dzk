@@ -3088,6 +3088,24 @@ private slots:
         QCOMPARE(backend.updatesAvailableCount(), 0);
         QVERIFY(backend.clearIgnoredUpdate());
         QCOMPARE(backend.updatesAvailableCount(), 1);
+        // F6: simultaneous semantic + DLsite date updates ignored in one click and restored on clear.
+        QVERIFY(backend.updateCatalogFields(QVariantMap{{"installed_version", "1.0"}, {"latest_version", "2.0"}}));
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+        QVERIFY(backend.ignoreLatestUpdate());
+        QCOMPARE(backend.updatesAvailableCount(), 0);
+        QVERIFY(backend.clearIgnoredUpdate());
+        QCOMPARE(backend.updatesAvailableCount(), 1);
+        // Restore semantic match so following tests match original setup.
+        QVERIFY(backend.updateCatalogFields(QVariantMap{{"installed_version", "1.0"}, {"latest_version", "1.0"}}));
+
+        // F4: changing prefix_mode on Runner Tools tab refreshes prefix info and saves.
+        backend.setActiveTab(1);
+        QSignalSpy prefixSpy(&backend, &Backend::prefixChanged);
+        QSignalSpy savesSpy(&backend, &Backend::savesChanged);
+        QVERIFY(backend.updateField("prefix_mode", "game"));
+        QVERIFY(prefixSpy.count() >= 1);
+        QVERIFY(savesSpy.count() >= 1);
+        backend.setActiveTab(0);
         backend.setRunnerFilter("native");
         QCOMPARE(backend.gamesModel()->rowCount(), 1);
         QCOMPARE(backend.activeFilterCount(), 1);
@@ -3235,6 +3253,28 @@ private slots:
             demo.selectGame(gidA);
             QTest::qWait(80);
             QCOMPARE(gsField->property("text").toString(), demo.selectedGame().value("gamescope_args").toString());
+
+            // F5: editing protonLaunchEnvField then switching to a non-Proton game must not leak env into the new game.
+            const int cnt = demo.gamesModel()->rowCount();
+            QString protonGid, nativeGid;
+            for (int i = 0; i < cnt; ++i) {
+                const QString g = demo.gamesModel()->data(demo.gamesModel()->index(i, 0), Qt::UserRole + 1).toString();
+                demo.selectGame(g);
+                const QString r = demo.selectedGame().value("runner").toString();
+                if (r == "proton" && protonGid.isEmpty()) protonGid = g;
+                if (r == "native" && nativeGid.isEmpty()) nativeGid = g;
+            }
+            QVERIFY(!protonGid.isEmpty() && !nativeGid.isEmpty());
+            demo.selectGame(protonGid);
+            QTest::qWait(80);
+            QQuickItem *envField = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT((envField = win->findChild<QQuickItem *>("protonLaunchEnvField")) != nullptr, 2000);
+            envField->forceActiveFocus();
+            QTest::qWait(40);
+            envField->setProperty("text", "LEAK_TEST=1");
+            demo.selectGame(nativeGid);
+            QTest::qWait(80);
+            QCOMPARE(demo.selectedGame().value("launch_env").toString(), QString());
         }
     }
 };

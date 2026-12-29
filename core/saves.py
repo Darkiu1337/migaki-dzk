@@ -135,6 +135,7 @@ def detect_all_saves(gid: str, game: dict, *, config: dict | None = None) -> dic
     path = str((game or {}).get("path") or "").strip()
     custom_path = str((game or {}).get("save_path") or "").strip()
     game_folder = detect.game_folder_for(runner, path) if path else ""
+    real_game_folder = _real(game_folder) if (game_folder and os.path.isdir(game_folder)) else ""
 
     locations: list[dict] = []
     seen_files: set[tuple[str, str]] = set()
@@ -182,14 +183,18 @@ def detect_all_saves(gid: str, game: dict, *, config: dict | None = None) -> dic
                 sz += fsz
             if not files:
                 return
-        locations.append({
+        loc_entry = {
             "id": loc_id,
             "kind": kind,
             "path": os.path.normpath(os.path.abspath(abs_dir)),
             "files": files,
             "count": len(files),
             "bytes": sz,
-        })
+        }
+        if loc_id.startswith("in-") and real_game_folder and _is_within(real_dir, real_game_folder):
+            rel_dir = os.path.relpath(real_dir, real_game_folder).replace("\\", "/")
+            loc_entry["rel_to_game"] = "." if rel_dir == "." else rel_dir
+        locations.append(loc_entry)
         total_files += len(files)
         total_bytes += sz
 
@@ -311,12 +316,15 @@ def create_snapshot(
                     total_files += 1
                     total_bytes += sz
                 if loc_files:
-                    manifest_locs.append({
+                    mloc = {
                         "id": loc["id"],
                         "kind": loc["kind"],
                         "path": base,
                         "files": loc_files,
-                    })
+                    }
+                    if loc.get("rel_to_game"):
+                        mloc["rel_to_game"] = loc["rel_to_game"]
+                    manifest_locs.append(mloc)
             manifest = {
                 "schema_version": 1,
                 "id": snap_name,
@@ -415,6 +423,10 @@ def restore_snapshot(
         return {"ok": False, "error": str(exc)}
 
     allowed_roots = _allowed_roots_for_game(gid, game, config=config)
+    runner = str((game or {}).get("runner") or "proton")
+    game_path = str((game or {}).get("path") or "").strip()
+    cur_game_folder = detect.game_folder_for(runner, game_path) if game_path else ""
+    cur_game_real = _real(cur_game_folder) if (cur_game_folder and os.path.isdir(cur_game_folder)) else ""
 
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -445,7 +457,20 @@ def restore_snapshot(
                     return {"ok": False, "error": "Invalid location in snapshot manifest."}
                 dest_base = str(loc.get("path") or "").strip()
                 if not dest_base or not any(_is_within(dest_base, root) for root in allowed_roots):
-                    return {"ok": False, "error": f"Restore destination outside allowed game roots: {dest_base}"}
+                    remapped = ""
+                    rel_to_game = str(loc.get("rel_to_game") or "").strip()
+                    if rel_to_game and cur_game_real:
+                        if rel_to_game == ".":
+                            cand = cur_game_real
+                        else:
+                            rel_parts = _clean_rel_parts(rel_to_game)
+                            cand = os.path.join(cur_game_real, *rel_parts)
+                        if _is_within(cand, cur_game_real) and not os.path.islink(cand):
+                            remapped = cand
+                    if remapped:
+                        dest_base = remapped
+                    else:
+                        return {"ok": False, "error": f"Restore destination outside allowed game roots: {dest_base}"}
                 for fmeta in (loc.get("files") or []):
                     rel = str(fmeta.get("rel") or "")
                     arcname = str(fmeta.get("arcname") or "")

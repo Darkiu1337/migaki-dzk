@@ -117,6 +117,7 @@ class SavesTests(unittest.TestCase):
         self.assertIn("unity_proton", kinds)
 
     def test_pre_update_snapshot_created_on_apply_upgrade(self):
+        import shutil
         new_dir = self.root / "Game_v2"
         (new_dir / "www" / "save").mkdir(parents=True)
         games_json = self.root / "games.json"
@@ -133,7 +134,36 @@ class SavesTests(unittest.TestCase):
             )
         self.assertTrue(res["ok"])
         snaps = saves.list_snapshots("my-rpg", backup_root=self.backup_root)
-        self.assertTrue(any(s["kind"] == "pre-update" for s in snaps))
+        pre_snaps = [s for s in snaps if s["kind"] == "pre-update"]
+        self.assertTrue(pre_snaps)
+
+        # F1: restoring a pre-update snapshot after side-by-side folder move & deletion of old dir succeeds.
+        shutil.rmtree(self.game_dir)
+        new_save = new_dir / "www" / "save" / "file1.rpgsave"
+        new_save.write_bytes(b"BROKEN")
+        updated_game = json.loads(games_json.read_text(encoding="utf-8"))["games"]["my-rpg"]
+        rest = saves.restore_snapshot(
+            "my-rpg", updated_game, pre_snaps[0]["id"],
+            backup_root=self.backup_root, config={}, check_running=False,
+        )
+        self.assertTrue(rest["ok"], rest)
+        self.assertEqual(new_save.read_bytes(), b"SAVE_V1")
+
+        # Crafted rel_to_game traversal must still be rejected.
+        bad_zip = saves.snapshots_dir_for("my-rpg", self.backup_root) / "badrel.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zf.writestr("files/in-0/file1.rpgsave", b"X")
+            zf.writestr("manifest.json", json.dumps({
+                "locations": [{"id": "in-0", "kind": "rpgmaker_mv", "path": "/nonexistent/old/save",
+                               "rel_to_game": "../escape",
+                               "files": [{"rel": "file1.rpgsave", "arcname": "files/in-0/file1.rpgsave",
+                                          "sha256": "0" * 64}]}]
+            }))
+        bad_rel = saves.restore_snapshot(
+            "my-rpg", updated_game, "badrel.zip",
+            backup_root=self.backup_root, config={}, check_running=False,
+        )
+        self.assertFalse(bad_rel["ok"])
 
     def test_restore_aborts_on_pre_restore_failure_and_upgrade_keeps_both_warnings(self):
         snap = saves.create_snapshot("my-rpg", self.game, label="base", backup_root=self.backup_root)

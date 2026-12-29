@@ -21,8 +21,8 @@ ALLOWED_COVER_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico"
 # Session cookies, tokens, and machine-local paths are NEVER exported.
 CONFIG_EXPORT_WHITELIST = frozenset({
     "language",
-    "theme",
-    "font_family",
+    "theme_mode",
+    "gui_font",
     "wow64",
     "wayland",
     "download_backend",
@@ -268,6 +268,19 @@ def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -
                 updated = sum(1 for g in valid_games if g in cur_games and cur_games[g] != valid_games[g])
 
             if not dry_run:
+                # Stage and validate all cover bytes before mutating JSON stores on disk.
+                staged_covers: list[tuple[str, bytes]] = []
+                if cover_entries:
+                    for arcname, fname in cover_entries:
+                        dest = os.path.join(paths.COVERS_DIR, fname)
+                        if os.path.islink(dest):
+                            continue
+                        if eff_mode == "merge" and os.path.isfile(dest):
+                            continue
+                        data = _read_zip_entry_bounded(zf, arcname, bytes_left)
+                        bytes_left -= len(data)
+                        staged_covers.append((dest, data))
+
                 def _apply_games(games: dict) -> None:
                     if eff_mode == "replace":
                         games.clear()
@@ -296,16 +309,9 @@ def import_library(in_path: str, *, mode: str = "merge", dry_run: bool = True) -
 
                     store.mutate_config(_apply_cfg, backup=True)
 
-                if cover_entries:
+                if staged_covers:
                     os.makedirs(paths.COVERS_DIR, exist_ok=True)
-                    for arcname, fname in cover_entries:
-                        dest = os.path.join(paths.COVERS_DIR, fname)
-                        if os.path.islink(dest):
-                            continue
-                        if eff_mode == "merge" and os.path.isfile(dest):
-                            continue
-                        data = _read_zip_entry_bounded(zf, arcname, bytes_left)
-                        bytes_left -= len(data)
+                    for dest, data in staged_covers:
                         fd, tmp_cov = tempfile.mkstemp(prefix=".migaki-cov-", dir=paths.COVERS_DIR)
                         try:
                             with os.fdopen(fd, "wb") as dst_f:

@@ -20,12 +20,24 @@ ColumnLayout {
     signal deleteSnapshotRequested(string snapshotId, string snapshotLabel)
 
     property string snapLabelDraft: ""
+    property string overridesGid: ""
+    property bool syncingOverrides: false
     readonly property var saves: backend.savesState || ({})
     readonly property var saveLocs: saves.locations ? saves.locations : []
     readonly property var saveSnaps: saves.snapshots ? saves.snapshots : []
     readonly property var pfxInfo: backend.prefixInfo || ({})
 
+    function canCommitOverrides() {
+        const curGid = (root.game && root.game.gid) ? String(root.game.gid) : ""
+        return !syncingOverrides && overridesGid.length > 0 && overridesGid === curGid
+    }
+
     function syncOverrideFields() {
+        const gid = (root.game && root.game.gid) ? String(root.game.gid) : ""
+        if (gid !== overridesGid)
+            snapLabelDraft = ""
+        syncingOverrides = true
+        overridesGid = gid
         const envVal = (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
         const argsVal = (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
         const gsVal = (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
@@ -34,6 +46,7 @@ ColumnLayout {
         if (nativeLaunchEnvField) nativeLaunchEnvField.text = envVal
         if (nativeLaunchArgsField) nativeLaunchArgsField.text = argsVal
         if (gamescopeArgsField) gamescopeArgsField.text = gsVal
+        syncingOverrides = false
     }
 
     onGameChanged: syncOverrideFields()
@@ -1339,6 +1352,8 @@ ColumnLayout {
                             selectedTextColor: theme.accentForeground
                             text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
                             onActiveFocusChanged: {
+                                if (!root.canCommitOverrides())
+                                    return
                                 if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
                                     if (!backend.updateField("launch_env", text))
                                         text = String((root.game && root.game.launch_env) || "")
@@ -1374,6 +1389,8 @@ ColumnLayout {
                     placeholderText: "-windowed --skip-intro"
                     text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
                     onEditingFinished: {
+                        if (!root.canCommitOverrides())
+                            return
                         if (text !== String((root.game && root.game.launch_args) || "")) {
                             if (!backend.updateField("launch_args", text))
                                 text = String((root.game && root.game.launch_args) || "")
@@ -1553,6 +1570,8 @@ ColumnLayout {
                             selectedTextColor: theme.accentForeground
                             text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
                             onActiveFocusChanged: {
+                                if (!root.canCommitOverrides())
+                                    return
                                 if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
                                     if (!backend.updateField("launch_env", text))
                                         text = String((root.game && root.game.launch_env) || "")
@@ -1588,6 +1607,8 @@ ColumnLayout {
                     placeholderText: "-windowed --skip-intro"
                     text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
                     onEditingFinished: {
+                        if (!root.canCommitOverrides())
+                            return
                         if (text !== String((root.game && root.game.launch_args) || "")) {
                             if (!backend.updateField("launch_args", text))
                                 text = String((root.game && root.game.launch_args) || "")
@@ -1676,6 +1697,8 @@ ColumnLayout {
                     enabled: root.upscaleOn
                     text: (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
                     onEditingFinished: {
+                        if (!root.canCommitOverrides())
+                            return
                         if (text.trim() !== String((root.game && root.game.gamescope_args) || "").trim()) {
                             if (!backend.setGamescopeArgs(text))
                                 text = String((root.game && root.game.gamescope_args) || "")

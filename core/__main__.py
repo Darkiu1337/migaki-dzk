@@ -847,6 +847,8 @@ def _catalog_check_updates(args):
                         seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
                         if not library.ISO_DATE_RE.fullmatch(seen):
                             seen = base_cat_date
+                        elif base_cat_date and base_cat_date > seen:
+                            seen = base_cat_date
                         if not seen:
                             extra["last_seen_update_date"] = new_date
                             if not base_cat_date:
@@ -855,7 +857,8 @@ def _catalog_check_updates(args):
                             extra["last_seen_update_date"] = seen
                             extra["latest_update_date"] = new_date
                             ign = str(cat.get("ignored_version") or "").strip().lower()
-                            if gid not in updated_gids and ign != f"{library.DLSITE_IGNORE_PREFIX}{new_date.lower()}":
+                            ign_dl = str(extra.get("ignored_update_date") or "").strip()[:10]
+                            if gid not in updated_gids and ign != f"{library.DLSITE_IGNORE_PREFIX}{new_date.lower()}" and ign_dl != new_date:
                                 updated.append({"gid": gid, "provider": "dlsite", "updated_date": new_date})
                                 updated_gids.add(gid)
                         else:

@@ -243,6 +243,8 @@ QString dlsitePendingUpdateDate(const QJsonObject &cat) {
             continue;
         if (ign == QStringLiteral("dlsite-date:") + cand.toLower())
             continue;
+        if (extra.value("ignored_update_date").toString().trimmed().left(10) == cand)
+            continue;
         QString seen = extra.value("last_seen_update_date").toString().trimmed().left(10);
         if (!isoDateRe.match(seen).hasMatch())
             seen = baseDate;
@@ -2117,6 +2119,14 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
         refreshSelectedToolsInternal(true);
     if (field == "upscale" || field == "path" || field == "runner")
         refreshUpscaleProfile(gid, true);
+    if (m_activeTab == 1 && !m_demoMode) {
+        if (field == "prefix_mode" || field == "proton") {
+            if (g.value("runner").toString("proton") == "proton")
+                refreshPrefixInfo();
+        }
+        if (field == "prefix_mode" || field == "path" || field == "runner")
+            refreshSaves();
+    }
     return true;
 }
 
@@ -5777,6 +5787,7 @@ bool Backend::markInstalledVersionCurrent() {
                 QJsonObject extra = so.value("extra").toObject();
                 extra.insert("last_seen_update_date", dlDate);
                 extra.remove("latest_update_date");
+                extra.remove("ignored_update_date");
                 so.insert("extra", extra);
             }
             nextSources.append(so);
@@ -5797,13 +5808,30 @@ bool Backend::ignoreLatestUpdate() {
     const QString inst = cat.value("installed_version").toString().trimmed();
     const QString lat = cat.value("latest_version").toString().trimmed();
     const QString ign = cat.value("ignored_version").toString().trimmed();
+    const bool semDiff = catalogVersionsDiffer(inst, lat, ign);
     const QString dlDate = dlsitePendingUpdateDate(cat);
-    const QString ignVal = catalogVersionsDiffer(inst, lat, ign)
-                               ? lat
-                               : (dlDate.isEmpty() ? QString() : QStringLiteral("dlsite-date:") + dlDate);
-    if (ignVal.isEmpty())
+    if (!semDiff && dlDate.isEmpty())
         return false;
-    if (!updateCatalogField("ignored_version", ignVal))
+    QVariantMap updates;
+    if (semDiff) {
+        updates.insert("ignored_version", lat);
+        if (!dlDate.isEmpty()) {
+            QJsonArray nextSources;
+            for (const QJsonValue &sv : cat.value("sources").toArray()) {
+                QJsonObject so = sv.toObject();
+                if (so.value("provider").toString().toLower() == "dlsite") {
+                    QJsonObject extra = so.value("extra").toObject();
+                    extra.insert("ignored_update_date", dlDate);
+                    so.insert("extra", extra);
+                }
+                nextSources.append(so);
+            }
+            updates.insert("sources", nextSources.toVariantList());
+        }
+    } else {
+        updates.insert("ignored_version", QStringLiteral("dlsite-date:") + dlDate);
+    }
+    if (!updateCatalogFields(updates))
         return false;
     showToast(tr("Update ignored."));
     return true;
@@ -5812,7 +5840,26 @@ bool Backend::ignoreLatestUpdate() {
 bool Backend::clearIgnoredUpdate() {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
-    return updateCatalogField("ignored_version", QString());
+    const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
+    QVariantMap updates;
+    updates.insert("ignored_version", QString());
+    bool touchedSources = false;
+    QJsonArray nextSources;
+    for (const QJsonValue &sv : cat.value("sources").toArray()) {
+        QJsonObject so = sv.toObject();
+        if (so.value("provider").toString().toLower() == "dlsite") {
+            QJsonObject extra = so.value("extra").toObject();
+            if (extra.contains("ignored_update_date")) {
+                extra.remove("ignored_update_date");
+                so.insert("extra", extra);
+                touchedSources = true;
+            }
+        }
+        nextSources.append(so);
+    }
+    if (touchedSources)
+        updates.insert("sources", nextSources.toVariantList());
+    return updateCatalogFields(updates);
 }
 
 bool Backend::addCatalogSource(const QString &provider, const QString &idOrUrl,

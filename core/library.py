@@ -321,6 +321,8 @@ def dlsite_pending_update_date(cat):
             continue
         if ign_raw == f"{DLSITE_IGNORE_PREFIX}{cand.lower()}":
             continue
+        if str(extra.get("ignored_update_date") or "").strip()[:10] == cand:
+            continue
         seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
         if not ISO_DATE_RE.fullmatch(seen):
             seen = base_cat_date

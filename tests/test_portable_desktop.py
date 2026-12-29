@@ -36,7 +36,8 @@ class PortableTests(unittest.TestCase):
         self.upscale_json.write_text(json.dumps({"games": {"alpha": {"filter": "cunny"}}}), encoding="utf-8")
         self.config_json.write_text(json.dumps({
             "language": "pt-BR",
-            "theme": "omarchy",
+            "theme_mode": "omarchy",
+            "gui_font": "Inter",
             "f95_cookie": "SECRET_COOKIE_SHOULD_NEVER_EXPORT",
             "api_token": "SECRET_TOKEN",
             "prefix": "/home/secret/prefix",
@@ -67,6 +68,8 @@ class PortableTests(unittest.TestCase):
                 self.assertNotIn("provider_auth.json", names)
                 cfg = json.loads(zf.read("config.json").decode("utf-8"))
                 self.assertEqual(cfg["language"], "pt-BR")
+                self.assertEqual(cfg["theme_mode"], "omarchy")
+                self.assertEqual(cfg["gui_font"], "Inter")
                 self.assertNotIn("f95_cookie", cfg)
                 self.assertNotIn("api_token", cfg)
                 self.assertNotIn("prefix", cfg)
@@ -90,6 +93,9 @@ class PortableTests(unittest.TestCase):
             self.assertTrue(merged["ok"])
             g_after_merge = json.loads(self.games_json.read_text())["games"]
             self.assertEqual(set(g_after_merge.keys()), {"alpha", "beta"})
+            c_after_merge = json.loads(self.config_json.read_text())
+            self.assertEqual(c_after_merge["theme_mode"], "omarchy")
+            self.assertEqual(c_after_merge["gui_font"], "Inter")
 
             replaced = portable.import_library(str(out_zip), mode="replace", dry_run=False)
             self.assertTrue(replaced["ok"])
@@ -118,6 +124,30 @@ class PortableTests(unittest.TestCase):
             dry = portable.import_library(str(empty_zip), mode="merge", dry_run=True)
             self.assertEqual(dry["skipped"], 1)
             self.assertEqual(dry["covers_count"], 0)
+
+    def test_import_stages_covers_before_mutating_stores(self):
+        orig_games_text = self.games_json.read_text(encoding="utf-8")
+        overflow_zip = self.root / "overflow.migaki.zip"
+        incoming = {
+            "games": {
+                "gamma": {"name": "Gamma", "runner": "native", "path": "/no/gamma.sh", "catalog": {"archived": "1"}}
+            }
+        }
+        with zipfile.ZipFile(overflow_zip, "w") as zf:
+            zf.writestr("games.json", json.dumps(incoming))
+            zf.writestr("covers/big.png", b"\x89PNG" + b"X" * 256)
+        real_read = portable._read_zip_entry_bounded
+
+        def _fail_on_cover(zf, name, limit_remaining):
+            if name == "covers/big.png":
+                raise ValueError("Archive exceeds safety size limit.")
+            return real_read(zf, name, limit_remaining)
+
+        p1, p2, p3, p4 = self._patches()
+        with p1, p2, p3, p4, mock.patch.object(portable, "_read_zip_entry_bounded", side_effect=_fail_on_cover):
+            res = portable.import_library(str(overflow_zip), mode="replace", dry_run=False)
+        self.assertFalse(res["ok"])
+        self.assertEqual(self.games_json.read_text(encoding="utf-8"), orig_games_text)
 
 
 class DesktopEntryTests(unittest.TestCase):

@@ -154,7 +154,13 @@ Item {
     }
     function closeActive() {
         if (actionConfirmDialog && actionConfirmDialog.visible) { actionConfirmDialog.close(); return }
-        if (importConfirmDialog && importConfirmDialog.visible) { backend.clearImportPreview(); importConfirmDialog.close(); return }
+        if (importConfirmDialog && importConfirmDialog.visible) {
+            if (!backend.portableBusy) {
+                backend.clearImportPreview()
+                importConfirmDialog.close()
+            }
+            return
+        }
         if (batchEditDialog && batchEditDialog.visible) { batchEditDialog.close(); return }
         if (prefixToolsDialog && prefixToolsDialog.visible) {
             if (!prefixToolsDialog.busy)
@@ -1819,6 +1825,7 @@ Item {
             anchors.centerIn: Overlay.overlay
             modal: true
             focus: true
+            closePolicy: backend.portableBusy ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
             padding: 20
             Material.roundedScale: theme.panelRadius
             Overlay.modal: Rectangle { color: theme.scrim }
@@ -1828,7 +1835,10 @@ Item {
                 border.color: theme.borderStrong
                 radius: theme.panelRadius
             }
-            onRejected: backend.clearImportPreview()
+            onRejected: {
+                if (!backend.portableBusy)
+                    backend.clearImportPreview()
+            }
             ColumnLayout {
                 width: icDlg.availableWidth
                 spacing: 12
@@ -1856,16 +1866,27 @@ Item {
                     spacing: 8
                     AppButton {
                         primary: true
-                        text: qsTr("Merge")
+                        enabled: !backend.portableBusy
+                        text: backend.portableBusy ? qsTr("Importing…") : qsTr("Merge")
                         onClicked: backend.applyImportLibrary("merge")
                     }
                     AppButton {
                         danger: true
+                        enabled: !backend.portableBusy
                         text: qsTr("Replace")
-                        onClicked: backend.applyImportLibrary("replace")
+                        onClicked: {
+                            dialogs.openConfirmAction(
+                                qsTr("Replace Library"),
+                                qsTr("Replace your entire library with this backup? Games not in the backup will be removed (a .bak backup is kept)."),
+                                qsTr("Replace"),
+                                true,
+                                function() { backend.applyImportLibrary("replace") }
+                            )
+                        }
                     }
                     AppButton {
                         ghost: true
+                        enabled: !backend.portableBusy
                         text: qsTr("Cancel")
                         onClicked: {
                             backend.clearImportPreview()

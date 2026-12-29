@@ -1039,6 +1039,12 @@ class CatalogAutoEnrichTests(unittest.TestCase):
             # Ignoring with dlsite-date:<iso> clears the pending flag.
             saved["dl"]["catalog"]["ignored_version"] = "dlsite-date:2026-12-01"
             self.assertFalse(library.has_catalog_update(saved["dl"]["catalog"]))
+            # F6: simultaneous semantic + DLsite date updates ignored without clobbering each other.
+            saved["dl"]["catalog"]["latest_version"] = "2.0"
+            saved["dl"]["catalog"]["ignored_version"] = "2.0"
+            self.assertTrue(library.has_catalog_update(saved["dl"]["catalog"]))
+            saved["dl"]["catalog"]["sources"][0]["extra"]["ignored_update_date"] = "2026-12-01"
+            self.assertFalse(library.has_catalog_update(saved["dl"]["catalog"]))
 
 
 if __name__ == "__main__":
