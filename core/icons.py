@@ -33,9 +33,29 @@ def _sniff_raster_ext(path):
     return ""
 
 
+def _rpgmaker_web_root(game_dir):
+    try:
+        from . import detect
+        wr = detect.find_rpgmaker_web_root(game_dir)
+        if wr is not None:
+            return wr[0]
+    except Exception:
+        pass
+    return ""
+
+
 def _manifest_icon(game_dir):
-    for mf in (os.path.join(game_dir, "package.json"),
-               os.path.join(game_dir, "www", "package.json")):
+    web_root = _rpgmaker_web_root(game_dir)
+    manifests = [os.path.join(game_dir, "package.json"),
+                 os.path.join(game_dir, "www", "package.json")]
+    if web_root:
+        manifests.insert(0, os.path.join(web_root, "package.json"))
+    seen = set()
+    for mf in manifests:
+        rp = os.path.realpath(mf)
+        if rp in seen:
+            continue
+        seen.add(rp)
         try:
             with open(mf) as f:
                 data = json.load(f)
@@ -44,8 +64,12 @@ def _manifest_icon(game_dir):
             continue
         if not icon or not isinstance(icon, str):
             continue
-        for cand in (os.path.join(game_dir, icon),
-                     os.path.join(game_dir, "www", os.path.basename(icon))):
+        icon_cands = [os.path.join(game_dir, icon),
+                      os.path.join(game_dir, "www", os.path.basename(icon))]
+        if web_root:
+            icon_cands.insert(0, os.path.join(web_root, icon))
+            icon_cands.append(os.path.join(web_root, "icon", os.path.basename(icon)))
+        for cand in icon_cands:
             if os.path.isfile(cand):
                 return cand
     return None
@@ -139,10 +163,17 @@ def find_local_icon_source(runner, path):
         base = path if os.path.isdir(path) else os.path.dirname(path)
         if not base or not os.path.isdir(base):
             return None
-        for cand in (_manifest_icon(base),
-                     os.path.join(base, "icon.png"),
-                     os.path.join(base, "icon.ico"),
-                     os.path.join(base, "game", "icon.png")):
+        web_root = _rpgmaker_web_root(base)
+        cands = [_manifest_icon(base)]
+        if web_root:
+            cands.append(os.path.join(web_root, "icon", "icon.png"))
+        cands.extend([
+            os.path.join(base, "icon", "icon.png"),
+            os.path.join(base, "icon.png"),
+            os.path.join(base, "icon.ico"),
+            os.path.join(base, "game", "icon.png"),
+        ])
+        for cand in cands:
             if cand and os.path.isfile(cand):
                 return ("img", cand)
         exe = _exe_of(base)

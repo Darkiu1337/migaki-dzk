@@ -6,7 +6,9 @@ bash TUI/runners a single fast, testable implementation.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -206,13 +208,229 @@ def list_windows_exes(directory: str | Path) -> list[str]:
     return exes
 
 
+_WEBVIEW2_MARKERS = (
+    b"ICoreWebView2",
+    b"WebView2Loader",
+    b"CoreWebView2Environment",
+)
+_PREFERRED_NESTED_WEB_DIRS = ("files", "app", "game", "web", "content")
+_TITLE_TAG_RE = re.compile(r"<title[^>]*>\s*([^<]+?)\s*</title>", re.IGNORECASE | re.DOTALL)
+
+
+def is_webview2_exe(path: str | Path) -> bool:
+    """True for a Windows PE binary that embeds/loads Microsoft WebView2."""
+    p = str(path or "")
+    if not p or not os.path.isfile(p) or not is_windows_pe(p):
+        return False
+    try:
+        size = os.path.getsize(p)
+        if size <= 0 or size > 16 * 1024 * 1024:
+            return False
+        limit = min(size, 4 * 1024 * 1024)
+        chunk_size = 256 * 1024
+        read_total = 0
+        tail = b""
+        with open(p, "rb") as f:
+            while read_total < limit:
+                to_read = min(chunk_size, limit - read_total)
+                chunk = f.read(to_read)
+                if not chunk:
+                    break
+                buf = tail + chunk
+                if any(marker in buf for marker in _WEBVIEW2_MARKERS):
+                    return True
+                tail = chunk[-64:]
+                read_total += len(chunk)
+    except OSError:
+        return False
+    return False
+
+
+def _rpgmaker_core_in_dir(web_dir: str) -> str:
+    """Return 'MZ', 'MV', or '' if *web_dir* contains an RPG Maker MV/MZ web root."""
+    if not os.path.isfile(os.path.join(web_dir, "index.html")):
+        return ""
+    if os.path.isfile(os.path.join(web_dir, "js", "rmmz_core.js")):
+        return "MZ"
+    if os.path.isfile(os.path.join(web_dir, "js", "rpg_core.js")):
+        return "MV"
+    return ""
+
+
+def find_rpgmaker_web_root(directory: str | Path) -> tuple[str, str, str] | None:
+    """Locate an RPG Maker MV/MZ web root from a file or directory path.
+
+    Returns ``(web_root, core, layout)`` where:
+      - ``core`` is ``'MZ'`` or ``'MV'``
+      - ``layout`` is ``'www'``, ``'root'``, or ``'nested'``
+    or ``None`` when no RPG Maker web root is found.
+    """
+    t = str(directory or "").strip()
+    if not t:
+        return None
+    if os.path.isfile(t):
+        d = os.path.dirname(os.path.abspath(t))
+    elif os.path.isdir(t):
+        d = os.path.abspath(t)
+    else:
+        return None
+
+    www_dir = os.path.join(d, "www")
+    core = _rpgmaker_core_in_dir(www_dir)
+    if core:
+        return (www_dir, core, "www")
+
+    core = _rpgmaker_core_in_dir(d)
+    if core:
+        return (d, core, "root")
+
+    try:
+        entries = sorted(os.listdir(d))
+    except OSError:
+        return None
+
+    subdirs = []
+    seen = set()
+    by_lower = {fn.lower(): fn for fn in entries}
+    for pref in _PREFERRED_NESTED_WEB_DIRS:
+        fn = by_lower.get(pref)
+        if fn and fn not in seen:
+            seen.add(fn)
+            subdirs.append(fn)
+    for fn in entries:
+        low = fn.lower()
+        if fn in seen or fn.startswith(".") or low in _SCAN_IGNORED_DIRS or low == "migaki_decrypted":
+            continue
+        seen.add(fn)
+        subdirs.append(fn)
+
+    for fn in subdirs:
+        sub = os.path.join(d, fn)
+        if not os.path.isdir(sub):
+            continue
+        core = _rpgmaker_core_in_dir(sub)
+        if core:
+            return (sub, core, "nested")
+    return None
+
+
+def _has_ward_portable_js(web_root: str) -> bool:
+    if not web_root:
+        return False
+    p = os.path.join(web_root, "js", "portable.js")
+    if not os.path.isfile(p):
+        return False
+    try:
+        with open(p, "rb") as f:
+            data = f.read(512 * 1024)
+        return b"installWardStorage" in data or b"WardPortableFiles" in data
+    except OSError:
+        return False
+
+
+def rpgmaker_layout(target: str | Path) -> dict:
+    """Resolve full RPG Maker MV/MZ layout metadata for *target*."""
+    engine, _runner, _conf, det_root, _detail = detect_engine(target)
+    t = str(target or "").strip()
+    if det_root and os.path.isdir(det_root):
+        root = det_root
+    elif t and os.path.isdir(t):
+        root = os.path.abspath(t)
+    elif t and os.path.isfile(t):
+        root = os.path.dirname(os.path.abspath(t))
+    else:
+        root = det_root
+
+    wr = find_rpgmaker_web_root(root) if root else None
+    web_root, core, layout = wr if wr else ("", "", "")
+    exes = list_windows_exes(root) if root else []
+    has_wv2_exe = any(is_webview2_exe(p) for p in exes)
+    has_portable_js = bool(web_root and os.path.isfile(os.path.join(web_root, "js", "portable.js")))
+    has_ward_portable = _has_ward_portable_js(web_root)
+    is_webview2 = bool(layout == "nested" or has_wv2_exe or has_portable_js)
+
+    if root and (
+        has_ward_portable
+        or os.path.isdir(os.path.join(root, "Save"))
+        or (layout == "nested" and is_webview2)
+    ):
+        save_dir = os.path.join(root, "Save")
+    elif web_root:
+        save_dir = os.path.join(web_root, "save")
+    else:
+        save_dir = ""
+
+    title = ""
+    if web_root:
+        sys_json = os.path.join(web_root, "data", "System.json")
+        if os.path.isfile(sys_json):
+            try:
+                with open(sys_json, encoding="utf-8-sig", errors="replace") as f:
+                    sdata = json.load(f)
+                if isinstance(sdata, dict):
+                    title = str(sdata.get("gameTitle") or "").strip()
+            except (OSError, ValueError):
+                pass
+        if not title:
+            idx_html = os.path.join(web_root, "index.html")
+            if os.path.isfile(idx_html):
+                try:
+                    with open(idx_html, encoding="utf-8-sig", errors="replace") as f:
+                        html = f.read(32768)
+                    m = _TITLE_TAG_RE.search(html)
+                    if m:
+                        title = m.group(1).strip()
+                except OSError:
+                    pass
+    if not title and root:
+        title = os.path.basename(root.rstrip(os.sep))
+
+    width, height = (1280, 720) if core == "MZ" else (816, 624)
+    if root and engine == "rpgmaker-mv":
+        try:
+            from . import upscale as _upscale
+            base_res = _upscale.engine_base(root, "rpgmaker")
+            if base_res and "x" in base_res.lower():
+                w_str, h_str = base_res.lower().split("x", 1)
+                w, h = int(w_str), int(h_str)
+                if w > 0 and h > 0:
+                    width, height = w, h
+        except Exception:
+            pass
+
+    icon = ""
+    if web_root and os.path.isfile(os.path.join(web_root, "icon", "icon.png")):
+        icon = "icon/icon.png"
+
+    return {
+        "engine": engine,
+        "root": root,
+        "web_root": web_root,
+        "core": core,
+        "layout": layout,
+        "is_webview2": is_webview2,
+        "has_ward_portable": has_ward_portable,
+        "save_dir": save_dir,
+        "title": title,
+        "width": width,
+        "height": height,
+        "icon": icon,
+    }
+
+
 def _is_alternate_rpgmaker_exe(path: str | Path) -> bool:
     """True for a non-stock Windows `.exe` inside an RPG Maker folder (e.g. `Game_en.exe`)."""
     p = str(path or "")
     if not p or not os.path.isfile(p):
         return False
     base = os.path.basename(p).lower()
-    return base.endswith(".exe") and base != "game.exe" and not is_helper_exe(p) and is_windows_pe(p)
+    return (
+        base.endswith(".exe")
+        and base != "game.exe"
+        and not is_helper_exe(p)
+        and is_windows_pe(p)
+        and not is_webview2_exe(p)
+    )
 
 
 def main_exe(directory: str | Path) -> str:
@@ -332,34 +550,52 @@ def detect_engine(target: str | Path) -> tuple[str, str, str, str, str]:
 
     base = os.path.basename(d)
 
-    # 1. RPG Maker MV / MZ (Chromium/NW.js)
-    www_idx = os.path.join(d, "www", "index.html")
-    if os.path.isfile(www_idx) and (
-        os.path.isfile(os.path.join(d, "www", "js", "rpg_core.js"))
-        or os.path.isfile(os.path.join(d, "www", "js", "rmmz_core.js"))
-    ):
-        core = "MZ" if os.path.isfile(os.path.join(d, "www", "js", "rmmz_core.js")) else "MV"
-        if _is_alternate_rpgmaker_exe(t):
-            return ("rpgmaker-mv", "proton", "high", d, f"RPG Maker {core} ({os.path.basename(t)})")
-        alts = [os.path.basename(p) for p in list_windows_exes(d) if os.path.basename(p).lower() != "game.exe"]
-        if alts:
-            return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core} (+ {', '.join(alts)})")
-        return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core}")
+    # 1. RPG Maker MV / MZ (Chromium/NW.js, incl. nested/WebView2 portable layouts)
+    wr = find_rpgmaker_web_root(d)
+    if wr is not None:
+        _web_root, core, layout = wr
+        root = d
+        if layout == "root":
+            parent = os.path.dirname(d)
+            if base == "www":
+                root = parent
+                exes = list_windows_exes(root)
+                non_wv2_alts = [
+                    os.path.basename(p) for p in exes
+                    if os.path.basename(p).lower() != "game.exe" and not is_webview2_exe(p)
+                ]
+                has_wv2 = any(is_webview2_exe(p) for p in exes)
+                if has_wv2:
+                    detail = f"RPG Maker {core} (WebView2 portable)"
+                    if non_wv2_alts:
+                        detail += f" (+ {', '.join(non_wv2_alts)})"
+                    return ("rpgmaker-mv", "rpgmaker", "high", root, detail)
+                return ("rpgmaker-mv", "rpgmaker", "high", root, f"RPG Maker {core} (www/ depth)")
+            parent_exes = list_windows_exes(parent)
+            if base.lower() == "files" or any(is_webview2_exe(p) for p in parent_exes):
+                root = parent
+                layout = "nested"
 
-    root_idx = os.path.join(d, "index.html")
-    if os.path.isfile(root_idx) and (
-        os.path.isfile(os.path.join(d, "js", "rpg_core.js"))
-        or os.path.isfile(os.path.join(d, "js", "rmmz_core.js"))
-    ):
-        core = "MZ" if os.path.isfile(os.path.join(d, "js", "rmmz_core.js")) else "MV"
-        if base == "www":
-            return ("rpgmaker-mv", "rpgmaker", "high", os.path.dirname(d), f"RPG Maker {core} (www/ depth)")
+        exes = list_windows_exes(root)
+        has_wv2 = any(is_webview2_exe(p) for p in exes)
+        non_wv2_alts = [
+            os.path.basename(p) for p in exes
+            if os.path.basename(p).lower() != "game.exe" and not is_webview2_exe(p)
+        ]
         if _is_alternate_rpgmaker_exe(t):
-            return ("rpgmaker-mv", "proton", "high", d, f"RPG Maker {core} ({os.path.basename(t)})")
-        alts = [os.path.basename(p) for p in list_windows_exes(d) if os.path.basename(p).lower() != "game.exe"]
-        if alts:
-            return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core} (+ {', '.join(alts)})")
-        return ("rpgmaker-mv", "rpgmaker", "high", d, f"RPG Maker {core} desktop export")
+            return ("rpgmaker-mv", "proton", "high", root, f"RPG Maker {core} ({os.path.basename(t)})")
+        if layout == "nested" or has_wv2:
+            detail = f"RPG Maker {core} (WebView2 portable)"
+            if non_wv2_alts:
+                detail += f" (+ {', '.join(non_wv2_alts)})"
+            return ("rpgmaker-mv", "rpgmaker", "high", root, detail)
+        if layout == "www":
+            if non_wv2_alts:
+                return ("rpgmaker-mv", "rpgmaker", "high", root, f"RPG Maker {core} (+ {', '.join(non_wv2_alts)})")
+            return ("rpgmaker-mv", "rpgmaker", "high", root, f"RPG Maker {core}")
+        if non_wv2_alts:
+            return ("rpgmaker-mv", "rpgmaker", "high", root, f"RPG Maker {core} (+ {', '.join(non_wv2_alts)})")
+        return ("rpgmaker-mv", "rpgmaker", "high", root, f"RPG Maker {core} desktop export")
 
     # 2. RPG Maker 2000 / 2003 (RPG_RT)
     try:
@@ -617,15 +853,14 @@ def _launch_candidates_from_detection(t: str, detected: tuple) -> list[dict]:
     ordered_exes = sorted(exes, key=lambda p: (os.path.basename(p).lower() == "game.exe", os.path.basename(p).lower()))
 
     if engine == "rpgmaker-mv":
-        alts = [p for p in ordered_exes if os.path.basename(p).lower() != "game.exe"]
-        if not alts and len(ordered_exes) <= 1:
+        non_wv2_exes = [p for p in ordered_exes if not is_webview2_exe(p)]
+        alts = [p for p in non_wv2_exes if os.path.basename(p).lower() != "game.exe"]
+        if not alts and len(non_wv2_exes) <= 1:
             return []
-        core = "MZ" if (
-            os.path.isfile(os.path.join(root, "www", "js", "rmmz_core.js"))
-            or os.path.isfile(os.path.join(root, "js", "rmmz_core.js"))
-        ) else "MV"
+        wr = find_rpgmaker_web_root(root)
+        core = wr[1] if wr else "MV"
         cands = [{"label": f"RPG Maker {core} (Linux)", "path": root, "runner": "rpgmaker"}]
-        for exe in ordered_exes:
+        for exe in non_wv2_exes:
             cands.append({"label": f"{os.path.basename(exe)} (Proton)", "path": exe, "runner": "proton"})
         return cands
 

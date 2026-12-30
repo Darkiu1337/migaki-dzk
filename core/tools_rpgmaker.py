@@ -1282,6 +1282,13 @@ def _candidate_js_dirs(game_dir: str | Path) -> list[Path]:
     candidates: list[Path] = []
     if root.name == "js":
         candidates.append(root)
+    try:
+        from . import detect as _detect
+        wr = _detect.find_rpgmaker_web_root(root)
+        if wr is not None:
+            candidates.append(Path(wr[0]) / "js")
+    except Exception:
+        pass
     candidates.extend([
         root / "www" / "js",
         root / "js",
@@ -1636,7 +1643,8 @@ def ensure_root_package_json(game_dir: str | Path) -> dict:
     (``packagefiles/package.json``), so a game's manifest contents are not used
     by the launch path; the wrapper only checks that the file exists. Repacks
     sometimes ship only ``www/package.json`` (or none), so create a minimal
-    root manifest. Existing files are never modified.
+    root manifest. Nested web roots (e.g. ``Files/index.html``) use direct
+    NW.js staging and are never modified. Existing files are never modified.
     """
     root = Path(game_dir)
     root_pkg = root / "package.json"
@@ -1644,6 +1652,16 @@ def ensure_root_package_json(game_dir: str | Path) -> dict:
         return {"ok": False, "created": False, "message": "Game folder does not exist."}
     if root_pkg.is_file():
         return {"ok": True, "created": False, "path": str(root_pkg)}
+
+    from . import detect as _detect
+    wr = _detect.find_rpgmaker_web_root(root)
+    if wr is not None and wr[2] == "nested":
+        return {
+            "ok": True,
+            "created": False,
+            "nested": True,
+            "message": "Nested RPG Maker web root uses direct NW.js staging.",
+        }
 
     if (root / "www" / "index.html").is_file():
         main = "www/index.html"

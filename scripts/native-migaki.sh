@@ -80,7 +80,12 @@ case "$GLMODE" in
 esac
 
 if [ "$GLMODE" = "zink" ]; then
-  ak_zink_env "$GPU"
+  if [ -n "${DISABLE_VKBASALT:-}" ]; then
+    [ "$DRYRUN" = "1" ] || ak_log "gl: shaders disabled — skipping Zink (using native OpenGL)"
+    GLMODE="auto"
+  else
+    ak_zink_env "$GPU"
+  fi
 fi
 if [ -n "$LANG_SET" ]; then
   export LANG="$LANG_SET"

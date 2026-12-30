@@ -486,6 +486,12 @@ def _rpgmaker_ensure_package(args):
     return 0
 
 
+def _rpgmaker_layout(args):
+    from . import detect
+    _jprint(detect.rpgmaker_layout(args.path))
+    return 0
+
+
 def _rpgmaker_decrypt(args):
     from . import detect, store, tools_rpgmaker_decrypt
     path = args.path or ""
@@ -1362,6 +1368,10 @@ def build_parser():
     p = sub.add_parser("rpgmaker-ensure-package")
     p.add_argument("--path", default="")
     p.set_defaults(fn=_rpgmaker_ensure_package)
+
+    p = sub.add_parser("rpgmaker-layout")
+    p.add_argument("path")
+    p.set_defaults(fn=_rpgmaker_layout)
 
     p = sub.add_parser("rpgmaker-decrypt")
     p.add_argument("--gid", default="")

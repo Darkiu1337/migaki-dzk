@@ -165,6 +165,178 @@ class ScriptHardeningTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="migaki-hardening-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
+    def test_native_skips_zink_when_shaders_disabled(self):
+        home = self.tmp / "home-native"
+        home.mkdir()
+        stub = self.tmp / "fake-game.sh"
+        stub.write_text("#!/bin/sh\necho MESA=${MESA_LOADER_DRIVER_OVERRIDE:-unset}\necho GALLIUM=${GALLIUM_DRIVER:-unset}\n", encoding="utf-8")
+        stub.chmod(0o755)
+        native_sh = ROOT / "scripts" / "native-migaki.sh"
+        env = dict(os.environ, HOME=str(home))
+        env.pop("MESA_LOADER_DRIVER_OVERRIDE", None)
+        env.pop("GALLIUM_DRIVER", None)
+        env.pop("DISABLE_VKBASALT", None)
+
+        # Dry-run with DISABLE_VKBASALT=1 skips Zink.
+        dry_off = subprocess.run(
+            ["bash", str(native_sh), "--gl", "zink", "--dry-run", str(stub)],
+            env=dict(env, DISABLE_VKBASALT="1"),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(dry_off.returncode, 0, dry_off.stderr)
+        self.assertIn("gl=auto", dry_off.stdout)
+
+        # Actual launch with DISABLE_VKBASALT=1 never exports Zink overrides.
+        run_off = subprocess.run(
+            ["bash", str(native_sh), "--gl", "zink", str(stub)],
+            env=dict(env, DISABLE_VKBASALT="1"),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(run_off.returncode, 0, run_off.stderr)
+        self.assertIn("MESA=unset", run_off.stdout)
+        self.assertIn("GALLIUM=unset", run_off.stdout)
+
+        # Dry-run with shaders enabled keeps gl=zink.
+        dry_on = subprocess.run(
+            ["bash", str(native_sh), "--gl", "zink", "--dry-run", str(stub)],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(dry_on.returncode, 0, dry_on.stderr)
+        self.assertIn("gl=zink", dry_on.stdout)
+
+    def test_ak_template_patch_uses_angle_gl_and_toggles_vulkan_compositor(self):
+        home = self.tmp / "home-tpl"
+        home.mkdir()
+        tpl = self.tmp / "package.json"
+        tpl.write_text(json.dumps({"name": "tpl", "chromium-args": "--enable-webgl"}), encoding="utf-8")
+        lib = ROOT / "scripts" / "migaki-lib.sh"
+        base_env = dict(os.environ, HOME=str(home), MIGAKI_TEMPLATE=str(tpl))
+        base_env.pop("DISABLE_VKBASALT", None)
+
+        # Shaders ON: ANGLE GL + Vulkan compositor, no VulkanFromANGLE.
+        res_on = subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_template_patch'],
+            env=base_env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(res_on.returncode, 0, res_on.stderr)
+        data_on = json.loads(tpl.read_text(encoding="utf-8"))
+        args_on = data_on["chromium-args"]
+        self.assertIn("--use-angle=gl", args_on)
+        self.assertIn("--enable-features=Vulkan", args_on)
+        self.assertNotIn("VulkanFromANGLE", args_on)
+        self.assertNotIn("DefaultANGLEVulkan", args_on)
+
+        subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_template_restore'],
+            env=base_env, capture_output=True, text=True, timeout=10, check=True,
+        )
+        # Shaders OFF: ANGLE GL without Vulkan compositor.
+        res_off = subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_template_patch'],
+            env=dict(base_env, DISABLE_VKBASALT="1"),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(res_off.returncode, 0, res_off.stderr)
+        data_off = json.loads(tpl.read_text(encoding="utf-8"))
+        args_off = data_off["chromium-args"]
+        self.assertIn("--use-angle=gl", args_off)
+        self.assertNotIn("--enable-features=Vulkan", args_off)
+
+    def test_rpgmaker_nested_direct_dry_run_leaves_game_folder_untouched(self):
+        home = self.tmp / "home-direct"
+        home.mkdir()
+        game = self.tmp / "NestedRPG"
+        files = game / "Files"
+        (files / "js").mkdir(parents=True)
+        (files / "data").mkdir(parents=True)
+        (files / "index.html").write_text("<html><title>Nested</title></html>", encoding="utf-8")
+        (files / "js" / "rmmz_core.js").write_text("// mz", encoding="utf-8")
+        (files / "data" / "System.json").write_text('{"gameTitle":"Nested"}', encoding="utf-8")
+        fake_nw = self.tmp / "fake-nw"
+        fake_nw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_nw.chmod(0o755)
+        before_entries = sorted(str(p.relative_to(game)) for p in game.rglob("*"))
+
+        env = dict(os.environ, HOME=str(home), MIGAKI_NWJS_BIN=str(fake_nw), DISABLE_VKBASALT="1")
+        res = subprocess.run(
+            ["bash", str(ROOT / "scripts" / "rpgmaker-migaki.sh"),
+             "--dry-run", "--gamepath", str(game)],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("engine=mv-mz-direct", res.stdout)
+        self.assertIn(str(fake_nw), res.stdout)
+        after_entries = sorted(str(p.relative_to(game)) for p in game.rglob("*"))
+        self.assertEqual(before_entries, after_entries)
+        stage_base = home / ".cache" / "migaki" / "nw-stage"
+        leftover = list(stage_base.iterdir()) if stage_base.is_dir() else []
+        self.assertEqual(leftover, [])
+
+    def test_webview_shim_protocol(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        shim = ROOT / "scripts" / "migaki-webview-shim.js"
+        save_dir = self.tmp / "saves"
+        save_dir.mkdir()
+        harness = r"""
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const shimPath = process.argv[1];
+const saveDir = process.argv[2];
+process.env.MIGAKI_SAVE_DIR = saveDir;
+let quitCalls = 0;
+global.window = { close: () => { quitCalls++; } };
+global.nw = { App: { quit: () => { quitCalls++; } }, Shell: { openExternal: () => {} } };
+require(shimPath);
+const wv = window.chrome.webview;
+assert(wv && typeof wv.postMessage === 'function');
+
+function send(msg) {
+  return new Promise((resolve) => {
+    const cb = (ev) => {
+      if (String(ev.data).startsWith(msg.split('|')[0] + '|')) {
+        wv.removeEventListener('message', cb);
+        resolve(String(ev.data));
+      }
+    };
+    wv.addEventListener('message', cb);
+    wv.postMessage(msg);
+  });
+}
+
+(async () => {
+  assert.strictEqual(await send('1|list'), '1|ok|');
+  assert.strictEqual(await send('2|read|file1'), '2|error|Missing save');
+  const slotB64 = Buffer.from('slot-data').toString('base64');
+  assert.strictEqual(await send('3|write|file1|' + slotB64), '3|ok|');
+  assert.strictEqual(await send('4|read|file1'), '4|ok|' + slotB64);
+  assert.strictEqual(await send('5|list'), '5|ok|file1');
+  const globalPayload = Buffer.from('global|pipe').toString('base64') + '|extra';
+  assert.strictEqual(await send('6|commit|file2|' + slotB64 + '|' + globalPayload), '6|ok|');
+  assert(fs.existsSync(path.join(saveDir, 'file2.rmmzsave')));
+  assert(fs.existsSync(path.join(saveDir, 'global.rmmzsave')));
+  assert.strictEqual(await send('7|delete|file1'), '7|ok|');
+  assert(!fs.existsSync(path.join(saveDir, 'file1.rmmzsave')));
+  const bad = await send('8|read|../secret');
+  assert(bad.startsWith('8|error|'), bad);
+  const badOpen = await send('9|open|file:///etc/passwd');
+  assert(badOpen.startsWith('9|error|'), badOpen);
+  wv.postMessage('quit');
+  assert.strictEqual(quitCalls, 1);
+  wv.postMessage('10|quit');
+  assert.strictEqual(quitCalls, 2);
+  console.log('SHIM_OK');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        res = subprocess.run(
+            [node, "-e", harness, str(shim), str(save_dir)],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("SHIM_OK", res.stdout)
+
     def test_uninstall_dry_run_runtime_flag(self):
         root = self.tmp / "repo"
         root.mkdir()

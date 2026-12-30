@@ -65,8 +65,19 @@ def resolve_roots(game_path: str | Path) -> tuple[Path | None, Path | None, str]
     if js_dir is None:
         return None, None, ""
     variant = engine_variant(js_dir)
-    asset_root = js_dir.parent  # www/ on MV, game root on MZ
-    game_root = asset_root.parent if asset_root.name.lower() == "www" else asset_root
+    asset_root = js_dir.parent  # www/ on MV, Files/ on nested portable, game root on MZ
+    game_root: Path | None = None
+    try:
+        from . import detect as _detect
+        det_root = _detect.detect_engine(game_path)[3]
+        if det_root and os.path.isdir(det_root):
+            det_path = Path(det_root)
+            if asset_root.resolve() != det_path.resolve():
+                game_root = det_path
+    except Exception:
+        game_root = None
+    if game_root is None:
+        game_root = asset_root.parent if asset_root.name.lower() == "www" else asset_root
     return game_root, asset_root, variant
 
 

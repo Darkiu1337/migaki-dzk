@@ -138,21 +138,9 @@ PY
   exit 0
 fi
 
-# rpgmaker-linux launches every game from its shared NW.js manifest
-# (packagefiles/package.json), so only the presence of a root package.json
-# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
-# existing manifests are never rewritten.
-if [ ! -f "$GAMEPATH/package.json" ]; then
-  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
-    --path "$GAMEPATH" >/dev/null 2>&1 || true
-fi
-RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
 ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
 
-# Clear any stale gamescope helper left behind by a crashed run.
-rpg_clean_autoload
-
-# Engine sniff via the shared detector (MV/MZ incl. www/ depth normalization).
+# Engine sniff via the shared detector (MV/MZ incl. www/ & nested/WebView2 normalization).
 _DETECT="$(ak_detect_engine "$GAMEPATH")"
 ENGINE="${_DETECT%%|*}"; _rest="${_DETECT#*|}"
 _RUNNER="${_rest%%|*}"; _rest="${_rest#*|}"
@@ -160,6 +148,191 @@ _CONF="${_rest%%|*}"; _rest="${_rest#*|}"
 GAMEPATH="${_rest%%|*}"; DETAIL="${_rest#*|}"
 unset _DETECT _rest _RUNNER _CONF
 ak_log "engine: $ENGINE — $DETAIL"
+
+# Resolve layout metadata for MV/MZ so nested/WebView2 portable builds launch
+# through Migaki's isolated NW.js staging path without modifying the game folder.
+LAYOUT=""
+WEB_ROOT=""
+IS_WEBVIEW2="0"
+SAVE_DIR=""
+GAME_TITLE=""
+WIN_W="1280"
+WIN_H="720"
+WIN_ICON=""
+if [ "$ENGINE" = "rpgmaker-mv" ]; then
+  _LAYOUT_META="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$GAMEPATH" <<'PY' 2>/dev/null || true
+import sys
+from core import detect
+info = detect.rpgmaker_layout(sys.argv[1])
+def clean(v):
+    return str(v if v is not None else "").replace("\x1f", " ").replace("\n", " ").replace("\r", " ")
+print("\x1f".join([
+    clean(info.get("layout")),
+    clean(info.get("web_root")),
+    "1" if info.get("is_webview2") else "0",
+    clean(info.get("save_dir")),
+    clean(info.get("title")),
+    clean(info.get("width") or 1280),
+    clean(info.get("height") or 720),
+    clean(info.get("icon")),
+]))
+PY
+)"
+  if [ -n "$_LAYOUT_META" ]; then
+    IFS=$'\x1f' read -r LAYOUT WEB_ROOT IS_WEBVIEW2 SAVE_DIR GAME_TITLE WIN_W WIN_H WIN_ICON <<< "$_LAYOUT_META"
+  fi
+  unset _LAYOUT_META
+fi
+
+if [ "$ENGINE" = "rpgmaker-mv" ] && { [ "$LAYOUT" = "nested" ] || [ "$IS_WEBVIEW2" = "1" ]; }; then
+  [ -n "$WEB_ROOT" ] && [ -d "$WEB_ROOT" ] || ak_die "RPG Maker web root not found for: $GAMEPATH"
+  NW_BIN="$(ak_nwjs_clean_bin)" || ak_die "NW.js runtime not found (run ./install.sh to install rpgmaker-linux/NW.js)"
+  export XDG_SESSION_TYPE=x11
+  ak_gpu_icd_env "${GPU:-auto}"
+  ak_vkbasalt_env "$VARIANT"
+
+  STAGE_BASE="$HOME/.cache/migaki/nw-stage"
+  mkdir -p "$STAGE_BASE"
+  STAGE_DIR="$(mktemp -d "$STAGE_BASE/migaki-nw-XXXXXX")"
+  cleanup_direct() { rm -rf "$STAGE_DIR"; }
+  trap cleanup_direct EXIT INT TERM
+
+  for _entry in "$WEB_ROOT"/* "$WEB_ROOT"/.[!.]* "$WEB_ROOT"/..?*; do
+    [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+    _name="$(basename "$_entry")"
+    case "$_name" in
+      package.json|linux-webview-shim.js|_migaki_webview_shim.js|_migaki_gs_fullscreen.js) continue ;;
+    esac
+    ln -s "$_entry" "$STAGE_DIR/$_name"
+  done
+  unset _entry _name
+  ln -s "$MIGAKI_ROOT/scripts/migaki-webview-shim.js" "$STAGE_DIR/_migaki_webview_shim.js"
+
+  INJECT_END=""
+  if [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ]; then
+    INJECT_END="_migaki_gs_fullscreen.js"
+    cat > "$STAGE_DIR/$INJECT_END" <<'JS'
+// Temporary Migaki helper: enter DOM fullscreen (same as pressing F4) inside
+// gamescope so NW.js/Chromium outputs exact 1:1 native pixels instead of (W-1)x(H-1).
+(function () {
+  var tries = 0;
+  function enter() {
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    try {
+      if (typeof Graphics !== "undefined" && typeof Graphics._requestFullScreen === "function") {
+        Graphics._requestFullScreen();
+        return;
+      }
+      if (document.body && document.body.webkitRequestFullScreen) {
+        document.body.webkitRequestFullScreen();
+        return;
+      }
+    } catch (e) {}
+    if (++tries < 30) setTimeout(enter, 150);
+  }
+  if (document.readyState === "complete") setTimeout(enter, 200);
+  else window.addEventListener("load", function () { setTimeout(enter, 200); }, { once: true });
+})();
+JS
+  fi
+
+  env PYTHONPATH="$MIGAKI_ROOT" python3 - "$STAGE_DIR/package.json" "$GAME_TITLE" "$WIN_W" "$WIN_H" "$WIN_ICON" "$INJECT_END" <<'PY'
+import json, os, sys
+out_path, title, w_raw, h_raw, icon, inject_end = sys.argv[1:7]
+try:
+    w = max(1, int(w_raw))
+except ValueError:
+    w = 1280
+try:
+    h = max(1, int(h_raw))
+except ValueError:
+    h = 720
+args = (
+    "--enable-webgl --ignore-gpu-blacklist --ignore-gpu-blocklist "
+    "--force-gpu-rasterization --enable-gpu-rasterization --enable-zero-copy "
+    "--enable-gpu-async-worker-context --autoplay-policy=no-user-gesture-required "
+    "--enable-logging=stderr --use-gl=angle --use-angle=gl"
+)
+if not os.environ.get("DISABLE_VKBASALT"):
+    args += " --disable-gpu-sandbox --enable-features=Vulkan"
+win = {
+    "title": title or "Migaki RPG Maker",
+    "toolbar": False,
+    "width": w,
+    "height": h,
+}
+if icon:
+    win["icon"] = icon
+gs_res = os.environ.get("MIGAKI_GAMESCOPE_RENDER", "").strip().lower()
+if "x" in gs_res:
+    try:
+        gw, gh = (int(x) for x in gs_res.split("x", 1))
+        if gw > 0 and gh > 0:
+            win["width"] = gw
+            win["height"] = gh
+            win["frame"] = False
+            win["resizable"] = False
+    except ValueError:
+        pass
+manifest = {
+    "name": title or "migaki-rpgmaker",
+    "main": "index.html",
+    "inject_js_start": "_migaki_webview_shim.js",
+    "chromium-args": args,
+    "window": win,
+}
+if inject_end:
+    manifest["inject_js_end"] = inject_end
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2, ensure_ascii=False)
+PY
+
+  [ -n "$SAVE_DIR" ] || SAVE_DIR="$GAMEPATH/Save"
+  export MIGAKI_SAVE_DIR="$SAVE_DIR"
+  export FUTAGENIC_SAVE_DIR="$SAVE_DIR"
+
+  PROFILE_SLUG="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$GAMEPATH" <<'PY'
+import os, sys
+from core.library import slugify
+print(slugify(os.path.basename(sys.argv[1].rstrip(os.sep))))
+PY
+)"
+  PROFILE_DIR="$HOME/.cache/migaki/nw-profiles/${PROFILE_SLUG:-game}"
+  CMD=("$NW_BIN" "--ozone-platform=x11" "--user-data-dir=$PROFILE_DIR" "$STAGE_DIR")
+
+  if [ "$DRYRUN" = "1" ]; then
+    echo "filter=$VARIANT engine=mv-mz-direct gpu=$GPU fps=$FPS hud=$HUD web_root=$WEB_ROOT"
+    printf '%q ' "${CMD[@]}"
+    echo
+    cleanup_direct
+    trap - EXIT INT TERM
+    exit 0
+  fi
+
+  mkdir -p "$SAVE_DIR" "$PROFILE_DIR"
+  rm -f "$PROFILE_DIR/Singleton"* 2>/dev/null || true
+  [ "${MIGAKI_DEBUG:-0}" = "1" ] && set -x
+  cd "$GAMEPATH"
+  ak_kill_strays "$GAMEPATH"
+  status=0
+  "${CMD[@]}" || status=$?
+  cleanup_direct
+  trap - EXIT INT TERM
+  exit $status
+fi
+
+# rpgmaker-linux launches every game from its shared NW.js manifest
+# (packagefiles/package.json), so only the presence of a root package.json
+# matters for MV/MZ sniffing. Create a minimal one when a repack lacks it;
+# existing manifests are never rewritten.
+if [ "$ENGINE" = "rpgmaker-mv" ] && [ ! -f "$GAMEPATH/package.json" ]; then
+  env PYTHONPATH="$MIGAKI_ROOT" python3 -m core rpgmaker-ensure-package \
+    --path "$GAMEPATH" >/dev/null 2>&1 || true
+fi
+RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.sh)"
+
+# Clear any stale gamescope helper left behind by a crashed run.
+rpg_clean_autoload
 if [ "$ENGINE" != "rpgmaker-mv" ]; then
   EXE_CANDIDATE="$(find "$GAMEPATH" -maxdepth 1 -iname 'Game.exe' | head -n 1)"
   ak_log "not an MV/MZ (Chromium) game: vkBasalt filtering is not possible here."
@@ -195,41 +368,7 @@ rm -f "$HOME/.config/RPG Maker MV/MZ (cicpoffs mount)/Singleton"* 2>/dev/null ||
 
 # X11 ozone + Vulkan device for game+filter. ICD file names vary by distro.
 export XDG_SESSION_TYPE=x11
-case "${GPU:-auto}" in
-  nvidia|amd|intel)
-    # Honor the pick: on a hybrid laptop the active output may hang off a GPU
-    # other than the one X11/XWayland renders with (here HDMI is on the dGPU
-    # while the compositor is on the iGPU), and both can present. Only a manual
-    # MIGAKI_FORCE_GPU forces the GLX/display vendor instead.
-    _glx="$(ak_display_gpu_vendor || true)"
-    if [ -n "${MIGAKI_FORCE_GPU:-}" ] && [ -n "$_glx" ] && [ "$_glx" != "$GPU" ]; then
-      ak_log "MIGAKI_FORCE_GPU: using the display GPU ($_glx) instead of $GPU."
-      GPU="$_glx"
-    elif [ "$_glx" != "$GPU" ] && ! ak_connector_gpu_vendors | grep -qx "$GPU"; then
-      ak_log "note: '$GPU' drives no active output and is not the X11 renderer (${_glx:-unknown})."
-      ak_log "      launching on '$GPU' as requested; if the window can't present, switch"
-      ak_log "      the pick, or set MIGAKI_FORCE_GPU=1 to force ${_glx:-the display GPU}."
-    fi
-    if _icd="$(ak_icd_file "$GPU")"; then
-      export VK_ICD_FILENAMES="$_icd"
-    else
-      ak_log "warning: no $GPU Vulkan ICD found; using the loader default"
-      unset VK_ICD_FILENAMES
-    fi
-    unset _icd _glx
-    ;;
-  auto)
-    # Prefer the GPU that owns the active output, not the boot/loader default.
-    if _agpu="$(ak_output_gpu_vendor)" && _icd="$(ak_icd_file "$_agpu")"; then
-      ak_log "auto GPU: $_agpu (owns the active output)"
-      export VK_ICD_FILENAMES="$_icd"
-    else
-      unset VK_ICD_FILENAMES
-    fi
-    unset _agpu _icd
-    ;;
-  *) ak_die "--gpu needs nvidia, amd, intel or auto" ;;
-esac
+ak_gpu_icd_env "${GPU:-auto}"
 ak_vkbasalt_env "$VARIANT"
 
 CMD=("$RPG_BIN")

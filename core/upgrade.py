@@ -434,6 +434,14 @@ def _candidate_identity(
 
 def _rpgmaker_save_dest(old_rel: str, new_folder: str) -> str:
     if new_folder and os.path.isdir(new_folder):
+        try:
+            from . import detect as _detect
+            wr = _detect.find_rpgmaker_web_root(new_folder)
+        except Exception:
+            wr = None
+        if (wr is not None and wr[2] == "nested") or os.path.isdir(os.path.join(new_folder, "Save")):
+            if old_rel.lower() == "save":
+                return "Save"
         if os.path.isfile(os.path.join(new_folder, "www", "index.html")) or os.path.isdir(
             os.path.join(new_folder, "www", "data")
         ):
@@ -502,8 +510,8 @@ def detect_folder_saves(
         total_files += len(files)
         total_bytes += sz
 
-    # 1. RPG Maker MV (`www/save`) and MZ (`save`)
-    for rel in (os.path.join("www", "save"), "save"):
+    # 1. RPG Maker MV (`www/save`) and MZ (`save` / portable `Save`)
+    for rel in (os.path.join("www", "save"), "save", "Save"):
         dst = _rpgmaker_save_dest(rel, new_folder)
         kind = "rpgmaker_mv" if rel == os.path.join("www", "save") else "rpgmaker_mz"
         _add_dir_location(kind, rel, dst)

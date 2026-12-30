@@ -677,10 +677,111 @@ ak_pick_dir() {
   zenity --file-selection --directory --title="$title" 2>/dev/null || true
 }
 
+# Resolve an isolated, unmutated NW.js binary for direct (nested/WebView2)
+# RPG Maker MV/MZ launches. rpgmaker-linux mutates its own nwjs-v* directory
+# with package.json and www/, so we seed a clean copy under runtime/nwjs/.
+ak_nwjs_clean_bin() {
+  if [ -n "${MIGAKI_NWJS_BIN:-}" ] && [ -x "$MIGAKI_NWJS_BIN" ]; then
+    printf '%s' "$MIGAKI_NWJS_BIN"
+    return 0
+  fi
+  local src="" base d cand tpl
+  for base in "$MIGAKI_RUNTIME_DIR/rpgmaker-linux/nwjs/nwjs/nwjs" \
+              "$HOME/desktopapps/nwjs/nwjs/nwjs"; do
+    [ -d "$base" ] || continue
+    cand="$(ls -d "$base"/nwjs-v* 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [ -n "$cand" ] && [ -x "$cand/nw" ]; then
+      src="$cand"
+      break
+    fi
+  done
+  if [ -z "$src" ]; then
+    tpl="$(ak_rpgmaker_template 2>/dev/null || true)"
+    if [ -n "$tpl" ]; then
+      base="$(dirname "$tpl")/../nwjs"
+      if [ -d "$base" ]; then
+        cand="$(ls -d "$base"/nwjs-v* 2>/dev/null | sort -V | tail -n 1 || true)"
+        if [ -n "$cand" ] && [ -x "$cand/nw" ]; then
+          src="$cand"
+        fi
+      fi
+    fi
+  fi
+  [ -n "$src" ] || return 1
+
+  local target="$MIGAKI_RUNTIME_DIR/nwjs/nwjs-clean"
+  local marker="$target/.migaki-nwjs-source"
+  local cur_src=""
+  if [ -f "$marker" ]; then
+    IFS= read -r cur_src < "$marker" 2>/dev/null || cur_src=""
+  fi
+  if [ ! -x "$target/nw" ] || [ "$cur_src" != "$src" ]; then
+    mkdir -p "$MIGAKI_RUNTIME_DIR/nwjs"
+    local tmp="$target.tmp.$$"
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    local entry name
+    for entry in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      name="$(basename "$entry")"
+      case "$name" in
+        package.json|www|package.nw|case-mismatches.json|screenshot|.migaki-nwjs-source) continue ;;
+      esac
+      if ! cp -a --reflink=auto "$entry" "$tmp/" 2>/dev/null; then
+        cp -a "$entry" "$tmp/" || { rm -rf "$tmp"; return 1; }
+      fi
+    done
+    printf '%s\n' "$src" > "$tmp/.migaki-nwjs-source"
+    rm -rf "$target"
+    mv "$tmp" "$target"
+  fi
+  rm -rf "$target/package.json" "$target/www"
+  [ -x "$target/nw" ] || return 1
+  printf '%s' "$target/nw"
+}
+
+# Select VK_ICD_FILENAMES for RPG Maker / Chromium launches on X11 ozone.
+ak_gpu_icd_env() {
+  local gpu="${1:-auto}" _glx _icd _agpu
+  case "$gpu" in
+    nvidia|amd|intel)
+      # Honor the pick: on a hybrid laptop the active output may hang off a GPU
+      # other than the one X11/XWayland renders with (here HDMI is on the dGPU
+      # while the compositor is on the iGPU), and both can present. Only a manual
+      # MIGAKI_FORCE_GPU forces the GLX/display vendor instead.
+      _glx="$(ak_display_gpu_vendor || true)"
+      if [ -n "${MIGAKI_FORCE_GPU:-}" ] && [ -n "$_glx" ] && [ "$_glx" != "$gpu" ]; then
+        ak_log "MIGAKI_FORCE_GPU: using the display GPU ($_glx) instead of $gpu."
+        gpu="$_glx"
+      elif [ "$_glx" != "$gpu" ] && ! ak_connector_gpu_vendors | grep -qx "$gpu"; then
+        ak_log "note: '$gpu' drives no active output and is not the X11 renderer (${_glx:-unknown})."
+        ak_log "      launching on '$gpu' as requested; if the window can't present, switch"
+        ak_log "      the pick, or set MIGAKI_FORCE_GPU=1 to force ${_glx:-the display GPU}."
+      fi
+      if _icd="$(ak_icd_file "$gpu")"; then
+        export VK_ICD_FILENAMES="$_icd"
+      else
+        ak_log "warning: no $gpu Vulkan ICD found; using the loader default"
+        unset VK_ICD_FILENAMES
+      fi
+      ;;
+    auto)
+      # Prefer the GPU that owns the active output, not the boot/loader default.
+      if _agpu="$(ak_output_gpu_vendor)" && _icd="$(ak_icd_file "$_agpu")"; then
+        ak_log "auto GPU: $_agpu (owns the active output)"
+        export VK_ICD_FILENAMES="$_icd"
+      else
+        unset VK_ICD_FILENAMES
+      fi
+      ;;
+    *) ak_die "--gpu needs nvidia, amd, intel or auto" ;;
+  esac
+}
+
 # Wrapper-template patch/restore (shared NW.js manifest used by rpgmaker-linux).
 # Stored in a user-owned cache dir (never world-writable /tmp) and guarded so a
 # crashed previous run cannot overwrite the clean backup with a patched copy.
-MIGAKI_TEMPLATE=""
+MIGAKI_TEMPLATE="${MIGAKI_TEMPLATE:-}"
 MIGAKI_TEMPLATE_BACKUP="$HOME/.cache/migaki/rpg-template-package.json.bak"
 
 ak_template_path() {
@@ -702,9 +803,17 @@ ak_template_patch() {
 import json, os, sys
 p = sys.argv[1]
 d = json.load(open(p))
-extra = " --use-gl=angle --use-angle=vulkan --disable-gpu-sandbox --ignore-gpu-blocklist --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan"
-if "--use-angle=vulkan" not in d.get("chromium-args", ""):
-    d["chromium-args"] = d.get("chromium-args", "") + extra
+# Decouple WebGL (native ANGLE GL, avoids DmaBufImageSiblingVkLinux failures on
+# 3D/MZ3D/Babylon.js titles) from Chromium's presentation swapchain (Vulkan
+# compositor when shaders are enabled so vkBasalt hooks cleanly).
+disable_vk = bool(os.environ.get("DISABLE_VKBASALT"))
+if disable_vk:
+    extra = " --use-gl=angle --use-angle=gl --ignore-gpu-blocklist"
+else:
+    extra = " --use-gl=angle --use-angle=gl --disable-gpu-sandbox --ignore-gpu-blocklist --enable-features=Vulkan"
+cur = d.get("chromium-args", "")
+if "--use-angle=" not in cur:
+    d["chromium-args"] = (cur + extra).strip()
 # Inside gamescope, match the NW.js window to the exact virtual display size
 # (borderless); rpgmaker-migaki.sh then triggers DOM fullscreen (same as F4) so
 # Chromium presents exact 1:1 WxH pixels instead of clamping to (W-1)x(H-1).

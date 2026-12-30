@@ -26,6 +26,7 @@ PREFIXES_DIR = os.path.join(RUNTIME_DIR, "prefixes")
 DEFAULT_PREFIX = os.path.join(PREFIXES_DIR, "default")
 PROTON_DIR = os.path.join(RUNTIME_DIR, "proton")
 RPGMAKER_DIR = os.path.join(RUNTIME_DIR, "rpgmaker-linux")
+NWJS_DIR = os.path.join(RUNTIME_DIR, "nwjs")
 
 # Per-game upscale profile (observed resolution + recommendation) and the
 # gamescope fork install built by gamescope/build.sh.

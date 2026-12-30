@@ -36,14 +36,14 @@ up under `compatibilitytools.d`, otherwise the launch uses UMU-Proton.
 ### rpgmaker (RPGMaker game folders)
 | Engine | Filter? | Notes |
 |---|---|---|
-| MV / MZ (Chromium) | yes | temp Vulkan-flag patch, restored on exit; X11 ozone |
+| MV / MZ (Chromium) | yes | ANGLE GL for WebGL + Vulkan compositor (`--use-gl=angle --use-angle=gl --enable-features=Vulkan`) on X11 ozone; keeps 3D/MZ3D/Babylon.js WebGL2 fast without `DmaBufImageSiblingVkLinux` errors while `vkBasalt` hooks the Vulkan swapchain. Nested/WebView2 portable layouts (e.g. `Files/index.html`) launch through an isolated NW.js copy (`runtime/nwjs/nwjs-clean`) and ephemeral stage dir (`~/.cache/migaki/nw-stage/`) with a managed `window.chrome.webview` shim — leaving the game folder untouched. |
 | XP / VX / VXAce, Tyrano, Godot, other | no | script prints the Proton equivalent and launches unfiltered |
 
 ### native (Linux executables)
 | Case | Filter? | Notes |
 |---|---|---|
 | Native Vulkan, 64-bit | yes | direct hook |
-| OpenGL, 64-bit | yes, via Zink translation | set automatically; `--gl auto` bypasses |
+| OpenGL, 64-bit | yes, via Zink translation | set automatically when shaders are on; automatically skipped when `shaders=0` / A/B unfiltered (`DISABLE_VKBASALT=1`), or bypassed per game with `--gl auto` |
 | 32-bit anything | no | vkBasalt build limitation |
 | Software-rendered (llvmpipe/SWDraw) | no | nothing for the filter to accelerate |
 

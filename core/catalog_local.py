@@ -255,11 +255,33 @@ def _detect_renpy_log_title(base: str) -> str:
     return title
 
 
+def _rpgmaker_search_roots(base: str) -> list[str]:
+    roots: list[str] = []
+    seen: set[str] = set()
+    if not base:
+        return roots
+    try:
+        from . import detect as _detect
+        wr = _detect.find_rpgmaker_web_root(base)
+        if wr is not None:
+            rp = os.path.realpath(wr[0])
+            seen.add(rp)
+            roots.append(wr[0])
+    except Exception:
+        pass
+    for cand in (os.path.join(base, "www"), base):
+        rp = os.path.realpath(cand)
+        if rp not in seen:
+            seen.add(rp)
+            roots.append(cand)
+    return roots
+
+
 def _detect_rpgmaker(base: str) -> str:
     if not base:
         return ""
-    for rel in (os.path.join("www", "data", "System.json"), os.path.join("data", "System.json")):
-        cand = os.path.join(base, rel)
+    for d in _rpgmaker_search_roots(base):
+        cand = os.path.join(d, "data", "System.json")
         if os.path.isfile(cand):
             text = _read_bounded_text(cand, _MAX_SYSTEM_BYTES)
             if not text:
@@ -279,8 +301,15 @@ def _detect_rpgmaker_extra(base: str) -> str:
     if not base:
         return ""
     # package.json fallback for MV/MZ
-    for rel in ("package.json", os.path.join("www", "package.json")):
-        cand = os.path.join(base, rel)
+    pkg_cands: list[str] = [os.path.join(base, "package.json")]
+    for d in _rpgmaker_search_roots(base):
+        pkg_cands.append(os.path.join(d, "package.json"))
+    seen_pkgs: set[str] = set()
+    for cand in pkg_cands:
+        rp = os.path.realpath(cand)
+        if rp in seen_pkgs:
+            continue
+        seen_pkgs.add(rp)
         if os.path.isfile(cand):
             text = _read_bounded_text(cand, _MAX_PKG_JSON_BYTES)
             if text:
@@ -530,8 +559,15 @@ def _acronym_files_to_scan(base: str) -> list[tuple[str, int]]:
         pass
 
     # 5. RPG Maker manifests
-    for rel in ("package.json", os.path.join("www", "data", "System.json"), os.path.join("data", "System.json")):
-        fp = os.path.join(base, rel)
+    manifest_cands: list[str] = [os.path.join(base, "package.json")]
+    for d in _rpgmaker_search_roots(base):
+        manifest_cands.append(os.path.join(d, "data", "System.json"))
+    seen_mf: set[str] = set()
+    for fp in manifest_cands:
+        rp = os.path.realpath(fp)
+        if rp in seen_mf:
+            continue
+        seen_mf.add(rp)
         if os.path.isfile(fp):
             files.append((fp, 128 * 1024))
 

@@ -254,17 +254,34 @@ def engine_base(path, runner=""):
         return ""
 
     # 1. RPG Maker MZ / MV (plugins override System.json / package.json)
-    for sub in ("www", ""):
-        found = _plugins_resolution(os.path.join(root, sub, "js", "plugins.js"))
+    search_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    try:
+        from . import detect as _detect
+        wr = _detect.find_rpgmaker_web_root(root)
+        if wr is not None:
+            real_wr = os.path.realpath(wr[0])
+            seen_dirs.add(real_wr)
+            search_dirs.append(wr[0])
+    except Exception:
+        pass
+    for sub in (os.path.join(root, "www"), root):
+        real_sub = os.path.realpath(sub)
+        if real_sub not in seen_dirs:
+            seen_dirs.add(real_sub)
+            search_dirs.append(sub)
+    for d in search_dirs:
+        found = _plugins_resolution(os.path.join(d, "js", "plugins.js"))
         if found:
             return found
-    for sub in ("", "www"):
-        found = _rpgmaker_system_resolution(os.path.join(root, sub, "data", "System.json"))
+    for d in search_dirs:
+        found = _rpgmaker_system_resolution(os.path.join(d, "data", "System.json"))
         if found:
             return found
-    found = _package_resolution(os.path.join(root, "package.json"))
-    if found:
-        return found
+    for d in search_dirs:
+        found = _package_resolution(os.path.join(d, "package.json"))
+        if found:
+            return found
 
     # 2. Ren'Py (gui.init(W, H) or config.screen_width/height)
     game_dir = os.path.join(root, "game") if os.path.isdir(os.path.join(root, "game")) else root

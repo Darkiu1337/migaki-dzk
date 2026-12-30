@@ -55,6 +55,103 @@ class DetectTests(unittest.TestCase):
             self.assertEqual(eng2, "rpgmaker-mv")
             self.assertEqual(det_root2, str(root))
 
+    def test_detects_webview2_nested_rpgmaker_and_sibling_modules(self):
+        from core import catalog_local, icons, tools_rpgmaker, tools_rpgmaker_decrypt, upgrade
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "WebViewRPG"
+            files = root / "Files"
+            (files / "js").mkdir(parents=True)
+            (files / "data").mkdir(parents=True)
+            (files / "icon").mkdir(parents=True)
+            (root / "Save").mkdir(parents=True)
+            (root / "Save" / "config.rmmzsave").write_bytes(b"cfg")
+
+            (files / "index.html").write_text(
+                "<html><head><title>Portable Title</title></head></html>",
+                encoding="utf-8",
+            )
+            (files / "js" / "rmmz_core.js").write_text("// mz", encoding="utf-8")
+            (files / "js" / "plugins.js").write_text(
+                "var $plugins = [];\n", encoding="utf-8"
+            )
+            (files / "js" / "portable.js").write_text(
+                "window.installWardStorage = function(){};\n", encoding="utf-8"
+            )
+            (files / "data" / "System.json").write_text(
+                json.dumps({
+                    "gameTitle": "WebView Adventure",
+                    "advanced": {"screenWidth": 1280, "screenHeight": 720},
+                }),
+                encoding="utf-8",
+            )
+            icon_file = files / "icon" / "icon.png"
+            icon_file.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+            exe = root / "MyGame.exe"
+            buf = bytearray(0x200)
+            buf[0:2] = b"MZ"
+            struct.pack_into("<I", buf, 0x3C, 0x80)
+            buf[0x80:0x84] = b"PE\0\0"
+            struct.pack_into("<H", buf, 0x84, 0x8664)
+            buf[0x120:0x120 + len(b"ICoreWebView2")] = b"ICoreWebView2"
+            exe.write_bytes(bytes(buf))
+
+            self.assertTrue(detect.is_webview2_exe(exe))
+
+            # Folder, .exe, and Files/ subdir all normalize to root + rpgmaker runner.
+            for probe in (root, exe, files):
+                summary = detect.detect_summary(probe)
+                self.assertEqual(summary["engine"], "rpgmaker-mv", str(probe))
+                self.assertEqual(summary["runner"], "rpgmaker", str(probe))
+                self.assertEqual(summary["confidence"], "high", str(probe))
+                self.assertEqual(summary["root"], str(root), str(probe))
+                self.assertIn("WebView2 portable", summary["detail"], str(probe))
+                self.assertTrue(summary["supports_rpgmaker_tools"], str(probe))
+                self.assertEqual(summary["candidates"], [], str(probe))
+
+            layout = detect.rpgmaker_layout(root)
+            self.assertEqual(layout["layout"], "nested")
+            self.assertEqual(layout["web_root"], str(files))
+            self.assertEqual(layout["core"], "MZ")
+            self.assertTrue(layout["is_webview2"])
+            self.assertTrue(layout["has_ward_portable"])
+            self.assertEqual(layout["save_dir"], str(root / "Save"))
+            self.assertEqual(layout["title"], "WebView Adventure")
+            self.assertEqual((layout["width"], layout["height"]), (1280, 720))
+            self.assertEqual(layout["icon"], "icon/icon.png")
+
+            # scan_folder places it in ready with runner == rpgmaker.
+            scan = detect.scan_folder(tmp, games={})
+            self.assertTrue(scan["ok"])
+            ready = [item for item in scan["ready"] if item["folder"] == str(root)]
+            self.assertEqual(len(ready), 1)
+            self.assertEqual(ready[0]["runner"], "rpgmaker")
+
+            # Sibling modules reuse the nested web root cleanly.
+            self.assertEqual(upscale.engine_base(str(root), "rpgmaker"), "1280x720")
+            self.assertEqual(tools_rpgmaker.find_js_dir(root), files / "js")
+            g_root, a_root, variant = tools_rpgmaker_decrypt.resolve_roots(root)
+            self.assertEqual((g_root, a_root, variant), (root, files, "MZ"))
+
+            # ensure_root_package_json must never pollute the game folder.
+            ens = tools_rpgmaker.ensure_root_package_json(root)
+            self.assertTrue(ens["ok"])
+            self.assertFalse(ens["created"])
+            self.assertTrue(ens.get("nested"))
+            self.assertFalse((root / "package.json").exists())
+
+            meta = catalog_local.detect_local_metadata(str(root), "rpgmaker", root.name)
+            self.assertEqual(meta["engine_title"], "WebView Adventure")
+
+            icon_src = icons.find_local_icon_source("rpgmaker", str(root))
+            self.assertEqual(icon_src, ("img", str(icon_file)))
+
+            saves = upgrade.detect_folder_saves(str(root), "rpgmaker", str(root), "rpgmaker")
+            self.assertEqual(saves["total_files"], 1)
+            self.assertEqual(saves["locations"][0]["rel_src"], "Save")
+            self.assertEqual(saves["locations"][0]["rel_dst"], "Save")
+
     def test_detects_rpgmaker_alternate_patched_exe_and_candidates(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "DualLangRPG"
