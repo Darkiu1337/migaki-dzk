@@ -167,7 +167,20 @@ class ScriptHardeningTests(unittest.TestCase):
 
     def test_native_skips_zink_when_shaders_disabled(self):
         home = self.tmp / "home-native"
-        home.mkdir()
+        cfg_dir = home / ".config" / "migaki"
+        cfg_dir.mkdir(parents=True)
+        layer_dir = self.tmp / "vk-layer"
+        layer_dir.mkdir()
+        fake_so = layer_dir / "libvkbasalt.so"
+        fake_so.write_text("fake", encoding="utf-8")
+        (layer_dir / "vkBasalt.json").write_text(
+            json.dumps({"layer": {"library_path": str(fake_so)}}),
+            encoding="utf-8",
+        )
+        (cfg_dir / "config.json").write_text(
+            json.dumps({"layer_dir": str(layer_dir)}),
+            encoding="utf-8",
+        )
         stub = self.tmp / "fake-game.sh"
         stub.write_text("#!/bin/sh\necho MESA=${MESA_LOADER_DRIVER_OVERRIDE:-unset}\necho GALLIUM=${GALLIUM_DRIVER:-unset}\n", encoding="utf-8")
         stub.chmod(0o755)

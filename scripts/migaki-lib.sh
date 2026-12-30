@@ -346,18 +346,22 @@ ak_discrete_gpu_name() {
   local _cache="$HOME/.cache/migaki/gpus.json"
   if [ -f "$_cache" ]; then
     local _cached
-    _cached="$(python3 - "$_cache" <<'PY' 2>/dev/null || true
+    _cached="$(env PYTHONPATH="$MIGAKI_ROOT" python3 - "$_cache" <<'PY' 2>/dev/null || true
 import glob, json, os, sys
 cache_path = sys.argv[1]
 try:
-    parts = []
-    for d in sorted(glob.glob("/sys/class/drm/card*/device")):
-        vp, dp = os.path.join(d, "vendor"), os.path.join(d, "device")
-        if os.path.isfile(vp) and os.path.isfile(dp):
-            v = open(vp).read().strip().lower()
-            dev = open(dp).read().strip().lower()
-            parts.append(f"{v}:{dev}")
-    fp = "|".join(parts)
+    try:
+        from core import system as _system
+        fp = _system.gpu_fingerprint()
+    except Exception:
+        parts = []
+        for d in sorted(glob.glob("/sys/class/drm/card*/device")):
+            vp, dp = os.path.join(d, "vendor"), os.path.join(d, "device")
+            if os.path.isfile(vp) and os.path.isfile(dp):
+                v = open(vp).read().strip().lower()
+                dev = open(dp).read().strip().lower()
+                parts.append(f"{v}:{dev}")
+        fp = "|".join(parts)
     data = json.load(open(cache_path, encoding="utf-8"))
     if isinstance(data, dict) and data.get("fingerprint") == fp:
         details = data.get("details") or []
