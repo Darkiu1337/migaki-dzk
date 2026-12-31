@@ -1153,7 +1153,7 @@ ColumnLayout {
                 }
                 AppSwitch {
                     label: qsTr("Native Wayland Driver (PROTON_ENABLE_WAYLAND)")
-                    checked: !(root.game && root.game.wayland === "0")
+                    checked: Boolean(root.game && root.game.wayland === "1")
                     onToggled: function(val) { backend.updateField("wayland", val ? "1" : "0") }
                 }
             }

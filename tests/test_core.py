@@ -282,8 +282,10 @@ class CommandAndUpscaleTests(unittest.TestCase):
         game_unset = {"runner": "proton", "path": "/games/VN/Game.exe", "variant": "L"}
         self.assertIn("--wayland", commands.build_command(game_on, "vn"))
         self.assertIn("--no-wayland", commands.build_command(game_off, "vn"))
-        # Native Wayland is the default for Proton entries without the field.
-        self.assertIn("--wayland", commands.build_command(game_unset, "vn"))
+        # Native Wayland is off by default; unset leaves the choice to runner config (default off).
+        unset_argv = commands.build_command(game_unset, "vn")
+        self.assertNotIn("--wayland", unset_argv)
+        self.assertNotIn("--no-wayland", unset_argv)
         normalized = library.normalize_edit({"runner": "proton", "path": "/games/VN/Game.exe"}, game_on)
         self.assertEqual(normalized.get("wayland"), "1")
 

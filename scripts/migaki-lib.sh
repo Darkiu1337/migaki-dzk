@@ -193,12 +193,12 @@ ak_wow64_env() {
   ak_log "wow64: on (32-bit titles route through the 64-bit Vulkan loader)"
 }
 
-# Native Wine Wayland driver (default on): sets PROTON_ENABLE_WAYLAND=1
+# Native Wine Wayland driver (opt-in, default off): sets PROTON_ENABLE_WAYLAND=1
 # on Wayland sessions so Proton uses winewayland.drv instead of XWayland.
 # Skipped inside gamescope (which presents via XWayland) so windows do not
 # escape gamescope onto the host compositor.
 ak_wayland_env() {
-  local want="${1:-1}"
+  local want="${1:-0}"
   if [ "$want" != "1" ]; then
     unset PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND
     return 0

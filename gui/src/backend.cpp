@@ -1664,7 +1664,7 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (!m.contains("prefix_mode")) m.insert("prefix_mode", "shared");
     if (!m.contains("lang")) m.insert("lang", "");
     if (!m.contains("wow64")) m.insert("wow64", "1");
-    if (!m.contains("wayland")) m.insert("wayland", "1");
+    if (!m.contains("wayland")) m.insert("wayland", "0");
     if (!m.contains("shaders")) m.insert("shaders", "1");
     if (!m.contains("upscale")) m.insert("upscale", "0");
     if (!m.contains("renpy_renderer")) m.insert("renpy_renderer", "auto");
@@ -3308,7 +3308,7 @@ bool Backend::commitAddGame() {
     entry.insert("prefix_mode", "shared");
     entry.insert("lang", "");
     entry.insert("wow64", "1");
-    entry.insert("wayland", "1");
+    entry.insert("wayland", "0");
     entry.insert("shaders", m_addDraft.value("shaders", "0").toString());
     entry.insert("upscale", m_addDraft.value("upscale", "0").toString());
     entry.insert("renpy_renderer", "auto");
@@ -4211,7 +4211,7 @@ bool Backend::commitFolderScan() {
         entry.insert("prefix_mode", "shared");
         entry.insert("lang", "");
         entry.insert("wow64", "1");
-        entry.insert("wayland", "1");
+        entry.insert("wayland", "0");
         entry.insert("shaders", m_scanShaders);
         entry.insert("upscale", m_scanUpscale);
         entry.insert("renpy_renderer", "auto");
@@ -5196,7 +5196,7 @@ void Backend::loadDemoData() {
     vn.insert("prefix_mode", "shared");
     vn.insert("lang", "ja_JP.UTF-8");
     vn.insert("wow64", "1");
-    vn.insert("wayland", "1");
+    vn.insert("wayland", "0");
     vn.insert("shaders", "0");
     vn.insert("upscale", "1");
     QJsonObject vnCat = defaultCatalogObj();

@@ -568,6 +568,70 @@ class DoctorJsonTests(unittest.TestCase):
         self.assertEqual(res.stdout, "NVIDIA Cached Test GPU")
         self.assertNotIn("SHOULD_NOT_RUN", res.stderr)
 
+    def test_proton_wayland_defaults_off_and_opts_in(self):
+        home = self.tmp / "home-wayland"
+        cfg_dir = home / ".config" / "migaki"
+        cfg_dir.mkdir(parents=True)
+        layer_dir = self.tmp / "vk-layer-wayland"
+        layer_dir.mkdir()
+        fake_so = layer_dir / "libvkbasalt.so"
+        fake_so.write_text("fake", encoding="utf-8")
+        (layer_dir / "vkBasalt.json").write_text(
+            json.dumps({"layer": {"library_path": str(fake_so)}}),
+            encoding="utf-8",
+        )
+        # Intentionally omit "wayland" so ak_config_get wayland 0 is exercised.
+        (cfg_dir / "config.json").write_text(
+            json.dumps({"layer_dir": str(layer_dir)}),
+            encoding="utf-8",
+        )
+        lib = ROOT / "scripts" / "migaki-lib.sh"
+        proton = ROOT / "scripts" / "proton-migaki.sh"
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "MIGAKI_GAMESCOPE_RENDER")
+        }
+        env["HOME"] = str(home)
+        env["WAYLAND_DISPLAY"] = "wayland-1"
+
+        res_default = subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_wayland_env && echo "val=${{PROTON_ENABLE_WAYLAND:-unset}}"'],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(res_default.returncode, 0, res_default.stderr)
+        self.assertIn("val=unset", res_default.stdout)
+
+        res_on = subprocess.run(
+            ["bash", "-c", f'source "{lib}" && ak_wayland_env 1 && echo "val=${{PROTON_ENABLE_WAYLAND:-unset}}"'],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(res_on.returncode, 0, res_on.stderr)
+        self.assertIn("val=1", res_on.stdout)
+
+        bin_dir = self.tmp / "wayland-bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake_umu = bin_dir / "umu-run"
+        fake_umu.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_umu.chmod(0o755)
+        fake_exe = self.tmp / "Game.exe"
+        fake_exe.write_bytes(b"MZ")
+        env["PATH"] = f"{bin_dir}:{os.environ.get('PATH', '')}"
+
+        dry_default = subprocess.run(
+            [str(proton), "--dry-run", "--dxvk-device", "auto", str(fake_exe)],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(dry_default.returncode, 0, dry_default.stdout + dry_default.stderr)
+        self.assertIn("wayland=off", dry_default.stdout)
+
+        dry_on = subprocess.run(
+            [str(proton), "--dry-run", "--dxvk-device", "auto", "--wayland", str(fake_exe)],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertEqual(dry_on.returncode, 0, dry_on.stdout + dry_on.stderr)
+        self.assertIn("wayland=on", dry_on.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

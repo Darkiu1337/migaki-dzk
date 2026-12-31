@@ -18,7 +18,7 @@
 #   --no-wow64           old WoW64 (default new WoW64: 32-bit D3D9 filters
 #                        through the 64-bit layer; wine≥11/Proton; docs/limits.md)
 #   --wayland            use Proton's native Wayland driver (PROTON_ENABLE_WAYLAND=1;
-#                        default on; ignored inside gamescope)
+#                        default off; ignored inside gamescope)
 #   --no-wayland         force X11/XWayland even when config sets wayland=1
 #   --gameid ID          umu GAMEID (default: derived from exe name)
 #   --dxvk-device NAME|auto   force DXVK onto a GPU (substring, e.g. "NVIDIA GeForce GTX 1650");
@@ -171,8 +171,8 @@ if [ -n "$PROTON" ]; then
 fi
 # WoW64: flag > config (default on) — docs/limits.md.
 if [ -n "$WOW64_FLAG" ]; then WOW64="$WOW64_FLAG"; else WOW64="$(ak_config_get wow64 1)"; fi
-# Native Wayland driver: flag > config (default on).
-if [ -n "$WAYLAND_FLAG" ]; then WAYLAND="$WAYLAND_FLAG"; else WAYLAND="$(ak_config_get wayland 1)"; fi
+# Native Wayland driver: flag > config (default off).
+if [ -n "$WAYLAND_FLAG" ]; then WAYLAND="$WAYLAND_FLAG"; else WAYLAND="$(ak_config_get wayland 0)"; fi
 # A selected Proton without new WoW64 support can't serve 32-bit titles: warn
 # and fall back to the umu-managed UMU-Proton (docs/limits.md).
 if [ "$WOW64" = "1" ] && [ -n "$PROTON" ] && ! ak_proton_wow64_capable "$PROTON"; then

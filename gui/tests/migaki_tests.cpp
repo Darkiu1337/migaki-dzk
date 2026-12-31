@@ -300,7 +300,7 @@ private slots:
         QCOMPARE(backend.selectedGid(), QString("test-visual-novel"));
         QCOMPARE(backend.selectedGame().value("shaders").toString(), QString("0"));
         QCOMPARE(backend.selectedGame().value("upscale").toString(), QString("0"));
-        QCOMPARE(backend.selectedGame().value("wayland").toString(), QString("1"));
+        QCOMPARE(backend.selectedGame().value("wayland").toString(), QString("0"));
 
         backend.updateField("variant", "Soft_L");
         QCOMPARE(backend.selectedGame().value("variant").toString(), QString("Soft_L"));
