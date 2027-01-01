@@ -1,0 +1,83 @@
+// Generated from ArtCNN_C4F16_DS.glsl (MIT, Artoriuz/ArtCNN).
+// Do not edit by hand — regenerate with gen_artcnn.py.
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0, scalar) uniform layers_t {
+    uvec2 u_inputSize;
+    uvec2 u_outputSize;
+};
+layout(binding = 1, rgba16f) writeonly uniform image2D dst0;
+layout(binding = 2, rgba16f) writeonly uniform image2D dst1;
+layout(binding = 7, rgba16f) writeonly uniform image2D dst2;
+layout(binding = 8, rgba16f) writeonly uniform image2D dst3;
+
+layout(binding = 3) uniform sampler2D s_samplers[16];
+
+float16_t fetchLuma(ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
+    return float16_t(dot(vec3(0.299, 0.587, 0.114), texelFetch(s_samplers[0], p, 0).rgb));
+}
+
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
+    f16vec4 r0 = f16vec4(-0.006840266, -0.012440474, -0.012945435, -0.04645404);
+    f16vec4 r1 = f16vec4(-0.03236463, -0.0050622425, -0.0045825113, 0.006420765);
+    f16vec4 r2 = f16vec4(0.030867014, -0.0024917293, 0.007428549, -0.0090537695);
+    f16vec4 r3 = f16vec4(-0.0012738375, 0.013379571, 0.008391121, -0.06455159);
+    float16_t s;
+    s = fetchLuma(c, ivec2(-1, -1), maxC);
+    r0 += f16vec4(-0.035472848, -0.14499138, 0.010996882, 0.043425154) * s;
+    r1 += f16vec4(0.074089326, -0.05675305, -0.09985263, -0.009709773) * s;
+    r2 += f16vec4(-0.05530217, 0.10601906, -0.078338385, -0.06250365) * s;
+    r3 += f16vec4(0.04861797, -0.12658298, 0.22940855, -0.092168994) * s;
+    s = fetchLuma(c, ivec2(0, -1), maxC);
+    r0 += f16vec4(0.025666144, 0.15189208, 0.106125966, 0.12280825) * s;
+    r1 += f16vec4(-0.05789924, -0.043006446, 0.0020396519, -0.17014614) * s;
+    r2 += f16vec4(0.07705957, -0.047928665, 0.13465533, 0.007932151) * s;
+    r3 += f16vec4(-0.17647275, 0.16706389, 0.3450641, 0.15214883) * s;
+    s = fetchLuma(c, ivec2(1, -1), maxC);
+    r0 += f16vec4(-0.0059361006, 0.12564982, -0.08410422, 0.061385795) * s;
+    r1 += f16vec4(0.04783098, 0.116548575, 0.04523142, 0.13470247) * s;
+    r2 += f16vec4(0.06636978, -0.00021219392, 0.024917463, -0.03883686) * s;
+    r3 += f16vec4(-0.0019383872, -0.010804838, 0.061069414, 0.080609985) * s;
+    s = fetchLuma(c, ivec2(-1, 0), maxC);
+    r0 += f16vec4(-0.032784533, 0.039960023, -0.007927497, 0.16533956) * s;
+    r1 += f16vec4(-0.05063743, 0.08730553, 0.13439637, -0.026661385) * s;
+    r2 += f16vec4(-0.17326315, 0.26141313, 0.32149935, 0.15181658) * s;
+    r3 += f16vec4(0.04252093, -0.04149563, 0.02318568, -0.21245834) * s;
+    s = fetchLuma(c, ivec2(0, 0), maxC);
+    r0 += f16vec4(-0.0575242, -0.08458494, -0.36564967, 0.2639598) * s;
+    r1 += f16vec4(0.09525456, -0.16270195, 0.1547691, 0.15802628) * s;
+    r2 += f16vec4(-0.2644004, -0.671686, -0.2870538, -0.059954405) * s;
+    r3 += f16vec4(0.011523845, -0.14079979, -0.37102658, -0.026639262) * s;
+    s = fetchLuma(c, ivec2(1, 0), maxC);
+    r0 += f16vec4(-0.22559616, -0.15471613, 0.08640329, 0.111541584) * s;
+    r1 += f16vec4(-0.11239273, 0.27577797, -0.20400351, -0.11836694) * s;
+    r2 += f16vec4(0.119587556, 0.112419866, -0.08982401, -0.049265414) * s;
+    r3 += f16vec4(0.057185087, 0.11133354, -0.17895421, 0.20168874) * s;
+    s = fetchLuma(c, ivec2(-1, 1), maxC);
+    r0 += f16vec4(0.02868958, 0.18487, -0.0071559404, 0.094328836) * s;
+    r1 += f16vec4(0.04961805, -0.025907341, 0.004669451, 0.0224939) * s;
+    r2 += f16vec4(0.038703833, 0.11872192, -0.12390658, 0.0075279525) * s;
+    r3 += f16vec4(-0.056966644, 0.16069722, -0.06554181, -0.08890916) * s;
+    s = fetchLuma(c, ivec2(0, 1), maxC);
+    r0 += f16vec4(0.12985429, -0.09587503, 0.22276698, -0.00030755106) * s;
+    r1 += f16vec4(0.10036262, -0.2565832, -0.10639526, 0.05117149) * s;
+    r2 += f16vec4(0.18729559, 0.057575975, 0.070585884, 0.17390902) * s;
+    r3 += f16vec4(0.09564253, -0.08339483, -0.16765916, 0.026718881) * s;
+    s = fetchLuma(c, ivec2(1, 1), maxC);
+    r0 += f16vec4(0.19284648, -0.0036720308, 0.046878424, 0.087355375) * s;
+    r1 += f16vec4(-0.06141705, 0.0645962, 0.073470935, -0.05072495) * s;
+    r2 += f16vec4(-0.13925101, 0.0038511057, 0.015638566, -0.12646236) * s;
+    r3 += f16vec4(-0.01259612, -0.05284743, -0.03444009, 0.18512487) * s;
+    imageStore(dst0, c, vec4(r0));
+    imageStore(dst1, c, vec4(r1));
+    imageStore(dst2, c, vec4(r2));
+    imageStore(dst3, c, vec4(r3));
+}

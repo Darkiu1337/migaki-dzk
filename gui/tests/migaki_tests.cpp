@@ -320,6 +320,29 @@ private slots:
         QCOMPARE(backend.selectedGame().value("upscale_profile").toMap().value("filter").toString(),
                  QString("cunny-4x24"));
 
+        // Verify new 3D Clear_Restore variant, 3D neural upscale filters, dxvk_af, and SS render.
+        backend.updateField("variant", "Clear_Restore");
+        QCOMPARE(backend.selectedGame().value("variant").toString(), QString("Clear_Restore"));
+        backend.updateField("dxvk_af", "16");
+        QCOMPARE(backend.selectedGame().value("dxvk_af").toString(), QString("16"));
+        backend.updateField("fps_method", "early");
+        QCOMPARE(backend.selectedGame().value("fps_method").toString(), QString("early"));
+        backend.updateField("present_mode", "mailbox");
+        QCOMPARE(backend.selectedGame().value("present_mode").toString(), QString("mailbox"));
+        backend.updateUpscaleFilter("fsrcnnx-16");
+        QCOMPARE(backend.selectedGame().value("upscale_profile").toMap().value("filter").toString(),
+                 QString("fsrcnnx-16"));
+        backend.updateUpscaleFilter("anime4k-3d");
+        QCOMPARE(backend.selectedGame().value("upscale_profile").toMap().value("filter").toString(),
+                 QString("anime4k-3d"));
+        backend.updateUpscaleFilter("artcnn-c4f16-ds");
+        QCOMPARE(backend.selectedGame().value("upscale_profile").toMap().value("filter").toString(),
+                 QString("artcnn-c4f16-ds"));
+        QVERIFY(backend.updateUpscaleRender("2880x1620"));
+        backend.updateUpscaleFilter("linear");
+        backend.updateUpscaleRender("");
+        backend.updateField("variant", "Soft_L");
+
         backend.setForceGrabCursor(true);
         QCOMPARE(backend.selectedGame().value("gamescope_args").toString(),
                  QString("--force-grab-cursor"));
@@ -3283,6 +3306,113 @@ private slots:
             QTest::qWait(80);
             QCOMPARE(demo.selectedGame().value("launch_env").toString(), QString());
         }
+    }
+
+    void appComboBoxPopupSizingAndNoSpuriousScroll() {
+        QTemporaryDir cfg;
+        QVERIFY(cfg.isValid());
+        const QString langFile = cfg.path() + "/language";
+        QVERIFY(writeTextFile(langFile, "pt-BR\n"));
+        Translator translator(langFile);
+        Theme theme(cfg.path());
+        QCoreApplication::installTranslator(&translator);
+        TranslatorRemover remover;
+        remover.translator = &translator;
+
+        QQmlApplicationEngine eng;
+        eng.addImageProvider(QStringLiteral("icon"), new IconImageProvider());
+        eng.rootContext()->setContextProperty("translator", &translator);
+        eng.rootContext()->setContextProperty("theme", &theme);
+        eng.loadData(QByteArrayLiteral(
+            "import QtQuick\n"
+            "import QtQuick.Controls\n"
+            "import \"qrc:/\"\n"
+            "ApplicationWindow {\n"
+            "    width: 800; height: 360; visible: true\n"
+            "    property bool comboPopupOpen: false\n"
+            "    property var comboPopupOwner: null\n"
+            "    AppComboBox {\n"
+            "        id: shortCombo\n"
+            "        objectName: \"shortCombo\"\n"
+            "        x: 40; y: 180; width: 160; height: 32\n"
+            "        model: [\n"
+            "            \"DXVK (Padrão)\",\n"
+            "            \"MangoHud · Tardio (Baixa Latência)\",\n"
+            "            \"MangoHud · Antecipado (Suave)\"\n"
+            "        ]\n"
+            "        currentIndex: 1\n"
+            "    }\n"
+            "    AppComboBox {\n"
+            "        id: longCombo\n"
+            "        objectName: \"longCombo\"\n"
+            "        x: 320; y: 180; width: 160; height: 32\n"
+            "        model: [\n"
+            "            \"Item 01\", \"Item 02\", \"Item 03\", \"Item 04\", \"Item 05\",\n"
+            "            \"Item 06\", \"Item 07\", \"Item 08\", \"Item 09\", \"Item 10\",\n"
+            "            \"Item 11\", \"Item 12\", \"Item 13\", \"Item 14\", \"Item 15\",\n"
+            "            \"Item 16\", \"Item 17\", \"Item 18\", \"Item 19\", \"Item 20\",\n"
+            "            \"Item 21\", \"Item 22\", \"Item 23\", \"Item 24\", \"Item 25\"\n"
+            "        ]\n"
+            "        currentIndex: 0\n"
+            "    }\n"
+            "}\n"));
+        QVERIFY(!eng.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(eng.rootObjects().constFirst());
+        QVERIFY(win != nullptr);
+        QTest::qWait(50);
+
+        // 1. Short 3-item menu with long localized labels: no scroll, fits full width.
+        auto *shortCombo = win->findChild<QQuickItem *>("shortCombo");
+        QVERIFY(shortCombo != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(shortCombo, "togglePopup"));
+        auto *shortPopup = shortCombo->findChild<QObject *>("comboPopup");
+        auto *shortList = shortCombo->findChild<QObject *>("comboListView");
+        auto *shortSb = shortCombo->findChild<QObject *>("comboScrollBar");
+        QVERIFY(shortPopup && shortList && shortSb);
+        QTRY_VERIFY(shortPopup->property("opened").toBool());
+        QTest::qWait(50);
+
+        QCOMPARE(shortPopup->property("needsScroll").toBool(), false);
+        const double shortContentH = shortList->property("contentHeight").toDouble();
+        const double shortListH = shortList->property("height").toDouble();
+        QVERIFY2(shortContentH <= shortListH,
+                 qPrintable(QString("Short combo overflows: contentH=%1 listH=%2")
+                                .arg(shortContentH).arg(shortListH)));
+        QCOMPARE(shortSb->property("visible").toBool(), false);
+
+        const double measuredW = shortCombo->property("measuredMaxLabelWidth").toDouble();
+        const double popupW = shortPopup->property("width").toDouble();
+        QVERIFY2(popupW > 160.0,
+                 qPrintable(QString("Short combo popup did not expand: popupW=%1 measuredW=%2")
+                                .arg(popupW).arg(measuredW)));
+        QVERIFY2(popupW >= measuredW + 48.0,
+                 qPrintable(QString("Short combo popup too narrow: popupW=%1 measuredW=%2")
+                                .arg(popupW).arg(measuredW)));
+
+        QVERIFY(QMetaObject::invokeMethod(shortPopup, "close"));
+        QTRY_VERIFY(!shortPopup->property("opened").toBool());
+
+        // 2. Long 25-item menu in 360px window: enables scroll, fits window, avoids trigger.
+        auto *longCombo = win->findChild<QQuickItem *>("longCombo");
+        QVERIFY(longCombo != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(longCombo, "togglePopup"));
+        auto *longPopup = longCombo->findChild<QObject *>("comboPopup");
+        QVERIFY(longPopup != nullptr);
+        QTRY_VERIFY(longPopup->property("opened").toBool());
+        QTest::qWait(50);
+
+        QCOMPARE(longPopup->property("needsScroll").toBool(), true);
+        const double longPopupH = longPopup->property("height").toDouble();
+        const double longPopupY = longPopup->property("y").toDouble();
+        const double longTriggerH = longCombo->property("height").toDouble();
+        QVERIFY2(longPopupH <= 360.0,
+                 qPrintable(QString("Long combo exceeds window height: popupH=%1").arg(longPopupH)));
+        QVERIFY2(longPopupY >= longTriggerH || (longPopupY + longPopupH) <= 0.0,
+                 qPrintable(QString("Long combo overlaps trigger: y=%1 h=%2 triggerH=%3")
+                                .arg(longPopupY).arg(longPopupH).arg(longTriggerH)));
+
+        QVERIFY(QMetaObject::invokeMethod(longPopup, "close"));
+        QTRY_VERIFY(!longPopup->property("opened").toBool());
     }
 };
 

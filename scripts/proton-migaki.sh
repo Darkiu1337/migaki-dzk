@@ -8,8 +8,11 @@
 #
 # Options:
 #   --variant NAME                       Restore strength (S|M|L|Soft_S|Soft_M|Soft_L|VL|UL|Soft_VL|Soft_UL)
-#                                        or a Clear 3D preset (Clear|Clear_Vivid|Clear_AA)
-#   --fps N|vsync|off    DXVK frame cap or VSync (default: off)
+#                                        or a Clear 3D preset (Clear_Restore|Clear_Restore_AA|Clear_Restore_Vivid)
+#   --fps N|vsync|off    DXVK/MangoHud frame cap or VSync (default: off)
+#   --fps-method M       auto|dxvk|late|early (early/late switch capping to MangoHud)
+#   --present-mode M     auto|fifo|mailbox|fifo_relaxed|immediate (via MangoHud)
+#   --dxvk-af off|4|8|16 force DXVK anisotropic filtering (d3d9/d3d11 samplerAnisotropy)
 #   --prefix DIR         Wine prefix (default: shared project prefix, see --prefix-mode)
 #   --prefix-mode shared|game  shared ~/.local/share/migaki/prefixes/default
 #                        versus per-game prefixes/<gameid> (default: shared)
@@ -46,6 +49,8 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; }
 
 VARIANT="L"
 FPS="off"
+FPS_METHOD="auto"
+PRESENT_MODE="auto"
 HUD=0
 HUD_CONFIG=""
 PREFIX_FLAG=""
@@ -58,6 +63,7 @@ PMODE="shared"
 PROTON=""
 GAMEID=""
 DXVK_DEV=""
+DXVK_AF=""
 VKD3D_DEV=""
 LANG_SET=""
 RENPY_RENDERER_FLAG=""
@@ -68,6 +74,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --variant) VARIANT="$(ak_variant "${2:?--variant needs a variant name}")"; shift 2 ;;
     --fps) FPS="${2:?--fps needs a positive number, vsync, or off}"; shift 2 ;;
+    --fps-method) FPS_METHOD="${2:?--fps-method needs auto, dxvk, late, or early}"; shift 2 ;;
+    --present-mode) PRESENT_MODE="${2:?--present-mode needs auto, fifo, mailbox, fifo_relaxed, or immediate}"; shift 2 ;;
     --hud) HUD=1; shift ;;
     --hud-config) HUD_CONFIG="$2"; shift 2 ;;
     --prefix) PREFIX_FLAG="$2"; shift 2 ;;
@@ -79,6 +87,7 @@ while [ $# -gt 0 ]; do
     --no-wayland) WAYLAND_FLAG=0; shift ;;
     --gameid) GAMEID="$2"; shift 2 ;;
     --dxvk-device) DXVK_DEV="$2"; shift 2 ;;
+    --dxvk-af) DXVK_AF="${2:?--dxvk-af needs off, 4, 8, or 16}"; shift 2 ;;
     --vkd3d-device) VKD3D_DEV="$2"; shift 2 ;;
     --lang) LANG_SET="$2"; shift 2 ;;
     --renpy-renderer) RENPY_RENDERER_FLAG="$2"; shift 2 ;;
@@ -222,23 +231,57 @@ unset _AK_DGPU
 if [ -n "$LANG_SET" ]; then
   ak_locale_env "$LANG_SET"
 fi
+case "$FPS_METHOD" in
+  ""|auto|dxvk|late|early) ;;
+  *) ak_die "--fps-method needs auto, dxvk, late, or early" ;;
+esac
+case "$PRESENT_MODE" in
+  ""|auto|fifo|mailbox|fifo_relaxed|immediate) ;;
+  *) ak_die "--present-mode needs auto, fifo, mailbox, fifo_relaxed, or immediate" ;;
+esac
+_dxvk_opts=()
+_mh_fps="off"
 if [ "$FPS" = "vsync" ]; then
-  export DXVK_CONFIG="${DXVK_CONFIG:-dxgi.syncInterval = 1; d3d9.presentInterval = 1}"
-  export __GL_SYNC_TO_VBLANK=1
-  export vblank_mode=3
+  if [ "$PRESENT_MODE" != "immediate" ]; then
+    _dxvk_opts+=("dxgi.syncInterval = 1" "d3d9.presentInterval = 1")
+    export __GL_SYNC_TO_VBLANK=1
+    export vblank_mode=3
+  fi
+  [ "$HUD" = "1" ] && _mh_fps="vsync"
 elif [ "$FPS" != "off" ]; then
   [[ "$FPS" =~ ^[1-9][0-9]*$ ]] || ak_die "--fps needs a positive number, vsync, or off"
-  export DXVK_CONFIG="${DXVK_CONFIG:-dxgi.maxFrameRate = $FPS; d3d9.maxFrameRate = $FPS}"
+  if [ "$FPS_METHOD" = "late" ] || [ "$FPS_METHOD" = "early" ]; then
+    _mh_fps="$FPS"
+  else
+    _dxvk_opts+=("dxgi.maxFrameRate = $FPS" "d3d9.maxFrameRate = $FPS")
+  fi
 fi
-# Frame cap stays on DXVK here; MangoHud is overlay-only (--hud).
-if [ "$HUD" = "1" ]; then
-  ak_mangohud_env "$([ "$FPS" = "vsync" ] && echo vsync || echo off)" 1 "$HUD_CONFIG"
+case "$DXVK_AF" in
+  ""|off) ;;
+  4|8|16)
+    _dxvk_opts+=("d3d9.samplerAnisotropy = $DXVK_AF" "d3d11.samplerAnisotropy = $DXVK_AF")
+    ak_log "DXVK: forcing ${DXVK_AF}x anisotropic filtering"
+    ;;
+  *) ak_die "--dxvk-af needs off, 4, 8, or 16" ;;
+esac
+if [ "${#_dxvk_opts[@]}" -gt 0 ]; then
+  _dxvk_joined=""
+  for _opt in "${_dxvk_opts[@]}"; do
+    _dxvk_joined="${_dxvk_joined:+$_dxvk_joined; }$_opt"
+  done
+  export DXVK_CONFIG="${DXVK_CONFIG:+$DXVK_CONFIG; }$_dxvk_joined"
+  unset _dxvk_joined _opt
 fi
+unset _dxvk_opts
+if [ "$HUD" = "1" ] || [ "$_mh_fps" != "off" ] || { [ -n "$PRESENT_MODE" ] && [ "$PRESENT_MODE" != "auto" ]; }; then
+  ak_mangohud_env "$_mh_fps" "$HUD" "$HUD_CONFIG" "$FPS_METHOD" "$PRESENT_MODE"
+fi
+unset _mh_fps
 ak_vkbasalt_env "$VARIANT"
 
 if [ "$DRYRUN" = "1" ]; then
   echo "WINEPREFIX=$PREFIX PROTONPATH=${PROTON:-umu-managed} GAMEID=$GAMEID"
-  echo "filter=$VARIANT fps=$FPS hud=$HUD lang=${LANG_SET:-system} wow64=$([ "$WOW64" = "1" ] && echo on || echo off) wayland=$([ "${PROTON_ENABLE_WAYLAND:-0}" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default} cwd=$PWD"
+  echo "filter=$VARIANT fps=$FPS fps_method=${FPS_METHOD:-auto} present=${PRESENT_MODE:-auto} af=${DXVK_AF:-off} hud=$HUD lang=${LANG_SET:-system} wow64=$([ "$WOW64" = "1" ] && echo on || echo off) wayland=$([ "${PROTON_ENABLE_WAYLAND:-0}" = "1" ] && echo on || echo off) dxvk=${DXVK_FILTER_DEVICE_NAME:-loader-default} cwd=$PWD"
   printf 'umu-run %q' "$EXE"
   if [ "${#GAME_ARGS[@]}" -gt 0 ]; then
     printf ' %q' "${GAME_ARGS[@]}"

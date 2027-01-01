@@ -230,6 +230,16 @@ ColumnLayout {
         return [qsTr("Shared (default)"), qsTr("Isolated per-game")]
     }
 
+    readonly property var dxvkAfItems: {
+        void translator.language
+        return [
+            { value: "off", label: qsTr("Game default") },
+            { value: "4", label: "4x" },
+            { value: "8", label: "8x" },
+            { value: "16", label: "16x" }
+        ]
+    }
+
     // --- MangoHud Overlay (cross-runner performance HUD) ---
     Rectangle {
         id: hudCard
@@ -1224,6 +1234,43 @@ ColumnLayout {
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < items.length)
                             backend.updateField("proton", items[idx].value)
+                    }
+                }
+
+                Label {
+                    text: qsTr("Anisotropic Filtering (DXVK)")
+                    font.pixelSize: theme.textSize - 1
+                    color: theme.foreground
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 2
+                    AppComboBox {
+                        objectName: "dxvkAfCombo"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: 260
+                        implicitHeight: 34
+                        model: root.dxvkAfItems
+                        textRole: "label"
+                        currentIndex: {
+                            const cur = (root.game && root.game.dxvk_af) ? String(root.game.dxvk_af) : "off"
+                            for (let i = 0; i < root.dxvkAfItems.length; ++i)
+                                if (root.dxvkAfItems[i].value === cur) return i
+                            return 0
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < root.dxvkAfItems.length)
+                                backend.updateField("dxvk_af", root.dxvkAfItems[idx].value)
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Math.max(10, theme.textSize - 3)
+                        color: theme.muted
+                        text: qsTr("Sharpens oblique 3D textures at near-zero cost (D3D9/D3D11).")
                     }
                 }
             }

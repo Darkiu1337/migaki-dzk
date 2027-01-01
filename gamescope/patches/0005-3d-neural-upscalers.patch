@@ -1,0 +1,725 @@
+diff --git i/src/main.cpp w/src/main.cpp
+index 21118c6..2150aa9 100644
+--- i/src/main.cpp
++++ w/src/main.cpp
+@@ -180,6 +180,13 @@ const char usage[] =
+ 	"                                     cunny-4x12 => CuNNy 4x12-NVL 2x CNN upscaling\n"
+ 	"                                     cunny-4x24 => CuNNy 4x24-NVL 2x CNN upscaling\n"
+ 	"                                     cunny-8x32 => CuNNy 8x32-NVL 2x CNN upscaling\n"
++	"                                     fsrcnnx-8 => FSRCNNX 8-0-4-1 2x CNN upscaling (3D / CGI)\n"
++	"                                     fsrcnnx-16 => FSRCNNX 16-0-4-1 2x CNN upscaling (3D / CGI)\n"
++	"                                     anime4k-3d => Anime4K 3D US 2x CNN upscaling\n"
++	"                                     anime4k-3d-aa => Anime4K 3D AA US 2x CNN upscaling\n"
++	"                                     artcnn-c4f16 => ArtCNN C4F16 2x CNN upscaling (stylized 3D)\n"
++	"                                     artcnn-c4f16-ds => ArtCNN C4F16 DS 2x CNN upscaling (denoise + sharp)\n"
++	"                                     artcnn-c4f32-ds => ArtCNN C4F32 DS 2x CNN upscaling (ultra)\n"
+ 	"  --sharpness, --fsr-sharpness   upscaler sharpness from 0 (max) to 20 (min)\n"
+ 	"  --expose-wayland               support wayland clients using xdg-shell\n"
+ 	"  -s, --mouse-sensitivity        multiply mouse movement by given decimal number\n"
+@@ -425,6 +432,20 @@ static enum GamescopeUpscaleFilter parse_upscaler_filter(const char *str)
+ 		return GamescopeUpscaleFilter::CUNNY_4X24_NVL;
+ 	} else if (strcmp(str, "cunny-8x32") == 0) {
+ 		return GamescopeUpscaleFilter::CUNNY_8X32_NVL;
++	} else if (strcmp(str, "fsrcnnx-8") == 0) {
++		return GamescopeUpscaleFilter::FSRCNNX_8;
++	} else if (strcmp(str, "fsrcnnx-16") == 0) {
++		return GamescopeUpscaleFilter::FSRCNNX_16;
++	} else if (strcmp(str, "anime4k-3d") == 0) {
++		return GamescopeUpscaleFilter::ANIME4K_3D_US;
++	} else if (strcmp(str, "anime4k-3d-aa") == 0) {
++		return GamescopeUpscaleFilter::ANIME4K_3D_AA_US;
++	} else if (strcmp(str, "artcnn-c4f16") == 0) {
++		return GamescopeUpscaleFilter::ARTCNN_C4F16;
++	} else if (strcmp(str, "artcnn-c4f16-ds") == 0) {
++		return GamescopeUpscaleFilter::ARTCNN_C4F16_DS;
++	} else if (strcmp(str, "artcnn-c4f32-ds") == 0) {
++		return GamescopeUpscaleFilter::ARTCNN_C4F32_DS;
+ 	} else {
+ 		fprintf( stderr, "gamescope: invalid value for --filter\n" );
+ 		exit(1);
+diff --git i/src/main.hpp w/src/main.hpp
+index 5fd94bd..f9c7a2c 100644
+--- i/src/main.hpp
++++ w/src/main.hpp
+@@ -41,15 +41,21 @@ enum class GamescopeUpscaleFilter : uint32_t
+     CUNNY_4X16_NVL,
+     CUNNY_4X24_NVL,
+     CUNNY_8X32_NVL,
+-    FROM_VIEW = 0xF, // internal
++    FSRCNNX_8,
++    FSRCNNX_16,
++    ANIME4K_3D_US,
++    ANIME4K_3D_AA_US,
++    ARTCNN_C4F16,
++    ARTCNN_C4F16_DS,
++    ARTCNN_C4F32_DS,
++    FROM_VIEW = 0xF, // internal (packed in 4-bit u_shaderFilter for non-neural filters)
+ };
+ 
+-// The vendored CuNNy networks are contiguous: `cunny` stays the name of the
+-// 4x16-NVL model, the smaller/larger ones are `cunny-4x12|4x24|8x32`.
++// All vendored compute neural networks are contiguous starting at CUNNY_4X12_NVL.
+ static inline bool is_cunny_upscale_filter( GamescopeUpscaleFilter eFilter )
+ {
+     return eFilter >= GamescopeUpscaleFilter::CUNNY_4X12_NVL &&
+-        eFilter <= GamescopeUpscaleFilter::CUNNY_8X32_NVL;
++        eFilter <= GamescopeUpscaleFilter::ARTCNN_C4F32_DS;
+ }
+ 
+ static inline uint32_t cunny_upscale_model( GamescopeUpscaleFilter eFilter )
+diff --git i/src/meson.build w/src/meson.build
+index 5d49d89..9cad5f8 100644
+--- i/src/meson.build
++++ w/src/meson.build
+@@ -127,6 +127,88 @@ shader_src = [
+   'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv7_fp16.comp',
+   'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_conv8_fp16.comp',
+   'shaders/CuNNy/8x32-NVL/cs_cunny_8x32_out_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_in.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map1.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map2.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map3.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map4.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_res.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_out.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_in.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map1.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map2.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map3.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map4.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_res.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_out.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_in.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_conv1.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_out.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_in.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_conv1.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_out.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_in.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv1.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv2.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv3.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv4.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv5.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_out.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_in.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv1.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv2.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv3.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv4.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv5.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_out.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_in.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv1.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv2.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv3.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv4.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv5.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_out.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_in_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map1_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map2_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map3_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_map4_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_res_fp16.comp',
++  'shaders/FSRCNNX/8-0-4-1/cs_fsrcnnx_8_out_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_in_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map1_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map2_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map3_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_map4_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_res_fp16.comp',
++  'shaders/FSRCNNX/16-0-4-1/cs_fsrcnnx_16_out_fp16.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_in_fp16.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_conv1_fp16.comp',
++  'shaders/Anime4K_3D/US/cs_a4k3d_us_out_fp16.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_in_fp16.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_conv1_fp16.comp',
++  'shaders/Anime4K_3D/AA_US/cs_a4k3d_aa_us_out_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_in_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv1_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv2_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv3_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv4_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_conv5_fp16.comp',
++  'shaders/ArtCNN/C4F16/cs_artcnn_c4f16_out_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_in_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv1_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv2_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv3_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv4_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_conv5_fp16.comp',
++  'shaders/ArtCNN/C4F16_DS/cs_artcnn_c4f16_ds_out_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_in_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv1_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv2_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv3_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv4_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_conv5_fp16.comp',
++  'shaders/ArtCNN/C4F32_DS/cs_artcnn_c4f32_ds_out_fp16.comp',
+ ]
+ 
+ spirv_shaders = glsl_generator.process(shader_src)
+diff --git i/src/rendervulkan.cpp w/src/rendervulkan.cpp
+index c52d202..c61459b 100644
+--- i/src/rendervulkan.cpp
++++ w/src/rendervulkan.cpp
+@@ -105,6 +105,88 @@
+ #include "cs_cunny_8x32_conv7_fp16.h"
+ #include "cs_cunny_8x32_conv8_fp16.h"
+ #include "cs_cunny_8x32_out_fp16.h"
++#include "cs_fsrcnnx_8_in.h"
++#include "cs_fsrcnnx_8_map1.h"
++#include "cs_fsrcnnx_8_map2.h"
++#include "cs_fsrcnnx_8_map3.h"
++#include "cs_fsrcnnx_8_map4.h"
++#include "cs_fsrcnnx_8_res.h"
++#include "cs_fsrcnnx_8_out.h"
++#include "cs_fsrcnnx_16_in.h"
++#include "cs_fsrcnnx_16_map1.h"
++#include "cs_fsrcnnx_16_map2.h"
++#include "cs_fsrcnnx_16_map3.h"
++#include "cs_fsrcnnx_16_map4.h"
++#include "cs_fsrcnnx_16_res.h"
++#include "cs_fsrcnnx_16_out.h"
++#include "cs_a4k3d_us_in.h"
++#include "cs_a4k3d_us_conv1.h"
++#include "cs_a4k3d_us_out.h"
++#include "cs_a4k3d_aa_us_in.h"
++#include "cs_a4k3d_aa_us_conv1.h"
++#include "cs_a4k3d_aa_us_out.h"
++#include "cs_artcnn_c4f16_in.h"
++#include "cs_artcnn_c4f16_conv1.h"
++#include "cs_artcnn_c4f16_conv2.h"
++#include "cs_artcnn_c4f16_conv3.h"
++#include "cs_artcnn_c4f16_conv4.h"
++#include "cs_artcnn_c4f16_conv5.h"
++#include "cs_artcnn_c4f16_out.h"
++#include "cs_artcnn_c4f16_ds_in.h"
++#include "cs_artcnn_c4f16_ds_conv1.h"
++#include "cs_artcnn_c4f16_ds_conv2.h"
++#include "cs_artcnn_c4f16_ds_conv3.h"
++#include "cs_artcnn_c4f16_ds_conv4.h"
++#include "cs_artcnn_c4f16_ds_conv5.h"
++#include "cs_artcnn_c4f16_ds_out.h"
++#include "cs_artcnn_c4f32_ds_in.h"
++#include "cs_artcnn_c4f32_ds_conv1.h"
++#include "cs_artcnn_c4f32_ds_conv2.h"
++#include "cs_artcnn_c4f32_ds_conv3.h"
++#include "cs_artcnn_c4f32_ds_conv4.h"
++#include "cs_artcnn_c4f32_ds_conv5.h"
++#include "cs_artcnn_c4f32_ds_out.h"
++#include "cs_fsrcnnx_8_in_fp16.h"
++#include "cs_fsrcnnx_8_map1_fp16.h"
++#include "cs_fsrcnnx_8_map2_fp16.h"
++#include "cs_fsrcnnx_8_map3_fp16.h"
++#include "cs_fsrcnnx_8_map4_fp16.h"
++#include "cs_fsrcnnx_8_res_fp16.h"
++#include "cs_fsrcnnx_8_out_fp16.h"
++#include "cs_fsrcnnx_16_in_fp16.h"
++#include "cs_fsrcnnx_16_map1_fp16.h"
++#include "cs_fsrcnnx_16_map2_fp16.h"
++#include "cs_fsrcnnx_16_map3_fp16.h"
++#include "cs_fsrcnnx_16_map4_fp16.h"
++#include "cs_fsrcnnx_16_res_fp16.h"
++#include "cs_fsrcnnx_16_out_fp16.h"
++#include "cs_a4k3d_us_in_fp16.h"
++#include "cs_a4k3d_us_conv1_fp16.h"
++#include "cs_a4k3d_us_out_fp16.h"
++#include "cs_a4k3d_aa_us_in_fp16.h"
++#include "cs_a4k3d_aa_us_conv1_fp16.h"
++#include "cs_a4k3d_aa_us_out_fp16.h"
++#include "cs_artcnn_c4f16_in_fp16.h"
++#include "cs_artcnn_c4f16_conv1_fp16.h"
++#include "cs_artcnn_c4f16_conv2_fp16.h"
++#include "cs_artcnn_c4f16_conv3_fp16.h"
++#include "cs_artcnn_c4f16_conv4_fp16.h"
++#include "cs_artcnn_c4f16_conv5_fp16.h"
++#include "cs_artcnn_c4f16_out_fp16.h"
++#include "cs_artcnn_c4f16_ds_in_fp16.h"
++#include "cs_artcnn_c4f16_ds_conv1_fp16.h"
++#include "cs_artcnn_c4f16_ds_conv2_fp16.h"
++#include "cs_artcnn_c4f16_ds_conv3_fp16.h"
++#include "cs_artcnn_c4f16_ds_conv4_fp16.h"
++#include "cs_artcnn_c4f16_ds_conv5_fp16.h"
++#include "cs_artcnn_c4f16_ds_out_fp16.h"
++#include "cs_artcnn_c4f32_ds_in_fp16.h"
++#include "cs_artcnn_c4f32_ds_conv1_fp16.h"
++#include "cs_artcnn_c4f32_ds_conv2_fp16.h"
++#include "cs_artcnn_c4f32_ds_conv3_fp16.h"
++#include "cs_artcnn_c4f32_ds_conv4_fp16.h"
++#include "cs_artcnn_c4f32_ds_conv5_fp16.h"
++#include "cs_artcnn_c4f32_ds_out_fp16.h"
+ 
+ #define A_CPU
+ #include "shaders/ffx_a.h"
+@@ -376,8 +458,8 @@ bool CVulkanDevice::BInit(VkInstance instance, VkSurfaceKHR surface)
+ 
+ 	m_bInitialized = true;
+ 
+-	std::thread piplelineThread([this](){compileAllPipelines();});
+-	piplelineThread.detach();
++	m_bStopPipelineCompile.store( false, std::memory_order_release );
++	m_pipelineThread = std::thread([this](){compileAllPipelines();});
+ 
+ 	g_reshadeManager.init(this);
+ 
+@@ -1080,6 +1162,47 @@ bool CVulkanDevice::createShaders()
+ 		SHADER(CUNNY_8X32_CONV7, cs_cunny_8x32_conv7_fp16);
+ 		SHADER(CUNNY_8X32_CONV8, cs_cunny_8x32_conv8_fp16);
+ 		SHADER(CUNNY_8X32_OUT, cs_cunny_8x32_out_fp16);
++		SHADER(FSRCNNX_8_IN, cs_fsrcnnx_8_in_fp16);
++		SHADER(FSRCNNX_8_MAP1, cs_fsrcnnx_8_map1_fp16);
++		SHADER(FSRCNNX_8_MAP2, cs_fsrcnnx_8_map2_fp16);
++		SHADER(FSRCNNX_8_MAP3, cs_fsrcnnx_8_map3_fp16);
++		SHADER(FSRCNNX_8_MAP4, cs_fsrcnnx_8_map4_fp16);
++		SHADER(FSRCNNX_8_RES, cs_fsrcnnx_8_res_fp16);
++		SHADER(FSRCNNX_8_OUT, cs_fsrcnnx_8_out_fp16);
++		SHADER(FSRCNNX_16_IN, cs_fsrcnnx_16_in_fp16);
++		SHADER(FSRCNNX_16_MAP1, cs_fsrcnnx_16_map1_fp16);
++		SHADER(FSRCNNX_16_MAP2, cs_fsrcnnx_16_map2_fp16);
++		SHADER(FSRCNNX_16_MAP3, cs_fsrcnnx_16_map3_fp16);
++		SHADER(FSRCNNX_16_MAP4, cs_fsrcnnx_16_map4_fp16);
++		SHADER(FSRCNNX_16_RES, cs_fsrcnnx_16_res_fp16);
++		SHADER(FSRCNNX_16_OUT, cs_fsrcnnx_16_out_fp16);
++		SHADER(A4K3D_US_IN, cs_a4k3d_us_in_fp16);
++		SHADER(A4K3D_US_CONV1, cs_a4k3d_us_conv1_fp16);
++		SHADER(A4K3D_US_OUT, cs_a4k3d_us_out_fp16);
++		SHADER(A4K3D_AA_US_IN, cs_a4k3d_aa_us_in_fp16);
++		SHADER(A4K3D_AA_US_CONV1, cs_a4k3d_aa_us_conv1_fp16);
++		SHADER(A4K3D_AA_US_OUT, cs_a4k3d_aa_us_out_fp16);
++		SHADER(ARTCNN_C4F16_IN, cs_artcnn_c4f16_in_fp16);
++		SHADER(ARTCNN_C4F16_CONV1, cs_artcnn_c4f16_conv1_fp16);
++		SHADER(ARTCNN_C4F16_CONV2, cs_artcnn_c4f16_conv2_fp16);
++		SHADER(ARTCNN_C4F16_CONV3, cs_artcnn_c4f16_conv3_fp16);
++		SHADER(ARTCNN_C4F16_CONV4, cs_artcnn_c4f16_conv4_fp16);
++		SHADER(ARTCNN_C4F16_CONV5, cs_artcnn_c4f16_conv5_fp16);
++		SHADER(ARTCNN_C4F16_OUT, cs_artcnn_c4f16_out_fp16);
++		SHADER(ARTCNN_C4F16_DS_IN, cs_artcnn_c4f16_ds_in_fp16);
++		SHADER(ARTCNN_C4F16_DS_CONV1, cs_artcnn_c4f16_ds_conv1_fp16);
++		SHADER(ARTCNN_C4F16_DS_CONV2, cs_artcnn_c4f16_ds_conv2_fp16);
++		SHADER(ARTCNN_C4F16_DS_CONV3, cs_artcnn_c4f16_ds_conv3_fp16);
++		SHADER(ARTCNN_C4F16_DS_CONV4, cs_artcnn_c4f16_ds_conv4_fp16);
++		SHADER(ARTCNN_C4F16_DS_CONV5, cs_artcnn_c4f16_ds_conv5_fp16);
++		SHADER(ARTCNN_C4F16_DS_OUT, cs_artcnn_c4f16_ds_out_fp16);
++		SHADER(ARTCNN_C4F32_DS_IN, cs_artcnn_c4f32_ds_in_fp16);
++		SHADER(ARTCNN_C4F32_DS_CONV1, cs_artcnn_c4f32_ds_conv1_fp16);
++		SHADER(ARTCNN_C4F32_DS_CONV2, cs_artcnn_c4f32_ds_conv2_fp16);
++		SHADER(ARTCNN_C4F32_DS_CONV3, cs_artcnn_c4f32_ds_conv3_fp16);
++		SHADER(ARTCNN_C4F32_DS_CONV4, cs_artcnn_c4f32_ds_conv4_fp16);
++		SHADER(ARTCNN_C4F32_DS_CONV5, cs_artcnn_c4f32_ds_conv5_fp16);
++		SHADER(ARTCNN_C4F32_DS_OUT, cs_artcnn_c4f32_ds_out_fp16);
+ 	}
+ 	else
+ 	{
+@@ -1111,6 +1234,47 @@ bool CVulkanDevice::createShaders()
+ 		SHADER(CUNNY_8X32_CONV7, cs_cunny_8x32_conv7);
+ 		SHADER(CUNNY_8X32_CONV8, cs_cunny_8x32_conv8);
+ 		SHADER(CUNNY_8X32_OUT, cs_cunny_8x32_out);
++		SHADER(FSRCNNX_8_IN, cs_fsrcnnx_8_in);
++		SHADER(FSRCNNX_8_MAP1, cs_fsrcnnx_8_map1);
++		SHADER(FSRCNNX_8_MAP2, cs_fsrcnnx_8_map2);
++		SHADER(FSRCNNX_8_MAP3, cs_fsrcnnx_8_map3);
++		SHADER(FSRCNNX_8_MAP4, cs_fsrcnnx_8_map4);
++		SHADER(FSRCNNX_8_RES, cs_fsrcnnx_8_res);
++		SHADER(FSRCNNX_8_OUT, cs_fsrcnnx_8_out);
++		SHADER(FSRCNNX_16_IN, cs_fsrcnnx_16_in);
++		SHADER(FSRCNNX_16_MAP1, cs_fsrcnnx_16_map1);
++		SHADER(FSRCNNX_16_MAP2, cs_fsrcnnx_16_map2);
++		SHADER(FSRCNNX_16_MAP3, cs_fsrcnnx_16_map3);
++		SHADER(FSRCNNX_16_MAP4, cs_fsrcnnx_16_map4);
++		SHADER(FSRCNNX_16_RES, cs_fsrcnnx_16_res);
++		SHADER(FSRCNNX_16_OUT, cs_fsrcnnx_16_out);
++		SHADER(A4K3D_US_IN, cs_a4k3d_us_in);
++		SHADER(A4K3D_US_CONV1, cs_a4k3d_us_conv1);
++		SHADER(A4K3D_US_OUT, cs_a4k3d_us_out);
++		SHADER(A4K3D_AA_US_IN, cs_a4k3d_aa_us_in);
++		SHADER(A4K3D_AA_US_CONV1, cs_a4k3d_aa_us_conv1);
++		SHADER(A4K3D_AA_US_OUT, cs_a4k3d_aa_us_out);
++		SHADER(ARTCNN_C4F16_IN, cs_artcnn_c4f16_in);
++		SHADER(ARTCNN_C4F16_CONV1, cs_artcnn_c4f16_conv1);
++		SHADER(ARTCNN_C4F16_CONV2, cs_artcnn_c4f16_conv2);
++		SHADER(ARTCNN_C4F16_CONV3, cs_artcnn_c4f16_conv3);
++		SHADER(ARTCNN_C4F16_CONV4, cs_artcnn_c4f16_conv4);
++		SHADER(ARTCNN_C4F16_CONV5, cs_artcnn_c4f16_conv5);
++		SHADER(ARTCNN_C4F16_OUT, cs_artcnn_c4f16_out);
++		SHADER(ARTCNN_C4F16_DS_IN, cs_artcnn_c4f16_ds_in);
++		SHADER(ARTCNN_C4F16_DS_CONV1, cs_artcnn_c4f16_ds_conv1);
++		SHADER(ARTCNN_C4F16_DS_CONV2, cs_artcnn_c4f16_ds_conv2);
++		SHADER(ARTCNN_C4F16_DS_CONV3, cs_artcnn_c4f16_ds_conv3);
++		SHADER(ARTCNN_C4F16_DS_CONV4, cs_artcnn_c4f16_ds_conv4);
++		SHADER(ARTCNN_C4F16_DS_CONV5, cs_artcnn_c4f16_ds_conv5);
++		SHADER(ARTCNN_C4F16_DS_OUT, cs_artcnn_c4f16_ds_out);
++		SHADER(ARTCNN_C4F32_DS_IN, cs_artcnn_c4f32_ds_in);
++		SHADER(ARTCNN_C4F32_DS_CONV1, cs_artcnn_c4f32_ds_conv1);
++		SHADER(ARTCNN_C4F32_DS_CONV2, cs_artcnn_c4f32_ds_conv2);
++		SHADER(ARTCNN_C4F32_DS_CONV3, cs_artcnn_c4f32_ds_conv3);
++		SHADER(ARTCNN_C4F32_DS_CONV4, cs_artcnn_c4f32_ds_conv4);
++		SHADER(ARTCNN_C4F32_DS_CONV5, cs_artcnn_c4f32_ds_conv5);
++		SHADER(ARTCNN_C4F32_DS_OUT, cs_artcnn_c4f32_ds_out);
+ 	}
+ #undef SHADER
+ 
+@@ -1180,13 +1344,24 @@ struct CunnyModel_t
+ 	ShaderType passes[k_nCunnyMaxPasses];
+ 	uint32_t passCount;
+ 	uint32_t targets;
++	bool fp16Storage;
++	bool hasFeat;
++	int skipPass; // -1 if none; else pass index that also binds cunnyFeat[0..targets-1]
++	const char *name;
+ };
+ 
+ static const CunnyModel_t kCunnyModels[k_nCunnyModels] = {
+-	{ { SHADER_TYPE_CUNNY_4X12_IN, SHADER_TYPE_CUNNY_4X12_CONV1, SHADER_TYPE_CUNNY_4X12_CONV2, SHADER_TYPE_CUNNY_4X12_CONV3, SHADER_TYPE_CUNNY_4X12_CONV4, SHADER_TYPE_CUNNY_4X12_OUT }, 6, 3 },
+-	{ { SHADER_TYPE_CUNNY_4X16_IN, SHADER_TYPE_CUNNY_4X16_CONV1, SHADER_TYPE_CUNNY_4X16_CONV2, SHADER_TYPE_CUNNY_4X16_CONV3, SHADER_TYPE_CUNNY_4X16_CONV4, SHADER_TYPE_CUNNY_4X16_OUT }, 6, 4 },
+-	{ { SHADER_TYPE_CUNNY_4X24_IN, SHADER_TYPE_CUNNY_4X24_CONV1, SHADER_TYPE_CUNNY_4X24_CONV2, SHADER_TYPE_CUNNY_4X24_CONV3, SHADER_TYPE_CUNNY_4X24_CONV4, SHADER_TYPE_CUNNY_4X24_OUT }, 6, 6 },
+-	{ { SHADER_TYPE_CUNNY_8X32_IN, SHADER_TYPE_CUNNY_8X32_CONV1, SHADER_TYPE_CUNNY_8X32_CONV2, SHADER_TYPE_CUNNY_8X32_CONV3, SHADER_TYPE_CUNNY_8X32_CONV4, SHADER_TYPE_CUNNY_8X32_CONV5, SHADER_TYPE_CUNNY_8X32_CONV6, SHADER_TYPE_CUNNY_8X32_CONV7, SHADER_TYPE_CUNNY_8X32_CONV8, SHADER_TYPE_CUNNY_8X32_OUT }, 10, 8 },
++	{ { SHADER_TYPE_CUNNY_4X12_IN, SHADER_TYPE_CUNNY_4X12_CONV1, SHADER_TYPE_CUNNY_4X12_CONV2, SHADER_TYPE_CUNNY_4X12_CONV3, SHADER_TYPE_CUNNY_4X12_CONV4, SHADER_TYPE_CUNNY_4X12_OUT }, 6, 3, false, false, -1, "cunny-4x12" },
++	{ { SHADER_TYPE_CUNNY_4X16_IN, SHADER_TYPE_CUNNY_4X16_CONV1, SHADER_TYPE_CUNNY_4X16_CONV2, SHADER_TYPE_CUNNY_4X16_CONV3, SHADER_TYPE_CUNNY_4X16_CONV4, SHADER_TYPE_CUNNY_4X16_OUT }, 6, 4, false, false, -1, "cunny-4x16" },
++	{ { SHADER_TYPE_CUNNY_4X24_IN, SHADER_TYPE_CUNNY_4X24_CONV1, SHADER_TYPE_CUNNY_4X24_CONV2, SHADER_TYPE_CUNNY_4X24_CONV3, SHADER_TYPE_CUNNY_4X24_CONV4, SHADER_TYPE_CUNNY_4X24_OUT }, 6, 6, false, false, -1, "cunny-4x24" },
++	{ { SHADER_TYPE_CUNNY_8X32_IN, SHADER_TYPE_CUNNY_8X32_CONV1, SHADER_TYPE_CUNNY_8X32_CONV2, SHADER_TYPE_CUNNY_8X32_CONV3, SHADER_TYPE_CUNNY_8X32_CONV4, SHADER_TYPE_CUNNY_8X32_CONV5, SHADER_TYPE_CUNNY_8X32_CONV6, SHADER_TYPE_CUNNY_8X32_CONV7, SHADER_TYPE_CUNNY_8X32_CONV8, SHADER_TYPE_CUNNY_8X32_OUT }, 10, 8, false, false, -1, "cunny-8x32" },
++	{ { SHADER_TYPE_FSRCNNX_8_IN, SHADER_TYPE_FSRCNNX_8_MAP1, SHADER_TYPE_FSRCNNX_8_MAP2, SHADER_TYPE_FSRCNNX_8_MAP3, SHADER_TYPE_FSRCNNX_8_MAP4, SHADER_TYPE_FSRCNNX_8_RES, SHADER_TYPE_FSRCNNX_8_OUT }, 7, 2, true, true, 5, "fsrcnnx-8" },
++	{ { SHADER_TYPE_FSRCNNX_16_IN, SHADER_TYPE_FSRCNNX_16_MAP1, SHADER_TYPE_FSRCNNX_16_MAP2, SHADER_TYPE_FSRCNNX_16_MAP3, SHADER_TYPE_FSRCNNX_16_MAP4, SHADER_TYPE_FSRCNNX_16_RES, SHADER_TYPE_FSRCNNX_16_OUT }, 7, 4, true, true, 5, "fsrcnnx-16" },
++	{ { SHADER_TYPE_A4K3D_US_IN, SHADER_TYPE_A4K3D_US_CONV1, SHADER_TYPE_A4K3D_US_OUT }, 3, 1, true, false, -1, "anime4k-3d" },
++	{ { SHADER_TYPE_A4K3D_AA_US_IN, SHADER_TYPE_A4K3D_AA_US_CONV1, SHADER_TYPE_A4K3D_AA_US_OUT }, 3, 1, true, false, -1, "anime4k-3d-aa" },
++	{ { SHADER_TYPE_ARTCNN_C4F16_IN, SHADER_TYPE_ARTCNN_C4F16_CONV1, SHADER_TYPE_ARTCNN_C4F16_CONV2, SHADER_TYPE_ARTCNN_C4F16_CONV3, SHADER_TYPE_ARTCNN_C4F16_CONV4, SHADER_TYPE_ARTCNN_C4F16_CONV5, SHADER_TYPE_ARTCNN_C4F16_OUT }, 7, 4, true, true, 5, "artcnn-c4f16" },
++	{ { SHADER_TYPE_ARTCNN_C4F16_DS_IN, SHADER_TYPE_ARTCNN_C4F16_DS_CONV1, SHADER_TYPE_ARTCNN_C4F16_DS_CONV2, SHADER_TYPE_ARTCNN_C4F16_DS_CONV3, SHADER_TYPE_ARTCNN_C4F16_DS_CONV4, SHADER_TYPE_ARTCNN_C4F16_DS_CONV5, SHADER_TYPE_ARTCNN_C4F16_DS_OUT }, 7, 4, true, true, 5, "artcnn-c4f16-ds" },
++	{ { SHADER_TYPE_ARTCNN_C4F32_DS_IN, SHADER_TYPE_ARTCNN_C4F32_DS_CONV1, SHADER_TYPE_ARTCNN_C4F32_DS_CONV2, SHADER_TYPE_ARTCNN_C4F32_DS_CONV3, SHADER_TYPE_ARTCNN_C4F32_DS_CONV4, SHADER_TYPE_ARTCNN_C4F32_DS_CONV5, SHADER_TYPE_ARTCNN_C4F32_DS_OUT }, 7, 8, true, true, 5, "artcnn-c4f32-ds" },
+ };
+ 
+ bool CVulkanDevice::ensureCunnyPipelines(uint32_t model)
+@@ -1436,6 +1611,13 @@ VkPipeline CVulkanDevice::compilePipeline(uint32_t layerCount, uint32_t ycbcrMas
+ 	return result;
+ }
+ 
++void CVulkanDevice::stopPipelineCompile()
++{
++	m_bStopPipelineCompile.store( true, std::memory_order_release );
++	if ( m_pipelineThread.joinable() )
++		m_pipelineThread.join();
++}
++
+ void CVulkanDevice::compileAllPipelines()
+ {
+ 	pthread_setname_np( pthread_self(), "gamescope-shdr" );
+@@ -1481,6 +1663,47 @@ void CVulkanDevice::compileAllPipelines()
+ 	SHADER(CUNNY_8X32_CONV7, 0, 0, 0);
+ 	SHADER(CUNNY_8X32_CONV8, 0, 0, 0);
+ 	SHADER(CUNNY_8X32_OUT, 0, 0, 0);
++	SHADER(FSRCNNX_8_IN, 0, 0, 0);
++	SHADER(FSRCNNX_8_MAP1, 0, 0, 0);
++	SHADER(FSRCNNX_8_MAP2, 0, 0, 0);
++	SHADER(FSRCNNX_8_MAP3, 0, 0, 0);
++	SHADER(FSRCNNX_8_MAP4, 0, 0, 0);
++	SHADER(FSRCNNX_8_RES, 0, 0, 0);
++	SHADER(FSRCNNX_8_OUT, 0, 0, 0);
++	SHADER(FSRCNNX_16_IN, 0, 0, 0);
++	SHADER(FSRCNNX_16_MAP1, 0, 0, 0);
++	SHADER(FSRCNNX_16_MAP2, 0, 0, 0);
++	SHADER(FSRCNNX_16_MAP3, 0, 0, 0);
++	SHADER(FSRCNNX_16_MAP4, 0, 0, 0);
++	SHADER(FSRCNNX_16_RES, 0, 0, 0);
++	SHADER(FSRCNNX_16_OUT, 0, 0, 0);
++	SHADER(A4K3D_US_IN, 0, 0, 0);
++	SHADER(A4K3D_US_CONV1, 0, 0, 0);
++	SHADER(A4K3D_US_OUT, 0, 0, 0);
++	SHADER(A4K3D_AA_US_IN, 0, 0, 0);
++	SHADER(A4K3D_AA_US_CONV1, 0, 0, 0);
++	SHADER(A4K3D_AA_US_OUT, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_IN, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_CONV1, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_CONV2, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_CONV3, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_CONV4, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_CONV5, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_OUT, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_IN, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_CONV1, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_CONV2, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_CONV3, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_CONV4, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_CONV5, 0, 0, 0);
++	SHADER(ARTCNN_C4F16_DS_OUT, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_IN, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_CONV1, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_CONV2, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_CONV3, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_CONV4, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_CONV5, 0, 0, 0);
++	SHADER(ARTCNN_C4F32_DS_OUT, 0, 0, 0);
+ #undef SHADER
+ 
+ 	for (auto& info : pipelineInfos) {
+@@ -1491,6 +1714,8 @@ void CVulkanDevice::compileAllPipelines()
+ 						continue;
+ 					if (blur_layers > layerCount)
+ 						continue;
++					if ( m_bStopPipelineCompile.load( std::memory_order_acquire ) )
++						return;
+ 
+ 					VkPipeline newPipeline = compilePipeline(layerCount, ycbcrMask, info.shaderType, blur_layers, info.compositeDebug, info.colorspaceMask, info.outputEOTF, info.itmEnable);
+ 					{
+@@ -3274,6 +3499,7 @@ void vulkan_shutdown_present_wait( void )
+ 	g_currentPresentWaitId.notify_all();
+ 	if ( g_presentWaitThread.joinable() )
+ 		g_presentWaitThread.join();
++	g_device.stopPipelineCompile();
+ }
+ 
+ extern void mangoapp_output_update( uint64_t vblanktime );
+@@ -3868,11 +4094,14 @@ static void update_anime4k_ul_buffers(uint32_t width, uint32_t height, uint32_t
+ }
+ 
+ 
+-static void update_cunny_buffers(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, uint32_t targets)
++static void update_cunny_buffers(uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, uint32_t targets, bool fp16Storage, bool hasFeat, const char *modelName)
+ {
++    uint32_t fmt = fp16Storage ? DRM_FORMAT_ABGR16161616F : DRM_FORMAT_ABGR8888;
+     if (g_output.cunnyA[0] != nullptr
+         && g_output.cunnyA[targets - 1] != nullptr
++        && (!hasFeat || (g_output.cunnyFeat[0] != nullptr && g_output.cunnyFeat[targets - 1] != nullptr))
+         && g_output.cunnyOut != nullptr
++        && g_output.cunnyFormat == fmt
+         && g_output.cunnyA[0]->width() == width
+         && g_output.cunnyA[0]->height() == height
+         && g_output.cunnyOut->width() == outWidth
+@@ -3886,27 +4115,42 @@ static void update_cunny_buffers(uint32_t width, uint32_t height, uint32_t outWi
+     createFlags.bStorage = true;
+     for (uint32_t tex = 0; tex < targets; tex++) {
+         g_output.cunnyA[tex] = new CVulkanTexture();
+-        if (!g_output.cunnyA[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
++        if (!g_output.cunnyA[tex]->BInit(width, height, 1u, fmt, createFlags, nullptr))
+         {
+             vk_log.errorf("failed to create cunny A[%u] buffer", tex);
+             return;
+         }
+         g_output.cunnyB[tex] = new CVulkanTexture();
+-        if (!g_output.cunnyB[tex]->BInit(width, height, 1u, DRM_FORMAT_ABGR8888, createFlags, nullptr))
++        if (!g_output.cunnyB[tex]->BInit(width, height, 1u, fmt, createFlags, nullptr))
+         {
+             vk_log.errorf("failed to create cunny B[%u] buffer", tex);
+             return;
+         }
++        if (hasFeat) {
++            g_output.cunnyFeat[tex] = new CVulkanTexture();
++            if (!g_output.cunnyFeat[tex]->BInit(width, height, 1u, fmt, createFlags, nullptr))
++            {
++                vk_log.errorf("failed to create cunny Feat[%u] buffer", tex);
++                return;
++            }
++        } else {
++            g_output.cunnyFeat[tex] = nullptr;
++        }
++    }
++    for (uint32_t tex = targets; tex < k_nCunnyTargets; tex++) {
++        g_output.cunnyA[tex] = nullptr;
++        g_output.cunnyB[tex] = nullptr;
++        g_output.cunnyFeat[tex] = nullptr;
+     }
+-    for (uint32_t tex = targets; tex < k_nCunnyTargets; tex++) { g_output.cunnyA[tex] = nullptr; g_output.cunnyB[tex] = nullptr; }
+     g_output.cunnyOut = new CVulkanTexture();
+     if (!g_output.cunnyOut->BInit(outWidth, outHeight, 1u, DRM_FORMAT_ARGB8888, createFlags, nullptr))
+     {
+         vk_log.errorf("failed to create cunny output buffer");
+         return;
+     }
++    g_output.cunnyFormat = fmt;
+ 
+-    vk_log.infof("[cunny] input %ux%u cnn %ux%u fp16=%d fmt=rgba8", width, height, outWidth, outHeight, g_device.supportsFp16() ? 1 : 0);
++    vk_log.infof("[cnn:%s] input %ux%u cnn %ux%u fp16=%d fmt=%s feat=%d", modelName, width, height, outWidth, outHeight, g_device.supportsFp16() ? 1 : 0, fp16Storage ? "rgba16f" : "rgba8", hasFeat ? 1 : 0);
+ }
+ 
+ 
+@@ -4120,6 +4364,8 @@ struct BlitPushData_t
+ 			opacity[i] = layer->opacity;
+             if (layer->isScreenSize() || (layer->filter == GamescopeUpscaleFilter::LINEAR && layer->viewConvertsToLinearAutomatically()))
+                 u_shaderFilter |= ((uint32_t)GamescopeUpscaleFilter::FROM_VIEW) << (i * 4);
++            else if (is_cunny_upscale_filter(layer->filter))
++                u_shaderFilter |= ((uint32_t)GamescopeUpscaleFilter::LINEAR) << (i * 4);
+             else
+                 u_shaderFilter |= ((uint32_t)layer->filter) << (i * 4);
+ 
+@@ -4260,6 +4506,8 @@ struct RcasPushData_t
+ 
+             if (i == 0 || layer->isScreenSize() || (layer->filter == GamescopeUpscaleFilter::LINEAR && layer->viewConvertsToLinearAutomatically()))
+                 u_shaderFilter |= ((uint32_t)GamescopeUpscaleFilter::FROM_VIEW) << (i * 4);
++            else if (is_cunny_upscale_filter(layer->filter))
++                u_shaderFilter |= ((uint32_t)GamescopeUpscaleFilter::LINEAR) << (i * 4);
+             else
+                 u_shaderFilter |= ((uint32_t)layer->filter) << (i * 4);
+ 
+@@ -4625,7 +4873,7 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 		uint32_t outX = inputX * 2;
+ 		uint32_t outY = inputY * 2;
+ 
+-		update_cunny_buffers(inputX, inputY, outX, outY, targets);
++		update_cunny_buffers(inputX, inputY, outX, outY, targets, model.fp16Storage, model.hasFeat, model.name);
+ 
+ 		// Machine-readable observation for the Migaki launcher
+ 		// (scripts/gamescope-migaki.sh --gameid parses this line). Emitted only
+@@ -4640,27 +4888,32 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 			         inputX, inputY, outX, outY, currentOutputWidth, currentOutputHeight );
+ 		}
+ 
+-		// Pass 0: RGB -> the model's channels, into feature set A
++		// Pass 0: RGB -> initial feature maps (cunnyFeat when a skip pass needs them, else A).
+ 		{
++			auto& pass0Dst = model.hasFeat ? g_output.cunnyFeat : g_output.cunnyA;
+ 			gamescope::Rc<CVulkanTexture> dst[k_nCunnyTargets];
+ 			for ( uint32_t t = 0; t < targets; t++ )
+-				dst[t] = g_output.cunnyA[t];
++				dst[t] = pass0Dst[t];
+ 			cmdBuffer->bindPipeline( g_device.cunnyPipeline( frameInfo->cunnyModel, 0 ) );
+ 			cmdBuffer->bindTargetsN( dst, targets );
+ 		}
+ 		cmdBuffer->bindTexture(0, frameInfo->layers[0].tex);
+-		// CuNNy is trained on raw sRGB values, not on decoded linear light.
++		// Neural upscalers are trained on raw sRGB values, not on decoded linear light.
+ 		cmdBuffer->setTextureSrgb(0, true);
+ 		cmdBuffer->setSamplerUnnormalized(0, false);
+ 		cmdBuffer->setSamplerNearest(0, true);
+ 		cmdBuffer->uploadConstants<Anime4kPushData_t>(inputX, inputY, outX, outY);
+ 		cmdBuffer->dispatch(div_roundup(inputX, pixelsPerGroup), div_roundup(inputY, pixelsPerGroup));
+ 
+-		// Conv passes: ping-pong A <-> B
++		// Intermediate conv passes: ping-pong A <-> B (starting from cunnyFeat when hasFeat).
+ 		for ( uint32_t pass = 1; pass + 1 < model.passCount; pass++ )
+ 		{
+-			auto& src = ( pass % 2 == 1 ) ? g_output.cunnyA : g_output.cunnyB;
+-			auto& dst = ( pass % 2 == 1 ) ? g_output.cunnyB : g_output.cunnyA;
++			auto& src = model.hasFeat
++				? ( pass == 1 ? g_output.cunnyFeat : ( ( pass % 2 == 0 ) ? g_output.cunnyA : g_output.cunnyB ) )
++				: ( ( pass % 2 == 1 ) ? g_output.cunnyA : g_output.cunnyB );
++			auto& dst = model.hasFeat
++				? ( ( pass % 2 == 1 ) ? g_output.cunnyA : g_output.cunnyB )
++				: ( ( pass % 2 == 1 ) ? g_output.cunnyB : g_output.cunnyA );
+ 
+ 			{
+ 				gamescope::Rc<CVulkanTexture> dstRc[k_nCunnyTargets];
+@@ -4676,13 +4929,22 @@ std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamesco
+ 				cmdBuffer->setSamplerUnnormalized(t, false);
+ 				cmdBuffer->setSamplerNearest(t, true);
+ 			}
++			if ( (int)pass == model.skipPass && model.hasFeat ) {
++				for ( uint32_t t = 0; t < targets; t++ ) {
++					cmdBuffer->bindTexture(targets + t, g_output.cunnyFeat[t]);
++					cmdBuffer->setTextureSrgb(targets + t, false);
++					cmdBuffer->setSamplerUnnormalized(targets + t, false);
++					cmdBuffer->setSamplerNearest(targets + t, true);
++				}
++			}
+ 			cmdBuffer->uploadConstants<Anime4kPushData_t>(inputX, inputY, outX, outY);
+ 			cmdBuffer->dispatch(div_roundup(inputX, pixelsPerGroup), div_roundup(inputY, pixelsPerGroup));
+ 		}
+ 
+-		// Out-shuffle; the conv count is even for every vendored model, so the
+-		// last conv pass wrote the final features back into A.
+-		auto& features = ( ( model.passCount - 2 ) % 2 == 0 ) ? g_output.cunnyA : g_output.cunnyB;
++		// Out-shuffle reads whichever buffer the final intermediate pass wrote.
++		auto& features = model.hasFeat
++			? ( ( ( model.passCount - 2 ) % 2 == 1 ) ? g_output.cunnyA : g_output.cunnyB )
++			: ( ( ( model.passCount - 2 ) % 2 == 0 ) ? g_output.cunnyA : g_output.cunnyB );
+ 		cmdBuffer->bindPipeline( g_device.cunnyPipeline( frameInfo->cunnyModel, model.passCount - 1 ) );
+ 		cmdBuffer->bindTarget(g_output.cunnyOut);
+ 		for ( uint32_t t = 0; t < targets; t++ ) {
+diff --git i/src/rendervulkan.hpp w/src/rendervulkan.hpp
+index 487efb4..244f705 100644
+--- i/src/rendervulkan.hpp
++++ w/src/rendervulkan.hpp
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <thread>
+ #include <stdint.h>
+ #include <memory>
+ #include <map>
+@@ -279,7 +280,7 @@ enum AlphaBlendingMode_t
+ 
+ // The vendored CuNNy networks: four models, up to 32 channels (8 RGBA
+ // targets) and up to eight conv passes plus the input and out-shuffle passes.
+-constexpr uint32_t k_nCunnyModels = 4;
++constexpr uint32_t k_nCunnyModels = 11;
+ constexpr uint32_t k_nCunnyTargets = 8;
+ constexpr uint32_t k_nCunnyMaxPasses = 10;
+ 
+@@ -561,10 +562,12 @@ struct VulkanOutput_t
+ 	gamescope::OwningRc<CVulkanTexture> anime4kULLast[3];
+ 	gamescope::OwningRc<CVulkanTexture> anime4kULOut;
+ 
+-	// CuNNy - 2 ping-pong sets (one texture per four channels) + 1 output
++	// CuNNy / 3D neural networks - 2 ping-pong sets + optional feature skip set + 1 output
+ 	gamescope::OwningRc<CVulkanTexture> cunnyA[k_nCunnyTargets];
+ 	gamescope::OwningRc<CVulkanTexture> cunnyB[k_nCunnyTargets];
++	gamescope::OwningRc<CVulkanTexture> cunnyFeat[k_nCunnyTargets];
+ 	gamescope::OwningRc<CVulkanTexture> cunnyOut;
++	uint32_t cunnyFormat = 0;
+ };
+ 
+ 
+@@ -606,6 +609,47 @@ enum ShaderType {
+ 	SHADER_TYPE_CUNNY_8X32_CONV7,
+ 	SHADER_TYPE_CUNNY_8X32_CONV8,
+ 	SHADER_TYPE_CUNNY_8X32_OUT,
++	SHADER_TYPE_FSRCNNX_8_IN,
++	SHADER_TYPE_FSRCNNX_8_MAP1,
++	SHADER_TYPE_FSRCNNX_8_MAP2,
++	SHADER_TYPE_FSRCNNX_8_MAP3,
++	SHADER_TYPE_FSRCNNX_8_MAP4,
++	SHADER_TYPE_FSRCNNX_8_RES,
++	SHADER_TYPE_FSRCNNX_8_OUT,
++	SHADER_TYPE_FSRCNNX_16_IN,
++	SHADER_TYPE_FSRCNNX_16_MAP1,
++	SHADER_TYPE_FSRCNNX_16_MAP2,
++	SHADER_TYPE_FSRCNNX_16_MAP3,
++	SHADER_TYPE_FSRCNNX_16_MAP4,
++	SHADER_TYPE_FSRCNNX_16_RES,
++	SHADER_TYPE_FSRCNNX_16_OUT,
++	SHADER_TYPE_A4K3D_US_IN,
++	SHADER_TYPE_A4K3D_US_CONV1,
++	SHADER_TYPE_A4K3D_US_OUT,
++	SHADER_TYPE_A4K3D_AA_US_IN,
++	SHADER_TYPE_A4K3D_AA_US_CONV1,
++	SHADER_TYPE_A4K3D_AA_US_OUT,
++	SHADER_TYPE_ARTCNN_C4F16_IN,
++	SHADER_TYPE_ARTCNN_C4F16_CONV1,
++	SHADER_TYPE_ARTCNN_C4F16_CONV2,
++	SHADER_TYPE_ARTCNN_C4F16_CONV3,
++	SHADER_TYPE_ARTCNN_C4F16_CONV4,
++	SHADER_TYPE_ARTCNN_C4F16_CONV5,
++	SHADER_TYPE_ARTCNN_C4F16_OUT,
++	SHADER_TYPE_ARTCNN_C4F16_DS_IN,
++	SHADER_TYPE_ARTCNN_C4F16_DS_CONV1,
++	SHADER_TYPE_ARTCNN_C4F16_DS_CONV2,
++	SHADER_TYPE_ARTCNN_C4F16_DS_CONV3,
++	SHADER_TYPE_ARTCNN_C4F16_DS_CONV4,
++	SHADER_TYPE_ARTCNN_C4F16_DS_CONV5,
++	SHADER_TYPE_ARTCNN_C4F16_DS_OUT,
++	SHADER_TYPE_ARTCNN_C4F32_DS_IN,
++	SHADER_TYPE_ARTCNN_C4F32_DS_CONV1,
++	SHADER_TYPE_ARTCNN_C4F32_DS_CONV2,
++	SHADER_TYPE_ARTCNN_C4F32_DS_CONV3,
++	SHADER_TYPE_ARTCNN_C4F32_DS_CONV4,
++	SHADER_TYPE_ARTCNN_C4F32_DS_CONV5,
++	SHADER_TYPE_ARTCNN_C4F32_DS_OUT,
+ 
+ 	SHADER_TYPE_COUNT
+ };
+@@ -883,6 +927,7 @@ public:
+ 	#undef VK_FUNC
+ 
+ 	void resetCmdBuffers(uint64_t sequence);
++	void stopPipelineCompile();
+ 
+ protected:
+ 	friend class CVulkanCmdBuffer;
+@@ -933,6 +978,8 @@ protected:
+ 	std::atomic<bool> m_cunnyPipelinesReady[k_nCunnyModels] = {};
+ 	std::mutex m_pipelineMutex;
+ 	std::mutex m_vkCompileMutex;
++	std::thread m_pipelineThread;
++	std::atomic<bool> m_bStopPipelineCompile = { false };
+ 
+ 	static constexpr uint32_t k_uMaxConcurrentSubmits = 8;
+ 

@@ -228,9 +228,9 @@ cmd_add() {
     "UL — ultra large network, heaviest" \
     "Soft_VL — soft-tuned very large, heavy" \
     "Soft_UL — soft-tuned ultra large, heaviest" \
-    "Clear — 3D: sharpen soft/TAA image" \
-    "Clear_Vivid — 3D: sharpness + color pop" \
-    "Clear_AA — 3D: anti-aliasing + sharpness" | cut -d' ' -f1)"
+    "Clear_Restore — 3D: deband + denoised sharpen + clarity" \
+    "Clear_Restore_AA — 3D: deband + SMAA + denoised sharpen + clarity" \
+    "Clear_Restore_Vivid — 3D: deband + denoised sharpen + clarity + vibrance" | cut -d' ' -f1)"
   variant="${variant:-L}"
   gpu="$(gpu_list | gum filter --header "Game GPU (filter follows the game)" --placeholder "type to filter...")"
   gpu="${gpu:-auto (discrete GPU preferred)}"

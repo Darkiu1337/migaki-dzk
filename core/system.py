@@ -36,7 +36,7 @@ def list_presets():
     data = _load_presets_data()
     if not data:
         return []
-    order = ["Clear", "Clear_Vivid", "Clear_AA"]
+    order = ["Clear_Restore", "Clear_Restore_AA", "Clear_Restore_Vivid"]
     return [n for n in order if n in data] + [n for n in data if n not in order]
 
 

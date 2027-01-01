@@ -16,8 +16,8 @@ Rectangle {
 
     signal clicked()
     readonly property string humanName: variantId.indexOf("Clear") === 0
-                                        ? variantId.replace("_", " ")
-                                        : qsTr("Restore %1").arg(variantId.replace("_", " "))
+                                        ? variantId.replace(/_/g, " ")
+                                        : qsTr("Restore %1").arg(variantId.replace(/_/g, " "))
     property string accessibleName: humanName
 
     activeFocusOnTab: true
@@ -107,8 +107,8 @@ Rectangle {
                 Layout.maximumWidth: implicitWidth
                 elide: Text.ElideRight
                 text: card.variantId.indexOf("Clear") === 0
-                      ? card.variantId.replace("_", " ")
-                      : qsTr("Restore %1").arg(card.variantId.replace("_", " "))
+                      ? card.variantId.replace(/_/g, " ")
+                      : qsTr("Restore %1").arg(card.variantId.replace(/_/g, " "))
                 font.pixelSize: theme.textSize - 1
                 font.weight: Font.DemiBold
                 color: theme.foreground
@@ -167,9 +167,9 @@ Rectangle {
         case "Sharp": return qsTr("Sharp")
         case "Very Large": return qsTr("Very Large")
         case "Ultra": return qsTr("Ultra")
-        case "Sharpen": return qsTr("Sharpen")
-        case "Vivid": return qsTr("Vivid")
-        case "AA + Sharp": return qsTr("AA + Sharp")
+        case "Restore": return qsTr("Restore")
+        case "Restore + AA": return qsTr("Restore + AA")
+        case "Restore Vivid": return qsTr("Restore Vivid")
         default: return card.tier
         }
     }
@@ -187,9 +187,9 @@ Rectangle {
         case "Soft_L": return qsTr("Soft-tuned strong network for soft artwork and blurred backgrounds.")
         case "Soft_VL": return qsTr("Soft-tuned very large network; heavy GPU cost.")
         case "Soft_UL": return qsTr("Soft-tuned ultra network; heaviest GPU cost.")
-        case "Clear": return qsTr("3D: sharpen soft/TAA image with neutral color (CAS).")
-        case "Clear_Vivid": return qsTr("3D: CAS sharpness + gentle vibrance/contrast lift for washed-out art.")
-        case "Clear_AA": return qsTr("3D: SMAA anti-aliasing followed by CAS sharpening.")
+        case "Clear_Restore": return qsTr("3D: deband + denoised luma sharpen + edge-stopped clarity.")
+        case "Clear_Restore_AA": return qsTr("3D: deband + SMAA + denoised sharpen + edge-stopped clarity.")
+        case "Clear_Restore_Vivid": return qsTr("3D: deband + denoised sharpen + clarity + gentle vibrance.")
         default: return card.note
         }
     }

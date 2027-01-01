@@ -561,6 +561,9 @@ ak_variant() {
   local v="${1:-L}"
   case "$v" in
     S|M|L|Soft_S|Soft_M|Soft_L|VL|UL|Soft_VL|Soft_UL) printf '%s' "$v"; return 0 ;;
+    Clear) v="Clear_Restore" ;;
+    Clear_Vivid) v="Clear_Restore_Vivid" ;;
+    Clear_AA) v="Clear_Restore_AA" ;;
   esac
   if ak_is_preset "$v"; then
     printf '%s' "$v"
@@ -849,13 +852,23 @@ ak_template_restore() {
   fi
 }
 
-# MangoHud fps limit (+optional overlay) for runners without a DXVK cap.
+# MangoHud fps limit (+optional overlay, limiter method, and present mode).
 # FPS: positive number, vsync, or off. HUD: 1 = show overlay, 0 = silent (no_display).
 # EXTRA: additional MANGOHUD_CONFIG tokens (comma separated, e.g.
 #        "position=top-right,font_size=28"); the GUI composes these per game.
+# METHOD: auto | dxvk | late | early (applies fps_limit_method=early|late).
+# PRESENT: auto | fifo | mailbox | fifo_relaxed | immediate.
 ak_mangohud_env() {
-  local fps="${1:-off}" hud="${2:-0}" extra="${3:-}"
-  if [ "$fps" = "off" ] && [ "$hud" = "0" ]; then
+  local fps="${1:-off}" hud="${2:-0}" extra="${3:-}" fps_method="${4:-auto}" present_mode="${5:-auto}"
+  case "$fps_method" in
+    ""|auto|dxvk|late|early) ;;
+    *) ak_die "--fps-method needs auto, dxvk, late, or early" ;;
+  esac
+  case "$present_mode" in
+    ""|auto|fifo|mailbox|fifo_relaxed|immediate) ;;
+    *) ak_die "--present-mode needs auto, fifo, mailbox, fifo_relaxed, or immediate" ;;
+  esac
+  if [ "$fps" = "off" ] && [ "$hud" = "0" ] && { [ -z "$present_mode" ] || [ "$present_mode" = "auto" ]; }; then
     return 0
   fi
   local cfg=""
@@ -866,7 +879,18 @@ ak_mangohud_env() {
   elif [ "$fps" != "off" ]; then
     [[ "$fps" =~ ^[1-9][0-9]*$ ]] || ak_die "--fps needs a positive number, vsync, or off"
     cfg="fps_limit=$fps"
+    if [ "$fps_method" = "early" ] || [ "$fps_method" = "late" ]; then
+      cfg="${cfg},fps_limit_method=$fps_method"
+    fi
   fi
+  case "$present_mode" in
+    fifo)
+      cfg="${cfg:+$cfg,}vulkan_present_mode=fifo,gl_vsync=1" ;;
+    mailbox|fifo_relaxed)
+      cfg="${cfg:+$cfg,}vulkan_present_mode=$present_mode" ;;
+    immediate)
+      cfg="${cfg:+$cfg,}vulkan_present_mode=immediate,gl_vsync=0" ;;
+  esac
   if [ -n "$extra" ]; then
     # One MANGOHUD_CONFIG line only: drop newlines and stray separators.
     extra="$(printf '%s' "$extra" | tr -d '\n\r' | sed 's/^,*//; s/,*$//')"

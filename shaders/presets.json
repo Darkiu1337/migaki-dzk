@@ -1,31 +1,44 @@
 {
-  "Clear": {
-    "note": "3D: sharpen soft/TAA image (neutral color)",
-    "effects": ["cas"],
-    "params": {
-      "casSharpness": 0.35
-    }
-  },
-  "Clear_Vivid": {
-    "note": "3D: sharpness + color pop (washed-out art)",
-    "effects": ["cas", "clear_color"],
+  "Clear_Restore": {
+    "note": "3D: deband + denoised luma sharpen + edge-stopped clarity",
+    "effects": ["clear_deband", "dls", "clear_clarity"],
     "shaders": {
-      "clear_color": "ClearColor.fx"
+      "clear_deband": "ClearDeband.fx",
+      "clear_clarity": "ClearClarity.fx"
     },
     "params": {
-      "casSharpness": 0.35
+      "dlsSharpness": 0.45,
+      "dlsDenoise": 0.25
     }
   },
-  "Clear_AA": {
-    "note": "3D: anti-aliasing + sharpness",
-    "effects": ["smaa", "cas"],
+  "Clear_Restore_AA": {
+    "note": "3D: deband + SMAA + denoised sharpen + edge-stopped clarity",
+    "effects": ["clear_deband", "smaa", "dls", "clear_clarity"],
+    "shaders": {
+      "clear_deband": "ClearDeband.fx",
+      "clear_clarity": "ClearClarity.fx"
+    },
     "params": {
-      "casSharpness": 0.35,
+      "dlsSharpness": 0.45,
+      "dlsDenoise": 0.25,
       "smaaEdgeDetection": "luma",
       "smaaThreshold": 0.05,
       "smaaMaxSearchSteps": 32,
       "smaaMaxSearchStepsDiag": 16,
       "smaaCornerRounding": 25
+    }
+  },
+  "Clear_Restore_Vivid": {
+    "note": "3D: deband + denoised sharpen + clarity + gentle vibrance",
+    "effects": ["clear_deband", "dls", "clear_clarity", "clear_color"],
+    "shaders": {
+      "clear_deband": "ClearDeband.fx",
+      "clear_clarity": "ClearClarity.fx",
+      "clear_color": "ClearColor.fx"
+    },
+    "params": {
+      "dlsSharpness": 0.45,
+      "dlsDenoise": 0.25
     }
   }
 }

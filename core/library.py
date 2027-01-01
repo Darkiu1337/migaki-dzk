@@ -38,10 +38,10 @@ CATALOG_FIELDS = {
 }
 ICON_SOURCES = ("", "local", "provider")
 ALLOWED_FIELDS = {
-    "name", "path", "runner", "variant", "gpu", "fps", "hud",
+    "name", "path", "runner", "variant", "gpu", "fps", "fps_method", "present_mode", "hud",
     "prefix_mode", "lang", "upscale", "shaders", "wayland", "wow64",
     "renpy_renderer", "gl_mode", "gamescope_args", "upscale_render",
-    "proton", "launch_env", "launch_args", "save_path",
+    "proton", "launch_env", "launch_args", "save_path", "dxvk_af",
     "hud_position", "hud_font_size", "hud_bg_alpha", "hud_extra",
     "hud_fps", "hud_frametime", "hud_graph", "hud_gpu", "hud_cpu",
     "hud_ram", "hud_vram", "hud_temp", "hud_power",
@@ -521,6 +521,12 @@ def validate_field(field, value):
     elif field == "fps":
         if not FPS_RE.fullmatch(str(value)):
             return "FPS must be 'off', 'vsync' or a positive number."
+    elif field == "fps_method":
+        if str(value or "") not in ("", "auto", "dxvk", "late", "early"):
+            return "fps_method must be auto, dxvk, late or early."
+    elif field == "present_mode":
+        if str(value or "") not in ("", "auto", "fifo", "mailbox", "fifo_relaxed", "immediate"):
+            return "present_mode must be auto, fifo, mailbox, fifo_relaxed or immediate."
     elif field == "prefix_mode":
         if value not in ("shared", "game"):
             return "prefix_mode must be 'shared' or 'game'."
@@ -530,6 +536,9 @@ def validate_field(field, value):
     elif field == "renpy_renderer":
         if value not in ("auto", "gl2", "angle2", "angle", "null"):
             return "renpy_renderer must be auto, gl2, angle2, angle or null."
+    elif field == "dxvk_af":
+        if str(value or "") not in ("", "off", "4", "8", "16"):
+            return "dxvk_af must be off, 4, 8 or 16."
     elif field == "upscale_render":
         if value and not RENDER_RE.fullmatch(str(value)):
             return "The render resolution must be WIDTHxHEIGHT, e.g. 960x720."
@@ -647,7 +656,8 @@ def validate_entry(data, games=None, gid=None):
 def normalize_edit(data, prev):
     data["runner"] = data.get("runner") or prev.get("runner", "proton")
     for keep_key in ("wow64", "wayland", "upscale", "shaders", "renpy_renderer",
-                     "gl_mode", "proton", "launch_env", "launch_args", "save_path", "catalog"):
+                     "gl_mode", "proton", "launch_env", "launch_args", "save_path",
+                     "dxvk_af", "fps_method", "present_mode", "catalog"):
         if keep_key not in data and keep_key in prev:
             data[keep_key] = prev[keep_key]
     return data

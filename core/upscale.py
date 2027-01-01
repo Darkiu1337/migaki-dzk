@@ -31,7 +31,7 @@ from . import paths, store, system
 _MONITOR_CACHE: tuple[float, tuple[int, int]] | None = None
 _MONITOR_CACHE_TTL = 5.0
 
-VERDICTS = ("exact", "downscale", "upscale", "disabled")
+VERDICTS = ("exact", "downscale", "upscale", "supersample", "disabled")
 DEFAULT_MONITOR = (1920, 1080)
 
 # What the packaged gamescope can run (`-F`). `cunny` stays the default (4x16-NVL).
@@ -40,6 +40,13 @@ FILTERS = (
     ("cunny", "CuNNy 4x16-NVL (Balanced)"),
     ("cunny-4x24", "CuNNy 4x24-NVL (Sharp)"),
     ("cunny-8x32", "CuNNy 8x32-NVL (Ultra)"),
+    ("fsrcnnx-8", "FSRCNNX 8-0-4-1 (Balanced 3D)"),
+    ("fsrcnnx-16", "FSRCNNX 16-0-4-1 (Sharp 3D)"),
+    ("anime4k-3d", "Anime4K 3D US (Fast)"),
+    ("anime4k-3d-aa", "Anime4K 3D AA US (Anti-Aliasing)"),
+    ("artcnn-c4f16", "ArtCNN C4F16 (Balanced)"),
+    ("artcnn-c4f16-ds", "ArtCNN C4F16 DS (Denoise + Sharp)"),
+    ("artcnn-c4f32-ds", "ArtCNN C4F32 DS (Ultra)"),
     ("anime4k", "Anime4K CNN UL"),
     ("fsr", "AMD FSR 1.0"),
     ("nis", "NVIDIA Image Scaling"),
@@ -52,6 +59,13 @@ FILTER_FAMILIES = {
     "cunny": "cunny",
     "cunny-4x24": "cunny",
     "cunny-8x32": "cunny",
+    "fsrcnnx-8": "fsrcnnx",
+    "fsrcnnx-16": "fsrcnnx",
+    "anime4k-3d": "anime4k_3d",
+    "anime4k-3d-aa": "anime4k_3d",
+    "artcnn-c4f16": "artcnn",
+    "artcnn-c4f16-ds": "artcnn",
+    "artcnn-c4f32-ds": "artcnn",
     "anime4k": "anime4k",
     "fsr": "spatial",
     "nis": "spatial",
@@ -59,6 +73,13 @@ FILTER_FAMILIES = {
     "linear": "classic",
     "nearest": "classic",
 }
+NEURAL_2X_FILTERS = frozenset({
+    "cunny-4x12", "cunny", "cunny-4x24", "cunny-8x32",
+    "fsrcnnx-8", "fsrcnnx-16",
+    "anime4k-3d", "anime4k-3d-aa",
+    "artcnn-c4f16", "artcnn-c4f16-ds", "artcnn-c4f32-ds",
+    "anime4k",
+})
 FILTER_NAMES = tuple(name for name, _ in FILTERS)
 FILTER_LABELS = dict(FILTERS)
 DEFAULT_FILTER = "cunny"
@@ -235,9 +256,13 @@ def monitor_refresh() -> int:
 
 
 def default_render(mon=None):
-    """Half the monitor: the largest base whose 2x output still fits."""
+    """Default upscale base: half monitor when >= 720p, else 2/3 (e.g. 1280x720 on 1080p)."""
     w, h = mon or monitor_size()
-    return f"{w // 2}x{h // 2}"
+    if h // 2 >= 720:
+        return f"{w // 2}x{h // 2}"
+    rw = int(round(w * 2 / 3 / 2)) * 2
+    rh = int(round(h * 2 / 3 / 2)) * 2
+    return f"{rw}x{rh}"
 
 
 def engine_base(path, runner=""):
@@ -449,6 +474,17 @@ def recommend(prof, mon=None):
     inp = _size(prof.get("observed_input"))
     cnn = _size(prof.get("observed_cnn"))
     render = prof.get("render") or default_render(mon)
+    render_size = _size(render)
+    flt = normalize_filter(prof.get("filter"))
+    is_ss = bool(render_size and (render_size[0] > mon[0] or render_size[1] > mon[1]))
+    if is_ss and flt not in NEURAL_2X_FILTERS and not inp:
+        ss = max(render_size[0] / mon[0], render_size[1] / mon[1])
+        return {
+            "verdict": "supersample",
+            "scale": round(ss, 4),
+            "cnn": "",
+            "note": f"supersampling {render} -> {mon_size} ({ss:.2f}x 3D downsampling)",
+        }
     if inp and cnn:
         ratios = (cnn[0] / mon[0], cnn[1] / mon[1])
         if cnn == mon:
@@ -456,10 +492,7 @@ def recommend(prof, mon=None):
             note = f"2x lands exactly on {mon_size}"
         elif max(ratios) > 1:
             verdict, scale = "downscale", max(ratios)
-            if prof.get("engine_base"):
-                note = f"2x supersampling ({cnn[0]}x{cnn[1]} -> {mon_size}) from native {inp[0]}x{inp[1]}"
-            else:
-                note = f"reducing {scale:.2f}x: set the game to {default_render(mon)} for an exact 2x"
+            note = f"2x supersampling ({cnn[0]}x{cnn[1]} -> {mon_size}) from {inp[0]}x{inp[1]}"
         else:
             verdict, scale = "upscale", min(ratios)
             note = f"stretching {1 / scale:.2f}x after the network"
@@ -477,7 +510,11 @@ def recommend(prof, mon=None):
     if prof.get("observed_input") == render:
         hints.append(f"base pinned to virtual mode {render}: change render size to move it")
     base = _size(prof.get("engine_base"))
-    render_size = _size(render)
+    if is_ss and flt in NEURAL_2X_FILTERS:
+        hints.append(
+            f"render {render} is above {mon_size} with a 2x neural filter ({flt}): "
+            "switch filter to Bilinear (linear) for 3D supersampling"
+        )
     if base and render_size and (render_size[0] < base[0] or render_size[1] < base[1]):
         hints.append(
             f"render {render} is below the engine's own resolution ({base[0]}x{base[1]}): "

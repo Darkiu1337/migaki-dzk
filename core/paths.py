@@ -70,12 +70,12 @@ VARIANT_CATALOG = (
      "note": "Soft-tuned very large network; heavy GPU cost."},
     {"id": "Soft_UL", "family": "soft", "badge": "SOFT", "tier": "Ultra", "res": "1440p – 4K", "cost": 8,
      "note": "Soft-tuned ultra network; heaviest GPU cost."},
-    {"id": "Clear", "family": "clear", "badge": "3D", "tier": "Sharpen", "res": "Native 3D", "cost": 1,
-     "note": "3D: sharpen soft/TAA image with neutral color (CAS)."},
-    {"id": "Clear_Vivid", "family": "clear", "badge": "3D", "tier": "Vivid", "res": "Native 3D", "cost": 2,
-     "note": "3D: CAS sharpness + gentle vibrance/contrast lift for washed-out art."},
-    {"id": "Clear_AA", "family": "clear", "badge": "3D", "tier": "AA + Sharp", "res": "Native 3D", "cost": 3,
-     "note": "3D: SMAA anti-aliasing followed by CAS sharpening."},
+    {"id": "Clear_Restore", "family": "clear", "badge": "3D", "tier": "Restore", "res": "Native 3D", "cost": 2,
+     "note": "3D: deband + denoised luma sharpen + edge-stopped clarity."},
+    {"id": "Clear_Restore_AA", "family": "clear", "badge": "3D", "tier": "Restore + AA", "res": "Native 3D", "cost": 4,
+     "note": "3D: deband + SMAA + denoised sharpen + edge-stopped clarity."},
+    {"id": "Clear_Restore_Vivid", "family": "clear", "badge": "3D", "tier": "Restore Vivid", "res": "Native 3D", "cost": 3,
+     "note": "3D: deband + denoised sharpen + clarity + gentle vibrance."},
 )
 
 VARIANT_NOTES = {entry["id"]: entry["note"] for entry in VARIANT_CATALOG}

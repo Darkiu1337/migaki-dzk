@@ -16,8 +16,32 @@ Item {
     property int fontSize: theme.textSize - 1
     property string placeholderText: ""
     property string accessibleLabel: ""
+    property int measuredMaxLabelWidth: 0
+    readonly property int fitWidth: Math.max(120, measuredMaxLabelWidth + 48)
 
     signal activated(int index)
+
+    TextMetrics {
+        id: optionMetrics
+        font.pixelSize: root.fontSize
+        font.weight: Font.DemiBold
+    }
+
+    function recomputeLabelWidth() {
+        let maxW = 0
+        for (let i = 0; i < count; ++i) {
+            optionMetrics.text = textForIndex(i)
+            maxW = Math.max(maxW, optionMetrics.width, optionMetrics.advanceWidth)
+        }
+        measuredMaxLabelWidth = Math.ceil(maxW)
+    }
+
+    Component.onCompleted: recomputeLabelWidth()
+    onModelChanged: recomputeLabelWidth()
+    onCountChanged: recomputeLabelWidth()
+    onFontSizeChanged: recomputeLabelWidth()
+    onTextRoleChanged: recomputeLabelWidth()
+    onLabelForItemChanged: recomputeLabelWidth()
 
     readonly property int count: {
         if (!model) return 0
@@ -63,16 +87,47 @@ Item {
         if (menuPopup.opened) {
             menuPopup.close()
         } else {
+            recomputeLabelWidth()
             const win = root.Window.window
-            const ph = menuPopup.height
+            const fullH = menuPopup.fullPopupHeight
+            let chosenH = fullH
             let targetY = root.height + 5
-            if (win) {
+            if (win && win.height > 0 && win.width > 0) {
                 const bottomY = root.mapToItem(null, 0, root.height).y
                 const topY = root.mapToItem(null, 0, 0).y
-                const spaceBelow = win.height - bottomY - 12
-                if (spaceBelow < ph && topY > ph + 12)
-                    targetY = -ph - 5
+                const spaceBelow = Math.floor(win.height - bottomY - 17)
+                const spaceAbove = Math.floor(topY - 17)
+                if (fullH <= spaceBelow) {
+                    chosenH = fullH
+                    targetY = root.height + 5
+                } else if (fullH <= spaceAbove) {
+                    chosenH = fullH
+                    targetY = -chosenH - 5
+                } else if (spaceAbove > spaceBelow) {
+                    chosenH = Math.max(44, spaceAbove)
+                    targetY = -chosenH - 5
+                } else {
+                    chosenH = Math.max(44, spaceBelow)
+                    targetY = root.height + 5
+                }
+            } else {
+                const visRows = Math.min(count, 10)
+                chosenH = Math.max(44, visRows * menuPopup.rowH + Math.max(0, visRows - 1) * menuPopup.rowSpacing + menuPopup.pad * 2)
             }
+            const willScroll = fullH > chosenH
+            const scrollExtra = willScroll ? (popupSb.implicitWidth + 6) : 0
+            const naturalW = measuredMaxLabelWidth + 52 + scrollExtra
+            const maxWinW = (win && win.width > 0) ? Math.max(160, Math.floor(win.width - 24)) : naturalW
+            const chosenW = Math.min(maxWinW, Math.max(root.width, 160, naturalW))
+            let targetX = 0
+            if (win && win.width > 0) {
+                const leftX = root.mapToItem(null, 0, 0).x
+                if (leftX + chosenW > win.width - 12)
+                    targetX = Math.max(-leftX + 12, win.width - 12 - leftX - chosenW)
+            }
+            menuPopup.targetHeight = chosenH
+            menuPopup.targetWidth = chosenW
+            menuPopup.x = targetX
             menuPopup.y = targetY
             menuPopup.open()
         }
@@ -188,15 +243,20 @@ Item {
         focus: true
         modal: true
         dim: false
-        width: Math.max(root.width, 160)
         readonly property int rowH: 32
-        readonly property int maxVisibleRows: 8
-        readonly property int computedHeight: Math.min(root.count, maxVisibleRows) * rowH + 12
+        readonly property int rowSpacing: 2
+        readonly property int pad: 5
+        readonly property int fullContentHeight: root.count > 0 ? (root.count * rowH + Math.max(0, root.count - 1) * rowSpacing) : 34
+        readonly property int fullPopupHeight: Math.max(44, fullContentHeight + pad * 2)
+        property int targetHeight: fullPopupHeight
+        property int targetWidth: Math.max(root.width, 160)
+        readonly property bool needsScroll: fullPopupHeight > height
 
-        height: Math.max(44, computedHeight)
+        width: targetWidth
+        height: targetHeight
         x: 0
         y: root.height + 5
-        padding: 5
+        padding: pad
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         enter: Transition {
@@ -215,13 +275,19 @@ Item {
 
         contentItem: ListView {
             id: listView
+            objectName: "comboListView"
             clip: true
             focus: true
             activeFocusOnTab: false
             model: root.model
-            spacing: 2
+            spacing: menuPopup.rowSpacing
+            interactive: menuPopup.needsScroll
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: AppScrollBar { id: popupSb }
+            ScrollBar.vertical: AppScrollBar {
+                id: popupSb
+                objectName: "comboScrollBar"
+                policy: menuPopup.needsScroll ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+            }
 
             function moveCurrent(delta) {
                 if (root.count <= 0) return
@@ -266,7 +332,7 @@ Item {
                 readonly property bool isCurrent: index === (menuPopup.opened ? listView.currentIndex : root.currentIndex)
                 readonly property string itemLabel: root.textForIndex(index)
 
-                width: listView.width - popupSb.gutter
+                width: listView.width - (menuPopup.needsScroll ? popupSb.gutter : 0)
                 height: menuPopup.rowH
 
                 Rectangle {

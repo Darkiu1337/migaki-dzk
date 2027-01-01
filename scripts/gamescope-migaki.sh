@@ -6,8 +6,10 @@
 # Options:
 #   --filter NAME      upscale filter (default: cunny)
 #                      CuNNy models: cunny (4x16-NVL), cunny-4x12, cunny-4x24,
-#                      cunny-8x32; gamescope's own: anime4k, fsr, nis, linear,
-#                      nearest, pixel
+#                      cunny-8x32; 3D/CGI neural: fsrcnnx-8, fsrcnnx-16,
+#                      anime4k-3d, anime4k-3d-aa, artcnn-c4f16, artcnn-c4f16-ds,
+#                      artcnn-c4f32-ds; gamescope's own: anime4k, fsr, nis,
+#                      linear, nearest, pixel
 #   --render WxH       resolution the game renders at (default: the game's
 #                      upscale profile, else 960x720)
 #   --output WxH       fullscreen resolution presented (default: the game's
@@ -97,8 +99,10 @@ done
 
 case "$FILTER" in
   cunny|cunny-4x12|cunny-4x16|cunny-4x24|cunny-8x32| \
+  fsrcnnx-8|fsrcnnx-16|anime4k-3d|anime4k-3d-aa| \
+  artcnn-c4f16|artcnn-c4f16-ds|artcnn-c4f32-ds| \
   anime4k|fsr|nis|linear|nearest|pixel) ;;
-  *) die "unknown --filter '$FILTER' (cunny, cunny-4x12, cunny-4x16, cunny-4x24, cunny-8x32, anime4k, fsr, nis, linear, nearest, pixel)" ;;
+  *) die "unknown --filter '$FILTER' (cunny, cunny-4x12, cunny-4x16, cunny-4x24, cunny-8x32, fsrcnnx-8, fsrcnnx-16, anime4k-3d, anime4k-3d-aa, artcnn-c4f16, artcnn-c4f16-ds, artcnn-c4f32-ds, anime4k, fsr, nis, linear, nearest, pixel)" ;;
 esac
 
 # The in-repo runtime build first, then legacy ~/.local/lib/migaki, then dev checkout.

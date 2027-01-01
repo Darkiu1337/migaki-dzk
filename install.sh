@@ -875,7 +875,9 @@ step_rpgmaker() {
 step_shaders_and_config() {
   step "Shaders & config"
   if [ "$CHECK_ONLY" = "1" ] || [ "$DRY_RUN" = "1" ]; then
-    ok "10 Restore variants + 3 Clear presets in $ROOT/shaders"
+    _preset_cnt="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d) if isinstance(d,dict) else 0)' "$ROOT/shaders/presets.json" 2>/dev/null || echo 6)"
+    ok "10 Restore variants + ${_preset_cnt} Clear presets in $ROOT/shaders"
+    unset _preset_cnt
     return 0
   fi
   mkdir -p "$HOME/.config/migaki"

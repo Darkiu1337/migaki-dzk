@@ -1540,6 +1540,9 @@ ApplicationWindow {
                                     void translator.language
                                     switch (fam) {
                                     case "cunny": return "CuNNy"
+                                    case "fsrcnnx": return qsTr("FSRCNNX (3D / CGI)")
+                                    case "anime4k_3d": return qsTr("Anime4K 3D")
+                                    case "artcnn": return qsTr("ArtCNN (Stylized)")
                                     case "anime4k": return "Anime4K"
                                     case "spatial": return qsTr("Spatial")
                                     case "classic": return qsTr("Classic")
@@ -1554,6 +1557,13 @@ ApplicationWindow {
                                     case "cunny": return qsTr("4x16-NVL (Balanced)")
                                     case "cunny-4x24": return qsTr("4x24-NVL (Sharp)")
                                     case "cunny-8x32": return qsTr("8x32-NVL (Ultra)")
+                                    case "fsrcnnx-8": return qsTr("8-0-4-1 (Balanced 3D)")
+                                    case "fsrcnnx-16": return qsTr("16-0-4-1 (Sharp 3D)")
+                                    case "anime4k-3d": return qsTr("3D US (Fast)")
+                                    case "anime4k-3d-aa": return qsTr("3D AA US (Anti-Aliasing)")
+                                    case "artcnn-c4f16": return qsTr("C4F16 (Balanced)")
+                                    case "artcnn-c4f16-ds": return qsTr("C4F16 DS (Denoise + Sharp)")
+                                    case "artcnn-c4f32-ds": return qsTr("C4F32 DS (Ultra)")
                                     case "anime4k": return "CNN UL"
                                     case "linear": return qsTr("Bilinear")
                                     case "nearest": return qsTr("Nearest Neighbor")
@@ -1569,6 +1579,13 @@ ApplicationWindow {
                                     case "cunny": return "4x16"
                                     case "cunny-4x24": return "4x24"
                                     case "cunny-8x32": return "8x32"
+                                    case "fsrcnnx-8": return "FSRCNNX 8"
+                                    case "fsrcnnx-16": return "FSRCNNX 16"
+                                    case "anime4k-3d": return "3D US"
+                                    case "anime4k-3d-aa": return "3D AA"
+                                    case "artcnn-c4f16": return "C4F16"
+                                    case "artcnn-c4f16-ds": return "C4F16 DS"
+                                    case "artcnn-c4f32-ds": return "C4F32 DS"
                                     case "anime4k": return "CNN UL"
                                     case "fsr": return "FSR 1.0"
                                     case "nis": return "NIS"
@@ -1977,6 +1994,7 @@ ApplicationWindow {
                                                             case "exact": return qsTr("EXACT")
                                                             case "downscale": return qsTr("DOWNSCALE")
                                                             case "upscale": return qsTr("UPSCALE")
+                                                            case "supersample": return qsTr("SUPERSAMPLE")
                                                             default: return qsTr("DISABLED")
                                                             }
                                                         }
@@ -1991,6 +2009,8 @@ ApplicationWindow {
                                                                 return qsTr("Launch once with upscale enabled to measure.")
                                                             const m = note.match(/^(?:2x lands exactly on|Output matches) (.+)$/)
                                                             if (m) return qsTr("Output matches %1").arg(m[1])
+                                                            const ms = note.match(/^supersampling (.+) -> (.+) \(([0-9.]+)x 3D downsampling\)$/)
+                                                            if (ms) return qsTr("Supersampling %1 -> %2 (%3x 3D downsampling)").arg(ms[1]).arg(ms[2]).arg(ms[3])
                                                             return note.replace(/\b2x\s+/gi, "")
                                                         }
 
@@ -2249,7 +2269,7 @@ ApplicationWindow {
                                                                     id: renderField
                                                                     Layout.fillWidth: true
                                                                     implicitHeight: 34
-                                                                    placeholderText: upOptCol.prof.render || "960x540"
+                                                                    placeholderText: upOptCol.prof.render || "1280x720"
                                                                     text: upOptCol.prof.render_set ? (upOptCol.prof.render || "") : ""
                                                                     onEditingFinished: {
                                                                         if (!backend.updateUpscaleRender(text))
@@ -2266,20 +2286,67 @@ ApplicationWindow {
                                                                     }
                                                                 }
                                                             }
+                                                            Flow {
+                                                                Layout.fillWidth: true
+                                                                spacing: 6
+                                                                readonly property var outParts: String(upOptCol.prof.output || "1920x1080").split("x")
+                                                                readonly property int outW: Math.max(640, parseInt(outParts[0], 10) || 1920)
+                                                                readonly property int outH: Math.max(360, parseInt(outParts[1], 10) || 1080)
+                                                                readonly property var neural2x: [
+                                                                    "cunny-4x12", "cunny", "cunny-4x24", "cunny-8x32",
+                                                                    "fsrcnnx-8", "fsrcnnx-16",
+                                                                    "anime4k-3d", "anime4k-3d-aa",
+                                                                    "artcnn-c4f16", "artcnn-c4f16-ds", "artcnn-c4f32-ds",
+                                                                    "anime4k"
+                                                                ]
+                                                                function applyScalePreset(mult, forceLinear) {
+                                                                    const rw = Math.round(outW * mult / 2) * 2
+                                                                    const rh = Math.round(outH * mult / 2) * 2
+                                                                    const spec = rw + "x" + rh
+                                                                    renderField.text = spec
+                                                                    backend.updateUpscaleRender(spec)
+                                                                    if (forceLinear && neural2x.indexOf(upOptCol.activeFilter) !== -1)
+                                                                        backend.updateUpscaleFilter("linear")
+                                                                }
+                                                                AppButton {
+                                                                    compact: true
+                                                                    text: qsTr("0.67x")
+                                                                    tooltip: qsTr("High-quality 2x upscale base (e.g. 720p -> 1440p -> 1080p).")
+                                                                    onClicked: parent.applyScalePreset(2.0 / 3.0, false)
+                                                                }
+                                                                AppButton {
+                                                                    compact: true
+                                                                    text: qsTr("0.83x")
+                                                                    tooltip: qsTr("Near-native 2x upscale base (e.g. 900p -> 1800p -> 1080p).")
+                                                                    onClicked: parent.applyScalePreset(5.0 / 6.0, false)
+                                                                }
+                                                                AppButton {
+                                                                    compact: true
+                                                                    text: qsTr("1.5x SS")
+                                                                    tooltip: qsTr("3D supersampling (renders at 1.5x and downsamples).")
+                                                                    onClicked: parent.applyScalePreset(1.5, true)
+                                                                }
+                                                                AppButton {
+                                                                    compact: true
+                                                                    text: qsTr("2x SS")
+                                                                    tooltip: qsTr("3D supersampling (renders at 2x and downsamples).")
+                                                                    onClicked: parent.applyScalePreset(2.0, true)
+                                                                }
+                                                            }
                                                             Label {
                                                                 Layout.fillWidth: true
                                                                 wrapMode: Text.Wrap
                                                                 font.pixelSize: theme.textSize - 2
                                                                 color: theme.muted
                                                                 text: {
-                                                                    const r = upOptCol.prof.render || "960x540"
+                                                                    const r = upOptCol.prof.render || "1280x720"
                                                                     const o = upOptCol.prof.output || "1920x1080"
                                                                     const src = upOptCol.prof.render_source || "auto"
                                                                     if (src === "manual")
                                                                         return qsTr("Manual: %1 -> Output %2").arg(r).arg(o)
                                                                     if (src === "engine")
                                                                         return qsTr("Auto (engine): %1 -> Output %2").arg(r).arg(o)
-                                                                    return qsTr("Auto (½ monitor): %1 -> Output %2").arg(r).arg(o)
+                                                                    return qsTr("Auto: %1 -> Output %2").arg(r).arg(o)
                                                                 }
                                                             }
                                                         }
@@ -2310,7 +2377,7 @@ ApplicationWindow {
                                                                         text: upOptCol.localizedVerdict(upOptCol.prof.verdict || "disabled")
                                                                         font.weight: Font.DemiBold
                                                                         font.pixelSize: theme.textSize - 2
-                                                                        color: upOptCol.prof.verdict === "exact" ? theme.success
+                                                                        color: (upOptCol.prof.verdict === "exact" || upOptCol.prof.verdict === "supersample" || upOptCol.prof.verdict === "downscale") ? theme.success
                                                                                : (upOptCol.prof.verdict === "disabled" ? theme.muted : theme.warning)
                                                                     }
                                                                     Item { Layout.fillWidth: true }
@@ -2371,7 +2438,7 @@ ApplicationWindow {
                                     Rectangle {
                                         id: perfCard
                                         Layout.fillWidth: true
-                                        implicitHeight: perfGrid.implicitHeight + 18
+                                        implicitHeight: perfCol.implicitHeight + 18
                                         radius: theme.panelRadius
                                         color: theme.surface
                                         border.width: 1
@@ -2381,14 +2448,19 @@ ApplicationWindow {
                                         readonly property bool compactPills: detailPane.width < 660
                                         readonly property bool stacked: detailPane.width < (fpsTrack.implicitWidth + (customFpsBox.visible ? 66 : 0) + 170)
 
-                                        GridLayout {
-                                            id: perfGrid
-                                            objectName: "fpsRow"
+                                        ColumnLayout {
+                                            id: perfCol
                                             anchors.fill: parent
                                             anchors.leftMargin: 14
                                             anchors.rightMargin: 14
                                             anchors.topMargin: 9
                                             anchors.bottomMargin: 9
+                                            spacing: 8
+
+                                        GridLayout {
+                                            id: perfGrid
+                                            objectName: "fpsRow"
+                                            Layout.fillWidth: true
                                             columns: perfCard.stacked ? 1 : 3
                                             columnSpacing: 8
                                             rowSpacing: 6
@@ -2633,6 +2705,99 @@ ApplicationWindow {
                                             }
 
                                             Item { Layout.fillWidth: true; Layout.minimumWidth: 0; visible: !perfCard.stacked }
+                                        }
+
+                                        Flow {
+                                            id: perfExtrasFlow
+                                            Layout.fillWidth: true
+                                            spacing: 12
+                                            readonly property bool isProton: (win.curGame.runner || "proton") === "proton"
+                                            readonly property bool showLimiter: perfGrid.curFps !== "off" && perfGrid.curFps !== "vsync"
+
+                                            RowLayout {
+                                                visible: perfExtrasFlow.showLimiter
+                                                spacing: 6
+                                                Label {
+                                                    id: fpsLimiterLabel
+                                                    text: qsTr("Limiter")
+                                                    font.weight: Font.DemiBold
+                                                    font.pixelSize: theme.textSize - 2
+                                                    color: theme.muted
+                                                }
+                                                AppComboBox {
+                                                    objectName: "fpsMethodCombo"
+                                                    implicitHeight: 28
+                                                    implicitWidth: perfExtrasFlow.width > 0 ? Math.min(fitWidth, Math.max(140, Math.floor(perfExtrasFlow.width - fpsLimiterLabel.implicitWidth - 10))) : fitWidth
+                                                    readonly property var items: {
+                                                        void translator.language
+                                                        if (perfExtrasFlow.isProton) {
+                                                            return [
+                                                                { value: "auto", label: qsTr("DXVK (Default)") },
+                                                                { value: "late", label: qsTr("MangoHud · Late (Low Latency)") },
+                                                                { value: "early", label: qsTr("MangoHud · Early (Smooth)") }
+                                                            ]
+                                                        }
+                                                        return [
+                                                            { value: "late", label: qsTr("Late (Low Latency)") },
+                                                            { value: "early", label: qsTr("Early (Smooth)") }
+                                                        ]
+                                                    }
+                                                    model: items
+                                                    textRole: "label"
+                                                    currentIndex: {
+                                                        const cur = String(win.curGame.fps_method || "auto")
+                                                        if (perfExtrasFlow.isProton) {
+                                                            if (cur === "late") return 1
+                                                            if (cur === "early") return 2
+                                                            return 0
+                                                        }
+                                                        return cur === "early" ? 1 : 0
+                                                    }
+                                                    onActivated: function(idx) {
+                                                        if (idx >= 0 && idx < items.length)
+                                                            backend.updateField("fps_method", items[idx].value)
+                                                    }
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                spacing: 6
+                                                Label {
+                                                    id: presentModeLabel
+                                                    text: qsTr("Present")
+                                                    font.weight: Font.DemiBold
+                                                    font.pixelSize: theme.textSize - 2
+                                                    color: theme.muted
+                                                }
+                                                AppComboBox {
+                                                    objectName: "presentModeCombo"
+                                                    implicitHeight: 28
+                                                    implicitWidth: perfExtrasFlow.width > 0 ? Math.min(fitWidth, Math.max(140, Math.floor(perfExtrasFlow.width - presentModeLabel.implicitWidth - 10))) : fitWidth
+                                                    readonly property var items: {
+                                                        void translator.language
+                                                        return [
+                                                            { value: "auto", label: qsTr("Auto") },
+                                                            { value: "fifo", label: qsTr("FIFO (VSync)") },
+                                                            { value: "mailbox", label: qsTr("Mailbox (Fast)") },
+                                                            { value: "fifo_relaxed", label: qsTr("Adaptive") },
+                                                            { value: "immediate", label: qsTr("Off (Immediate)") }
+                                                        ]
+                                                    }
+                                                    model: items
+                                                    textRole: "label"
+                                                    currentIndex: {
+                                                        const cur = String(win.curGame.present_mode || "auto")
+                                                        for (let i = 0; i < items.length; ++i)
+                                                            if (items[i].value === cur) return i
+                                                        return 0
+                                                    }
+                                                    onActivated: function(idx) {
+                                                        if (idx >= 0 && idx < items.length)
+                                                            backend.updateField("present_mode", items[idx].value)
+                                                    }
+                                                }
+                                            }
+                                        }
                                         }
                                     }
                                 }

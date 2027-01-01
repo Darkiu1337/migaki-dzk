@@ -396,6 +396,199 @@ class CommandAndUpscaleTests(unittest.TestCase):
         )
         self.assertEqual(rec_down["verdict"], "downscale")
         self.assertGreater(rec_down["scale"], 1.0)
+        self.assertIn("supersampling", rec_down["note"])
+        self.assertNotIn("960x540", rec_down["note"])
+
+        self.assertEqual(upscale.default_render((1920, 1080)), "1280x720")
+        self.assertEqual(upscale.default_render((1920, 1200)), "1280x800")
+        self.assertEqual(upscale.default_render((2560, 1440)), "1280x720")
+        self.assertEqual(upscale.default_render((3840, 2160)), "1920x1080")
+
+        rec_ss = upscale.recommend(
+            {"observed_input": "", "observed_cnn": "", "render": "2880x1620", "filter": "linear"},
+            mon=(1920, 1080),
+        )
+        self.assertEqual(rec_ss["verdict"], "supersample")
+        self.assertAlmostEqual(rec_ss["scale"], 1.5, places=3)
+        self.assertIn("supersampling", rec_ss["note"])
+
+        rec_ss_warn = upscale.recommend(
+            {"observed_input": "", "observed_cnn": "", "render": "2880x1620", "filter": "fsrcnnx-16"},
+            mon=(1920, 1080),
+        )
+        self.assertIn("Bilinear", rec_ss_warn["note"])
+
+    def test_clear_restore_presets_and_render(self):
+        import subprocess
+        from core import paths, system
+        data = json.loads(Path(paths.PRESETS_JSON).read_text(encoding="utf-8"))
+        presets = system.list_presets()
+        cat_ids = {entry["id"] for entry in system.variant_catalog()}
+        for name in ("Clear_Restore", "Clear_Restore_AA", "Clear_Restore_Vivid"):
+            self.assertIn(name, data)
+            self.assertIn(name, presets)
+            self.assertIn(name, cat_ids)
+        for old in ("Clear", "Clear_Vivid", "Clear_AA"):
+            self.assertNotIn(old, data)
+            self.assertNotIn(old, presets)
+            self.assertNotIn(old, cat_ids)
+        r_legacy = subprocess.run(
+            ["bash", "-c",
+             f'source "{os.path.join(paths.SCRIPTS_DIR, "migaki-lib.sh")}"; ak_variant Clear'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_legacy.returncode, 0, msg=r_legacy.stderr)
+        self.assertEqual(r_legacy.stdout.strip(), "Clear_Restore")
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("Clear_Restore", "Clear_Restore_AA", "Clear_Restore_Vivid"):
+                out_conf = os.path.join(tmp, f"{name}.conf")
+                r = subprocess.run(
+                    ["bash", "-c",
+                     f'source "{os.path.join(paths.SCRIPTS_DIR, "migaki-lib.sh")}"; '
+                     f'ak_render_preset_conf "{name}" "{out_conf}" "{paths.SHADERS_DIR}"'],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+                txt = Path(out_conf).read_text(encoding="utf-8")
+                self.assertIn("effects = ", txt)
+                self.assertIn("ClearDeband.fx", txt)
+                self.assertIn("ClearClarity.fx", txt)
+                self.assertIn("dlsSharpness = ", txt)
+
+    def test_new_3d_upscale_filters_and_gamescope_dry_run(self):
+        import re
+        import subprocess
+        from core import paths
+        expected = (
+            "fsrcnnx-8", "fsrcnnx-16",
+            "anime4k-3d", "anime4k-3d-aa",
+            "artcnn-c4f16", "artcnn-c4f16-ds", "artcnn-c4f32-ds",
+        )
+        gs_sh = os.path.join(paths.SCRIPTS_DIR, "gamescope-migaki.sh")
+        for flt in expected:
+            self.assertEqual(upscale.normalize_filter(flt), flt)
+            self.assertIn(flt, upscale.NEURAL_2X_FILTERS)
+            r = subprocess.run(
+                ["bash", gs_sh, "--filter", flt, "--dry-run", "--", "/bin/true"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, msg=f"{flt}: {r.stderr}")
+            self.assertRegex(r.stdout, rf"-F\s+{re.escape(flt)}\b")
+
+    def test_dxvk_af_validation_and_proton_composition(self):
+        import subprocess
+        from core import paths
+        for good in ("", "off", "4", "8", "16"):
+            self.assertIsNone(library.validate_field("dxvk_af", good))
+        self.assertIsNotNone(library.validate_field("dxvk_af", "32"))
+        self.assertIsNotNone(library.validate_field("dxvk_af", "2"))
+
+        game = {"runner": "proton", "path": "/g/a.exe", "fps": "60", "dxvk_af": "16"}
+        argv = commands.build_command(game, "g1")
+        self.assertIn("--dxvk-af", argv)
+        self.assertEqual(argv[argv.index("--dxvk-af") + 1], "16")
+
+        game_off = {"runner": "proton", "path": "/g/a.exe", "fps": "60", "dxvk_af": "off"}
+        self.assertNotIn("--dxvk-af", commands.build_command(game_off, "g1"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_exe = os.path.join(tmp, "Game.exe")
+            Path(fake_exe).write_bytes(b"MZ")
+            r = subprocess.run(
+                ["bash", os.path.join(paths.SCRIPTS_DIR, "proton-migaki.sh"),
+                 "--variant", "Clear_Restore", "--fps", "60", "--dxvk-af", "16",
+                 "--dry-run", fake_exe],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            self.assertIn("af=16", r.stdout)
+            self.assertIn("fps=60", r.stdout)
+
+    def test_fps_method_and_present_mode(self):
+        import subprocess
+        from core import paths
+        for good in ("", "auto", "dxvk", "late", "early"):
+            self.assertIsNone(library.validate_field("fps_method", good))
+        self.assertIsNotNone(library.validate_field("fps_method", "scanline"))
+        for good in ("", "auto", "fifo", "mailbox", "fifo_relaxed", "immediate"):
+            self.assertIsNone(library.validate_field("present_mode", good))
+        self.assertIsNotNone(library.validate_field("present_mode", "triple"))
+
+        p_argv = commands.build_command(
+            {"runner": "proton", "path": "/g/a.exe", "fps": "60",
+             "fps_method": "early", "present_mode": "mailbox"}, "g1"
+        )
+        self.assertEqual(p_argv[p_argv.index("--fps-method") + 1], "early")
+        self.assertEqual(p_argv[p_argv.index("--present-mode") + 1], "mailbox")
+
+        n_argv = commands.build_command(
+            {"runner": "native", "path": "/g/a", "fps": "60",
+             "fps_method": "dxvk", "present_mode": "fifo"}, "g1"
+        )
+        self.assertNotIn("--fps-method", n_argv)
+        self.assertEqual(n_argv[n_argv.index("--present-mode") + 1], "fifo")
+
+        r_argv = commands.build_command(
+            {"runner": "rpgmaker", "path": "/g/a", "fps": "60",
+             "fps_method": "late", "present_mode": "immediate"}, "g1"
+        )
+        self.assertEqual(r_argv[r_argv.index("--fps-method") + 1], "late")
+        self.assertEqual(r_argv[r_argv.index("--present-mode") + 1], "immediate")
+
+        lib_sh = os.path.join(paths.SCRIPTS_DIR, "migaki-lib.sh")
+        r_mh = subprocess.run(
+            ["bash", "-c",
+             f'source "{lib_sh}"; unset MANGOHUD MANGOHUD_CONFIG; '
+             'ak_mangohud_env 60 0 "" early mailbox; '
+             'printf "%s|%s" "${MANGOHUD:-}" "${MANGOHUD_CONFIG:-}"'],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_mh.returncode, 0, msg=r_mh.stderr)
+        self.assertEqual(
+            r_mh.stdout,
+            "1|fps_limit=60,fps_limit_method=early,vulkan_present_mode=mailbox,no_display",
+        )
+
+        # Verify proton-migaki.sh routes early/late to MangoHud (no DXVK maxFrameRate)
+        # and auto/dxvk to DXVK (no MANGOHUD when HUD=0).
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_exe = os.path.join(tmp, "Game.exe")
+            Path(fake_exe).write_bytes(b"MZ")
+            fake_umu = os.path.join(tmp, "umu-run")
+            Path(fake_umu).write_text(
+                '#!/bin/sh\nprintf "DXVK=%s|MH=%s|MHC=%s\\n" "${DXVK_CONFIG:-}" "${MANGOHUD:-}" "${MANGOHUD_CONFIG:-}"\n',
+                encoding="utf-8",
+            )
+            os.chmod(fake_umu, 0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{tmp}:{env.get('PATH', '')}"
+            env.pop("DXVK_CONFIG", None)
+            env.pop("MANGOHUD", None)
+            env.pop("MANGOHUD_CONFIG", None)
+
+            r_early = subprocess.run(
+                ["bash", os.path.join(paths.SCRIPTS_DIR, "proton-migaki.sh"),
+                 "--variant", "Clear_Restore", "--fps", "60",
+                 "--fps-method", "early", "--present-mode", "mailbox", fake_exe],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(r_early.returncode, 0, msg=r_early.stderr)
+            self.assertNotIn("maxFrameRate", r_early.stdout)
+            self.assertIn("MH=1", r_early.stdout)
+            self.assertIn(
+                "MHC=fps_limit=60,fps_limit_method=early,vulkan_present_mode=mailbox,no_display",
+                r_early.stdout,
+            )
+
+            r_auto = subprocess.run(
+                ["bash", os.path.join(paths.SCRIPTS_DIR, "proton-migaki.sh"),
+                 "--variant", "Clear_Restore", "--fps", "60",
+                 "--fps-method", "auto", fake_exe],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(r_auto.returncode, 0, msg=r_auto.stderr)
+            self.assertIn("maxFrameRate = 60", r_auto.stdout)
+            self.assertIn("MH=|", r_auto.stdout)
 
     def test_persistent_core_worker_rpc(self):
         import subprocess

@@ -17,9 +17,11 @@
 # Options:
 #   --gamepath DIR       game folder (or omit for picker)
 #   --variant NAME                 Restore strength (S|M|L|Soft_S|Soft_M|Soft_L|VL|UL|Soft_VL|Soft_UL) or a
-#                                  Clear 3D preset (Clear|Clear_Vivid|Clear_AA)
+#                                  Clear 3D preset (Clear_Restore|Clear_Restore_AA|Clear_Restore_Vivid)
 #   --gpu nvidia|amd|intel|auto  Vulkan device for game+filter (default: auto)
 #   --fps N|vsync|off    MangoHud frame cap or VSync (default: off)
+#   --fps-method M       auto|late|early (MangoHud fps_limit_method)
+#   --present-mode M     auto|fifo|mailbox|fifo_relaxed|immediate (via MangoHud)
 #   --hud                show MangoHud overlay (fps readout)
 #   --hud-config OPTS    extra MangoHud options (comma separated, e.g. position=top-right)
 #   --nwjsversion VER    pass through to rpgmaker-linux (e.g. 0.115.0)
@@ -44,6 +46,8 @@ GPU="auto"
 NWJSVER=""
 NOFALLBACK=0
 FPS="off"
+FPS_METHOD="auto"
+PRESENT_MODE="auto"
 HUD=0
 HUD_CONFIG=""
 DRYRUN=0
@@ -57,6 +61,8 @@ while [ $# -gt 0 ]; do
     --gpu) GPU="$2"; shift 2 ;;
     --nwjsversion) NWJSVER="$2"; shift 2 ;;
     --fps) FPS="$2"; shift 2 ;;
+    --fps-method) FPS_METHOD="${2:?--fps-method needs auto, late, or early}"; shift 2 ;;
+    --present-mode) PRESENT_MODE="${2:?--present-mode needs auto, fifo, mailbox, fifo_relaxed, or immediate}"; shift 2 ;;
     --hud) HUD=1; shift ;;
     --hud-config) HUD_CONFIG="$2"; shift 2 ;;
     --gameid) GAMEID="$2"; shift 2 ;;
@@ -138,7 +144,7 @@ PY
   exit 0
 fi
 
-ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG"
+ak_mangohud_env "$FPS" "$HUD" "$HUD_CONFIG" "$FPS_METHOD" "$PRESENT_MODE"
 
 # Engine sniff via the shared detector (MV/MZ incl. www/ & nested/WebView2 normalization).
 _DETECT="$(ak_detect_engine "$GAMEPATH")"

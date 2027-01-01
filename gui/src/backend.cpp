@@ -891,15 +891,22 @@ void Backend::loadCatalogDefaults() {
         QVariantMap{{"id", "Soft_L"}, {"family", "soft"}, {"badge", "SOFT"}, {"tier", "Sharp"}, {"res", "900p - 1080p"}, {"cost", 3}, {"note", "Soft-tuned strong network for soft artwork and blurred backgrounds."}},
         QVariantMap{{"id", "Soft_VL"}, {"family", "soft"}, {"badge", "SOFT"}, {"tier", "Very Large"}, {"res", "1080p - 1440p"}, {"cost", 6}, {"note", "Soft-tuned very large network; heavy GPU cost."}},
         QVariantMap{{"id", "Soft_UL"}, {"family", "soft"}, {"badge", "SOFT"}, {"tier", "Ultra"}, {"res", "1440p - 4K"}, {"cost", 8}, {"note", "Soft-tuned ultra network; heaviest GPU cost."}},
-        QVariantMap{{"id", "Clear"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Sharpen"}, {"res", "Native 3D"}, {"cost", 1}, {"note", "3D: sharpen soft/TAA image with neutral color (CAS)."}},
-        QVariantMap{{"id", "Clear_Vivid"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Vivid"}, {"res", "Native 3D"}, {"cost", 2}, {"note", "3D: CAS sharpness + gentle vibrance/contrast lift for washed-out art."}},
-        QVariantMap{{"id", "Clear_AA"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "AA + Sharp"}, {"res", "Native 3D"}, {"cost", 3}, {"note", "3D: SMAA anti-aliasing followed by CAS sharpening."}},
+        QVariantMap{{"id", "Clear_Restore"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Restore"}, {"res", "Native 3D"}, {"cost", 2}, {"note", "3D: deband + denoised luma sharpen + edge-stopped clarity."}},
+        QVariantMap{{"id", "Clear_Restore_AA"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Restore + AA"}, {"res", "Native 3D"}, {"cost", 4}, {"note", "3D: deband + SMAA + denoised sharpen + edge-stopped clarity."}},
+        QVariantMap{{"id", "Clear_Restore_Vivid"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Restore Vivid"}, {"res", "Native 3D"}, {"cost", 3}, {"note", "3D: deband + denoised sharpen + clarity + gentle vibrance."}},
     };
     m_upscaleFilters = {
         QVariantMap{{"value", "cunny-4x12"}, {"label", "CuNNy 4x12-NVL (Light)"}, {"family", "cunny"}},
         QVariantMap{{"value", "cunny"}, {"label", "CuNNy 4x16-NVL (Balanced)"}, {"family", "cunny"}},
         QVariantMap{{"value", "cunny-4x24"}, {"label", "CuNNy 4x24-NVL (Sharp)"}, {"family", "cunny"}},
         QVariantMap{{"value", "cunny-8x32"}, {"label", "CuNNy 8x32-NVL (Ultra)"}, {"family", "cunny"}},
+        QVariantMap{{"value", "fsrcnnx-8"}, {"label", "FSRCNNX 8-0-4-1 (Balanced 3D)"}, {"family", "fsrcnnx"}},
+        QVariantMap{{"value", "fsrcnnx-16"}, {"label", "FSRCNNX 16-0-4-1 (Sharp 3D)"}, {"family", "fsrcnnx"}},
+        QVariantMap{{"value", "anime4k-3d"}, {"label", "Anime4K 3D US (Fast)"}, {"family", "anime4k_3d"}},
+        QVariantMap{{"value", "anime4k-3d-aa"}, {"label", "Anime4K 3D AA US (Anti-Aliasing)"}, {"family", "anime4k_3d"}},
+        QVariantMap{{"value", "artcnn-c4f16"}, {"label", "ArtCNN C4F16 (Balanced)"}, {"family", "artcnn"}},
+        QVariantMap{{"value", "artcnn-c4f16-ds"}, {"label", "ArtCNN C4F16 DS (Denoise + Sharp)"}, {"family", "artcnn"}},
+        QVariantMap{{"value", "artcnn-c4f32-ds"}, {"label", "ArtCNN C4F32 DS (Ultra)"}, {"family", "artcnn"}},
         QVariantMap{{"value", "anime4k"}, {"label", "Anime4K CNN UL"}, {"family", "anime4k"}},
         QVariantMap{{"value", "fsr"}, {"label", "AMD FSR 1.0"}, {"family", "spatial"}},
         QVariantMap{{"value", "nis"}, {"label", "NVIDIA Image Scaling"}, {"family", "spatial"}},
@@ -1657,8 +1664,17 @@ QVariantMap Backend::buildSelectedGameMap() const {
     m.insert("gid", m_selectedGid);
     if (!m.contains("name")) m.insert("name", m_selectedGid);
     if (!m.contains("runner")) m.insert("runner", "proton");
-    if (!m.contains("variant")) m.insert("variant", "L");
+    if (!m.contains("variant")) {
+        m.insert("variant", "L");
+    } else {
+        const QString v = m.value("variant").toString();
+        if (v == "Clear") m.insert("variant", "Clear_Restore");
+        else if (v == "Clear_Vivid") m.insert("variant", "Clear_Restore_Vivid");
+        else if (v == "Clear_AA") m.insert("variant", "Clear_Restore_AA");
+    }
     if (!m.contains("fps")) m.insert("fps", "off");
+    if (!m.contains("fps_method")) m.insert("fps_method", "auto");
+    if (!m.contains("present_mode")) m.insert("present_mode", "auto");
     if (!m.contains("hud")) m.insert("hud", "0");
     if (!m.contains("gpu")) m.insert("gpu", "auto (discrete GPU preferred)");
     if (!m.contains("prefix_mode")) m.insert("prefix_mode", "shared");
@@ -1668,6 +1684,7 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (!m.contains("shaders")) m.insert("shaders", "1");
     if (!m.contains("upscale")) m.insert("upscale", "0");
     if (!m.contains("renpy_renderer")) m.insert("renpy_renderer", "auto");
+    if (!m.contains("dxvk_af")) m.insert("dxvk_af", "off");
     if (!m.contains("gl_mode")) m.insert("gl_mode", "zink");
     m.insert("icon", cachedIconFor(m_selectedGid));
     const QString currentPath = g.value("path").toString();
@@ -1719,7 +1736,7 @@ QVariantMap Backend::buildSelectedGameMap() const {
     if (up.isEmpty()) {
         const QJsonObject saved = m_upscale.value(m_selectedGid).toObject();
         up.insert("filter", saved.value("filter").toString("cunny"));
-        up.insert("render", saved.value("render").toString("960x540"));
+        up.insert("render", saved.value("render").toString("1280x720"));
         up.insert("render_set", saved.value("render_set").toBool(false));
         up.insert("render_source", saved.value("render_set").toBool(false) ? "manual" : "auto");
         up.insert("engine_base", QString());
@@ -2296,7 +2313,7 @@ bool Backend::updateUpscaleRender(const QString &render) {
         return false;
     const QString cleaned = render.trimmed().toLower();
     if (!cleaned.isEmpty() && !QRegularExpression("^[0-9]+x[0-9]+$").match(cleaned).hasMatch()) {
-        showToast(tr("Render resolution must be WIDTHxHEIGHT (e.g. 960x540)."), true);
+        showToast(tr("Render resolution must be WIDTHxHEIGHT (e.g. 1280x720)."), true);
         refreshSelectionUiAfterFailure();
         return false;
     }

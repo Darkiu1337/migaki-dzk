@@ -120,9 +120,9 @@ fi
 # rebuild).
 step "shaders"
 [ -d "$SHADERS/CuNNy" ] || die "missing $SHADERS/CuNNy"
-rm -rf "$SOURCE/src/shaders/CuNNy"
+rm -rf "$SOURCE/src/shaders/CuNNy" "$SOURCE/src/shaders/FSRCNNX" "$SOURCE/src/shaders/Anime4K_3D" "$SOURCE/src/shaders/ArtCNN"
 cp -a "$SHADERS/." "$SOURCE/src/shaders/"
-note "copied CuNNy shaders into src/shaders/"
+note "copied neural shaders (CuNNy, FSRCNNX, Anime4K_3D, ArtCNN) into src/shaders/"
 
 # --- 5. gamescope patches -------------------------------------------------
 for p in "$PATCHES"/000[2-9]-*.patch; do
@@ -197,9 +197,12 @@ note "gamescope $(cat "$PREFIX/VERSION") -> $PREFIX/bin/gamescope"
 # --- 8. smoke -------------------------------------------------------------
 step "smoke test"
 help_out="$("$PREFIX/bin/gamescope" --help 2>&1 || true)"
-case "$help_out" in
-  *'cunny-8x32 =>'*) note "gamescope --help lists the CuNNy filters" ;;
-  *) die "smoke test failed: 'gamescope --help' does not list the CuNNy filters" ;;
-esac
+for tok in 'cunny-8x32 =>' 'fsrcnnx-16 =>' 'anime4k-3d =>' 'artcnn-c4f32-ds =>'; do
+  case "$help_out" in
+    *"$tok"*) ;;
+    *) die "smoke test failed: 'gamescope --help' does not list '$tok'" ;;
+  esac
+done
+note "gamescope --help lists CuNNy, FSRCNNX, Anime4K_3D, and ArtCNN filters"
 
 printf '\ndone: %s\n' "$PREFIX/bin/gamescope"

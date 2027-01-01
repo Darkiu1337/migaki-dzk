@@ -130,6 +130,8 @@ def build_command(game, gid=None):
         raise ValueError(f"Unknown runner '{runner}' (expected proton, rpgmaker or native).")
     variant = game.get("variant", "L")
     fps = game.get("fps", "off")
+    fps_method = (game.get("fps_method") or "auto").strip()
+    present_mode = (game.get("present_mode") or "auto").strip()
     gpu = game.get("gpu", "auto (discrete GPU preferred)")
     pmode = game.get("prefix_mode", "shared")
     lang = game.get("lang", "")
@@ -148,6 +150,10 @@ def build_command(game, gid=None):
             "--fps", fps,
             "--prefix-mode", pmode if pmode in ("shared", "game") else "shared",
         ]
+        if fps_method in ("dxvk", "late", "early"):
+            argv += ["--fps-method", fps_method]
+        if present_mode in ("fifo", "mailbox", "fifo_relaxed", "immediate"):
+            argv += ["--present-mode", present_mode]
         if gid:
             argv += ["--gameid", library.sanitize_id(gid)]
         if proton:
@@ -165,6 +171,9 @@ def build_command(game, gid=None):
             argv += ["--lang", lang]
         if renpy_renderer and renpy_renderer != "auto":
             argv += ["--renpy-renderer", renpy_renderer]
+        dxvk_af = (game.get("dxvk_af") or "").strip()
+        if dxvk_af in ("4", "8", "16"):
+            argv += ["--dxvk-af", dxvk_af]
         if gpu and not gpu.startswith("auto"):
             argv += ["--dxvk-device", gpu]
         argv.append(path)
@@ -178,6 +187,10 @@ def build_command(game, gid=None):
             "--gpu", gpu_icd(gpu),
             "--fps", fps,
         ]
+        if fps_method in ("late", "early"):
+            argv += ["--fps-method", fps_method]
+        if present_mode in ("fifo", "mailbox", "fifo_relaxed", "immediate"):
+            argv += ["--present-mode", present_mode]
         argv += hud_args(game)
         argv += ["--gamepath", path]
     elif runner == "native":
@@ -188,6 +201,10 @@ def build_command(game, gid=None):
             "--gpu", gpu_icd(gpu),
             "--fps", fps,
         ]
+        if fps_method in ("late", "early"):
+            argv += ["--fps-method", fps_method]
+        if present_mode in ("fifo", "mailbox", "fifo_relaxed", "immediate"):
+            argv += ["--present-mode", present_mode]
         argv += hud_args(game)
         if lang:
             argv += ["--lang", lang]

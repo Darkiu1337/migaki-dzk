@@ -1,0 +1,46 @@
+// Generated from Anime4K_3D_AA_Upscale_US.hlsl (bloc97/Anime4K via Blinue/Magpie).
+// MIT upstream; do not edit by hand — regenerate with gen_anime4k_3d.py.
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0, scalar) uniform layers_t {
+    uvec2 u_inputSize;
+    uvec2 u_outputSize;
+};
+layout(binding = 1, rgba16f) writeonly uniform image2D dst0;
+
+layout(binding = 3) uniform sampler2D s_samplers[16];
+
+f16vec3 fetchTex(ivec2 c, ivec2 o, ivec2 maxC) {
+    ivec2 p = clamp(c + o, ivec2(0), maxC);
+    return f16vec3(texelFetch(s_samplers[0], p, 0).rgb);
+}
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= int(u_inputSize.x) || c.y >= int(u_inputSize.y)) return;
+    ivec2 maxC = ivec2(u_inputSize) - 1;
+    f16vec4 r = f16vec4(0.025272772, 0.014345055, -0.009859513, 0.000597734);
+    f16vec3 s;
+    s = fetchTex(c, ivec2(-1, -1), maxC);
+    r += f16mat3x4(0.10005958, 0.30363804, -0.24045889, -0.003466652, 0.25860623, 0.47408342, -0.58965975, 0.058167808, 0.17228158, 0.43657768, -0.3982826, -0.022539442) * s;
+    s = fetchTex(c, ivec2(-1, 0), maxC);
+    r += f16mat3x4(-0.23593923, 0.4692322, 0.04355681, 0.009586428, -0.37485301, 0.5885971, 0.3236714, -0.08301241, -0.3188667, 0.5608897, 0.3396368, 0.059106056) * s;
+    s = fetchTex(c, ivec2(-1, 1), maxC);
+    r += f16mat3x4(-0.15485556, -0.11745722, 0.042440087, 0.5313071, -0.24682014, 0.00033858762, -0.08202063, 0.84100145, -0.15803772, -0.11368423, -0.09765383, 0.6991758) * s;
+    s = fetchTex(c, ivec2(0, -1), maxC);
+    r += f16mat3x4(0.21323937, 0.07442176, -0.10949712, -0.05313448, 0.44871446, 0.16815953, 0.07202329, -0.05763504, 0.12998791, 0.06934043, 0.044557367, -0.00978054) * s;
+    s = fetchTex(c, ivec2(0, 0), maxC);
+    r += f16mat3x4(0.40295616, -0.7156766, 0.7321813, -0.54544497, 0.44781828, -1.1244348, 0.7786728, -0.91297877, 0.52567977, -0.81486106, 0.56867415, -0.68681335) * s;
+    s = fetchTex(c, ivec2(0, 1), maxC);
+    r += f16mat3x4(0.020084642, -0.072761856, -0.13040084, 0.063976064, 0.18822637, -0.096821584, -0.06842927, 0.18078656, 0.05295053, -0.18540566, -0.1239999, 0.0156137515) * s;
+    s = fetchTex(c, ivec2(1, -1), maxC);
+    r += f16mat3x4(-0.6254935, 0.0074730455, 0.21930416, 0.028796878, -0.82789946, 0.051125027, 0.25597844, 0.049207535, -0.68400925, -0.015768895, 0.233402, 0.021760475) * s;
+    s = fetchTex(c, ivec2(1, 0), maxC);
+    r += f16mat3x4(0.21823564, -0.15992375, -0.14845636, -0.031485636, 0.13821888, -0.27466524, -0.094343, -0.07067512, 0.20875643, -0.20346795, -0.12910774, -0.052383807) * s;
+    s = fetchTex(c, ivec2(1, 1), maxC);
+    r += f16mat3x4(0.001368614, 0.17603171, -0.36661625, -0.0043979343, 0.1381601, 0.27952382, -0.6743216, 0.0067374213, -0.023204552, 0.21662682, -0.3795221, -0.025739884) * s;
+    imageStore(dst0, c, vec4(r));
+}
