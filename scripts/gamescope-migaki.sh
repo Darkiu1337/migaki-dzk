@@ -259,26 +259,39 @@ rm -f "$inner"
 
 # Record what the run observed. The fork prints one MIGAKI_UPSCALE line per size
 # change; its absence means the filter never engaged (the game already fills the
-# output), which is itself the useful answer.
+# output), which is itself the useful answer. Tiny helper windows (< 64x64,
+# e.g. Wine's 1x1 dummy surface) are ignored so they never pollute upscale.json.
 if [ -n "$GAMEID" ]; then
-  note_args=()
-  line=""
+  saw_any=0
+  valid_in=""
+  valid_cnn=""
+  valid_out=""
   if [ -n "$LOGFILE" ] && [ -f "$LOGFILE" ]; then
     # Not anchored to the line start: gamescope's stderr and the game's stdout
     # share one pipe, and a child that writes without a newline (mpv's progress
-    # readout) leaves the observation mid-line. The last match is the final
-    # state after any resize.
-    line="$(grep -a 'MIGAKI_UPSCALE input=' "$LOGFILE" | tail -n 1 || true)"
+    # readout) leaves the observation mid-line. The last valid match is the
+    # final state after any resize.
+    while IFS= read -r line; do
+      saw_any=1
+      in_s="$(printf '%s\n' "$line" | sed -n 's/.*input=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
+      cnn_s="$(printf '%s\n' "$line" | sed -n 's/.*cnn=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
+      out_s="$(printf '%s\n' "$line" | sed -n 's/.*out=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
+      if [ -n "$in_s" ] && [ -n "$cnn_s" ] && [ -n "$out_s" ]; then
+        in_w="${in_s%x*}"
+        in_h="${in_s#*x}"
+        if [ "$in_w" -ge 64 ] && [ "$in_h" -ge 64 ]; then
+          valid_in="$in_s"
+          valid_cnn="$cnn_s"
+          valid_out="$out_s"
+        fi
+      fi
+    done < <(grep -a 'MIGAKI_UPSCALE input=' "$LOGFILE" || true)
   fi
-  if [ -n "$line" ]; then
-    in_s="$(printf '%s\n' "$line" | sed -n 's/.*input=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
-    cnn_s="$(printf '%s\n' "$line" | sed -n 's/.*cnn=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
-    out_s="$(printf '%s\n' "$line" | sed -n 's/.*out=\([0-9][0-9]*x[0-9][0-9]*\).*/\1/p')"
-    if [ -n "$in_s" ] && [ -n "$cnn_s" ] && [ -n "$out_s" ]; then
-      note_args=(--input "$in_s" --cnn "$cnn_s" --out "$out_s")
-    fi
+  if [ -n "$valid_in" ] && [ -n "$valid_cnn" ] && [ -n "$valid_out" ]; then
+    core_cmd upscale-note --gid "$GAMEID" --input "$valid_in" --cnn "$valid_cnn" --out "$valid_out" || true
+  elif [ "$saw_any" -eq 0 ]; then
+    core_cmd upscale-note --gid "$GAMEID" || true
   fi
-  core_cmd upscale-note --gid "$GAMEID" "${note_args[@]}" || true
 fi
 
 exit "$status"

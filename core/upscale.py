@@ -467,12 +467,22 @@ def profile(gid):
     }
 
 
+MIN_OBSERVED_DIM = 64
+
+
+def _is_dummy_size(value):
+    sz = _size(value)
+    return bool(sz and (sz[0] < MIN_OBSERVED_DIM or sz[1] < MIN_OBSERVED_DIM))
+
+
 def recommend(prof, mon=None):
     """Return `{verdict, scale, cnn, note}` for an upscale profile."""
     mon = mon or monitor_size()
     mon_size = f"{mon[0]}x{mon[1]}"
-    inp = _size(prof.get("observed_input"))
-    cnn = _size(prof.get("observed_cnn"))
+    raw_input = prof.get("observed_input")
+    is_dummy = _is_dummy_size(raw_input)
+    inp = None if is_dummy else _size(raw_input)
+    cnn = None if is_dummy else _size(prof.get("observed_cnn"))
     render = prof.get("render") or default_render(mon)
     render_size = _size(render)
     flt = normalize_filter(prof.get("filter"))
@@ -498,7 +508,7 @@ def recommend(prof, mon=None):
             note = f"stretching {1 / scale:.2f}x after the network"
     else:
         verdict, scale = "disabled", 0.0
-        if inp or not prof.get("updated"):
+        if inp or is_dummy or not prof.get("updated"):
             note = "not measured yet: launch once with 2x upscale enabled"
         else:
             note = (
@@ -533,6 +543,12 @@ def recommend(prof, mon=None):
 def note(gid, input=None, cnn=None, out=None, render=None, output=None):
     """Record what a run observed and return the new recommendation."""
     prof = profile(gid)
+    if input is not None and _is_dummy_size(input):
+        if render is None and output is None:
+            return recommend(prof)
+        input = None
+        cnn = None
+        out = None
     entry = load().get(gid) or {}
     if input is None and cnn is None and out is None and render is None and output is None:
         entry["observed_input"] = ""

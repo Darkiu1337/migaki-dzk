@@ -804,6 +804,92 @@ class FolderScanTests(unittest.TestCase):
         self.assertEqual(ab_env["FOO"], "bar")
         self.assertNotIn("ENABLE_VKBASALT", ab_env)
 
+    def test_upscale_ignores_dummy_window_sizes(self):
+        import subprocess
+        from unittest import mock
+        from core import paths, upscale
+
+        with tempfile.TemporaryDirectory() as tmp:
+            up_json = Path(tmp) / "upscale.json"
+            with mock.patch.object(paths, "UPSCALE_JSON", str(up_json)), \
+                 mock.patch.object(upscale, "monitor_size", return_value=(1920, 1080)):
+                # 1. recommend() ignores stale 1x1 entry
+                stale_rec = upscale.recommend(
+                    {"observed_input": "1x1", "observed_cnn": "2x2", "updated": "2026-12-31T00:00:00Z"},
+                    mon=(1920, 1080),
+                )
+                self.assertEqual(stale_rec["verdict"], "disabled")
+                self.assertEqual(stale_rec["scale"], 0.0)
+                self.assertIn("not measured yet", stale_rec["note"])
+
+                # 2. note() ignores 1x1 without creating or overwriting a valid profile
+                upscale.note("demo", input="1x1", cnn="2x2", out="1920x1080")
+                self.assertFalse(up_json.exists())
+
+                upscale.note("demo", input="1280x720", cnn="2560x1440", out="1920x1080")
+                saved_before = json.loads(up_json.read_text(encoding="utf-8"))
+                self.assertEqual(saved_before["games"]["demo"]["observed_input"], "1280x720")
+
+                rec_after = upscale.note("demo", input="1x1", cnn="2x2", out="1920x1080")
+                saved_after = json.loads(up_json.read_text(encoding="utf-8"))
+                self.assertEqual(saved_after["games"]["demo"]["observed_input"], "1280x720")
+                self.assertEqual(saved_after["games"]["demo"]["observed_cnn"], "2560x1440")
+                self.assertEqual(rec_after["verdict"], "downscale")
+
+            # 3. gamescope-migaki.sh ignores <64x64 lines and keeps last valid observation
+            fake_home = Path(tmp) / "home"
+            cfg_dir = fake_home / ".config" / "migaki"
+            cfg_dir.mkdir(parents=True)
+            log_dir = Path(tmp) / "logs"
+            stub_gs = Path(tmp) / "fake-gamescope"
+            stub_gs.write_text(
+                "#!/bin/sh\n"
+                "cat \"$FAKE_GS_OUTPUT\"\n",
+                encoding="utf-8",
+            )
+            stub_gs.chmod(0o755)
+            repo_root = Path(__file__).resolve().parent.parent
+            gs_script = repo_root / "scripts" / "gamescope-migaki.sh"
+
+            env_base = os.environ.copy()
+            env_base["HOME"] = str(fake_home)
+            env_base["MIGAKI_GAMESCOPE"] = str(stub_gs)
+            env_base["UPSCALE_LOG_DIR"] = str(log_dir)
+
+            # Only 1x1 emitted: upscale.json must not be created or cleared
+            only_dummy = Path(tmp) / "only_dummy.log"
+            only_dummy.write_text(
+                "MIGAKI_UPSCALE input=1x1 cnn=2x2 out=1920x1080\n",
+                encoding="utf-8",
+            )
+            env = dict(env_base, FAKE_GS_OUTPUT=str(only_dummy))
+            proc = subprocess.run(
+                [str(gs_script), "--filter", "fsrcnnx-16", "--render", "1600x900",
+                 "--output", "1920x1080", "--refresh", "60", "--gameid", "dummy-test", "--", "true"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse((cfg_dir / "upscale.json").exists())
+
+            # Mixed: 1x1 -> 1280x720 -> trailing 1x1 must record 1280x720
+            mixed = Path(tmp) / "mixed.log"
+            mixed.write_text(
+                "MIGAKI_UPSCALE input=1x1 cnn=2x2 out=1920x1080\n"
+                "noiseMIGAKI_UPSCALE input=1280x720 cnn=2560x1440 out=1920x1080\n"
+                "MIGAKI_UPSCALE input=1x1 cnn=2x2 out=1920x1080\n",
+                encoding="utf-8",
+            )
+            env = dict(env_base, FAKE_GS_OUTPUT=str(mixed))
+            proc = subprocess.run(
+                [str(gs_script), "--filter", "fsrcnnx-16", "--render", "1600x900",
+                 "--output", "1920x1080", "--refresh", "60", "--gameid", "mixed-test", "--", "true"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads((cfg_dir / "upscale.json").read_text(encoding="utf-8"))
+            self.assertEqual(data["games"]["mixed-test"]["observed_input"], "1280x720")
+            self.assertEqual(data["games"]["mixed-test"]["observed_cnn"], "2560x1440")
+
 
 if __name__ == "__main__":
     unittest.main()
