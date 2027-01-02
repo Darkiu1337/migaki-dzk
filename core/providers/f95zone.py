@@ -532,6 +532,21 @@ class F95zoneProvider(MetadataProvider):
             dev_status="unknown",
         )
 
+    def check_source_updates(self, targets: list[tuple[str, dict]]) -> dict[str, dict]:
+        gid_to_tid: dict[str, str] = {}
+        for gid, src in targets:
+            tid = parse_thread_id(src.get("id") or src.get("url") or "")
+            if tid and gid not in gid_to_tid:
+                gid_to_tid[gid] = tid
+        if not gid_to_tid:
+            return {}
+        versions = self.check_updates(list(gid_to_tid.values()))
+        return {
+            gid: {"version": versions[tid], "thread_id": tid}
+            for gid, tid in gid_to_tid.items()
+            if versions.get(tid)
+        }
+
     def test_connection(self) -> dict:
         self._latest_query({
             "cmd": "list",

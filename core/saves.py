@@ -11,7 +11,7 @@ import stat
 import tempfile
 import zipfile
 
-from . import detect, library, paths, prefix, process, upgrade
+from . import detect, fs_safe, library, paths, prefix, process, upgrade
 
 MAX_SNAPSHOT_FILES = 20_000
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024  # 512 MiB
@@ -23,44 +23,13 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _real(path: str) -> str:
-    return os.path.normpath(os.path.realpath(os.path.abspath(os.path.expanduser(path))))
-
-
-def _is_within(child: str, root: str) -> bool:
-    rc = _real(child)
-    rr = _real(root)
-    return rc == rr or rc.startswith(rr + os.sep)
-
-
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
+_real = fs_safe.real_path
+_is_within = fs_safe.is_within
+_sha256_file = fs_safe.sha256_file
 
 
 def _collect_dir(base_dir: str, limit_bytes: int = MAX_SNAPSHOT_BYTES) -> tuple[list[str], int]:
-    if not base_dir or not os.path.isdir(base_dir) or os.path.islink(base_dir):
-        return [], 0
-    files: list[str] = []
-    total = 0
-    for root, dirs, fnames in os.walk(base_dir, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
-        for fn in sorted(fnames):
-            full = os.path.join(root, fn)
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            try:
-                sz = os.path.getsize(full)
-            except OSError:
-                continue
-            if total + sz > limit_bytes or len(files) >= MAX_SNAPSHOT_FILES:
-                return [], -1
-            files.append(os.path.relpath(full, base_dir))
-            total += sz
-    return files, total
+    return fs_safe.collect_dir_files(base_dir, limit_bytes=limit_bytes, max_files=MAX_SNAPSHOT_FILES)
 
 
 def _renpy_save_dir_name(game_folder: str) -> str:

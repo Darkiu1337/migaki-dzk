@@ -337,3 +337,7 @@ class MetadataProvider:
 
     def check_updates(self, thread_ids: list[str]) -> dict[str, str]:
         raise ProviderError(f"{self.label or self.id} does not support update checks.", provider=self.id)
+
+    def check_source_updates(self, targets: list[tuple[str, dict]]) -> dict[str, dict]:
+        """Polymorphic batch/per-source update check returning `{gid: {version, updated_date, ...}}`."""
+        raise ProviderError(f"{self.label or self.id} does not support update checks.", provider=self.id)

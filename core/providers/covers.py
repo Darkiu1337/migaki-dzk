@@ -6,7 +6,7 @@ import os
 import tempfile
 import threading
 
-from .. import paths
+from .. import fs_safe, paths
 from .base import ProviderError, safe_http_request
 
 _URL_CACHE_LOCK = threading.Lock()
@@ -21,14 +21,7 @@ ALLOWED_MIMES = {
 }
 
 
-def _sniff_raster_ext(data: bytes) -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return ".webp"
-    return ""
+_sniff_raster_ext = fs_safe.sniff_raster_ext
 
 
 def _covers_dir() -> str:

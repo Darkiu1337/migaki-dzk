@@ -30,7 +30,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import paths, store as _store
+from . import paths, store as _store, tools_common as _tc
 from .library import slugify
 from .tools_renpy import (
     LEGACY_TEXTBOX_PLUGIN_NAME,
@@ -151,56 +151,12 @@ _MANAGED_SKIP_STEMS = {
 # Small filesystem & state helpers
 # ---------------------------------------------------------------------------
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _atomic_write(path: str | Path, data: bytes) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=target.name + ".", suffix=".migaki.tmp", dir=str(target.parent)
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
-def _state_path(state_path: str | Path | None) -> Path:
-    return Path(state_path) if state_path else Path(paths.TOOLS_STATE_JSON)
-
-
-def _load_state(state_path: str | Path | None) -> dict:
-    try:
-        with open(_state_path(state_path), encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return data
-    except (OSError, ValueError):
-        pass
-    return {}
-
-
-def _save_state(state_path: str | Path | None, data: dict) -> None:
-    path = _state_path(state_path)
-    _store.save_json(str(path), data, backup=True)
-
-
-def _mutate_state(state_path: str | Path | None, mutator) -> dict:
-    path = str(_state_path(state_path))
-
-    def _apply(data):
-        _store.require_object(data, path)
-        mutator(data)
-
-    return _store.mutate_json(path, _apply, {}, backup=True)
+_sha256_bytes = _tc.sha256_bytes
+_atomic_write = _tc.atomic_write
+_state_path = _tc.state_path
+_load_state = _tc.load_state
+_save_state = _tc.save_state
+_mutate_state = _tc.mutate_state
 
 
 def _state_unren(state: dict, slug: str) -> dict:
@@ -216,10 +172,7 @@ def _state_unren(state: dict, slug: str) -> dict:
     return unren
 
 
-def _game_key(game_dir: str | Path, game_id: str = "") -> str:
-    if game_id:
-        return slugify(str(game_id))
-    return slugify(Path(game_dir).name)
+_game_key = _tc.game_key
 
 
 def _safe_dest_path(dest_root: Path, rel_name: str, resolved_root: Path | None = None) -> Path | None:

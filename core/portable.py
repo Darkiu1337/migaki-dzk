@@ -11,7 +11,7 @@ import stat
 import tempfile
 import zipfile
 
-from . import library, paths, store
+from . import fs_safe, library, paths, store
 
 MAX_IMPORT_ENTRIES = 20_000
 MAX_IMPORT_BYTES = 200 * 1024 * 1024  # 200 MiB
@@ -37,14 +37,7 @@ CSV_FIELDS = (
 )
 
 
-def _clean_rel_parts(name: str) -> list[str]:
-    norm = str(name or "").replace("\\", "/")
-    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
-        raise ValueError(f"Absolute path rejected in archive: {name!r}")
-    parts = [p for p in norm.split("/") if p not in ("", ".")]
-    if not parts or any(p == ".." for p in parts):
-        raise ValueError(f"Unsafe path traversal rejected in archive: {name!r}")
-    return parts
+_clean_rel_parts = fs_safe.clean_rel_parts
 
 
 def _filtered_config(cfg: dict) -> dict:

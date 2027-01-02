@@ -9,7 +9,7 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-from . import catalog_local, detect, library, paths, store, versions as _versions
+from . import catalog_local, detect, fs_safe, library, paths, store, versions as _versions
 
 _GENERIC_KEYS = frozenset({
     "game", "data", "bin", "windows", "linux", "mac", "pc", "full", "demo",
@@ -101,22 +101,14 @@ def _dlsite_code_from_text(text: str) -> str:
 
 
 def _real_path(path: str) -> str:
-    if not path:
-        return ""
-    return os.path.normpath(os.path.realpath(os.path.abspath(os.path.expanduser(path))))
+    return fs_safe.real_path(path) if path else ""
 
 
 def _is_same_or_nested(a: str, b: str) -> bool:
     """True when resolved path `a` equals `b` or either is an ancestor of the other."""
-    ra = _real_path(a)
-    rb = _real_path(b)
-    if not ra or not rb:
+    if not a or not b:
         return False
-    try:
-        common = os.path.commonpath([ra, rb])
-    except ValueError:
-        return False
-    return common == ra or common == rb
+    return fs_safe.is_same_or_nested(a, b)
 
 
 def _folder_for_entry(runner: str, path: str) -> str:

@@ -11,7 +11,7 @@ import threading
 import uuid
 import zipfile
 
-from . import catalog_local, detect, downloader, f95_downloads, process, store, upgrade
+from . import catalog_local, detect, downloader, fs_safe, process, store, upgrade
 
 MAX_ENTRIES = 100_000
 MAX_BYTES = 30 * 1024 * 1024 * 1024  # 30 GiB
@@ -21,15 +21,7 @@ _SEVENZ_PCT_RE = re.compile(r"(\d{1,3})%")
 
 
 def _clean_rel_parts(name: str) -> list[str]:
-    norm = str(name or "").replace("\\", "/")
-    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
-        raise ValueError(f"Absolute path rejected in archive: {name!r}")
-    if norm in (".", "./"):
-        return []
-    parts = [p for p in norm.split("/") if p not in ("", ".")]
-    if not parts or any(p == ".." for p in parts):
-        raise ValueError(f"Unsafe path traversal rejected in archive: {name!r}")
-    return parts
+    return fs_safe.clean_rel_parts(name, allow_root=True)
 
 
 def _inside_root(root: str, candidate: str) -> bool:

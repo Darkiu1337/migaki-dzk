@@ -135,3 +135,14 @@ class RyuugamesProvider(MetadataProvider):
             "title": str(item.get("title") or "").strip(),
             "dev_status": str(item.get("dev_status") or "unknown").strip(),
         }
+
+    def check_source_updates(self, targets: list[tuple[str, dict]]) -> dict[str, dict]:
+        import time
+        out: dict[str, dict] = {}
+        for idx, (gid, src) in enumerate(targets):
+            if idx > 0:
+                time.sleep(0.35)
+            res = self.check_update(src)
+            if res:
+                out[gid] = res
+        return out

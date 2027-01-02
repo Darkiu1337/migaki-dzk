@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 
-from . import library, paths, process, store, system, upgrade
+from . import fs_safe, library, paths, process, store, system
 
 VERB_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 MAX_VERBS = 20
@@ -264,7 +264,20 @@ def reset_prefix(gid: str, game: dict, config: dict | None = None, games: dict |
         return {"ok": False, "error": "Close the running game before resetting its prefix."}
 
     all_games = games if isinstance(games, dict) else store.load_games()
-    tres = upgrade.trash_old_folder(p, games=all_games, skip_gids={gid})
+    real_p = fs_safe.real_path(p)
+    for other_gid, other in all_games.items():
+        if other_gid == gid or not isinstance(other, dict):
+            continue
+        cat = other.get("catalog") if isinstance(other.get("catalog"), dict) else {}
+        if str(cat.get("archived") or "0") == "1":
+            continue
+        other_path = str(other.get("path") or "")
+        if other_path and fs_safe.is_same_or_nested(os.path.dirname(other_path), real_p):
+            return {
+                "ok": False,
+                "error": f"Another library entry ('{other.get('name') or other_gid}') still uses this folder.",
+            }
+    tres = fs_safe.safe_trash_dir(p)
     if not tres.get("ok"):
         return {"ok": False, "error": str(tres.get("error") or "Could not move prefix to Trash.")}
     return {"ok": True, "path": p, "trashed": True, "method": tres.get("method", "")}

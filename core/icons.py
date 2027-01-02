@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import paths
+from . import fs_safe, library, paths
 
 ICON_CACHE = paths.ICON_CACHE
 ICON_EXTS = (".png", ".ico", ".jpg", ".jpeg", ".webp")
@@ -24,13 +24,7 @@ def _sniff_raster_ext(path):
             head = f.read(16)
     except OSError:
         return ""
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return ".png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return ".jpg"
-    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-        return ".webp"
-    return ""
+    return fs_safe.sniff_raster_ext(head)
 
 
 def _rpgmaker_web_root(game_dir):
