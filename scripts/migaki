@@ -23,7 +23,6 @@ core_cmd() { env PYTHONPATH="$MIGAKI_REPO" python3 -m core "$@"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "error: '$1' not found" >&2; exit 1; }; }
 need_python() { need python3; }
 need_gum() { need_python; need gum; }
-need_jq() { need jq; }
 
 # Safe, read-only library accessors (never rewrite or reset games.json).
 lib_get() {
@@ -69,30 +68,6 @@ for gid, g in games.items():
     print("{}	{} ({}, {})".format(gid, g.get("name", gid), g.get("runner", ""), g.get("variant", "")))
 '
 }
-json_get() {
-  # json_get <jq-path-like-dotted-key> < json
-  need_python
-  python3 -c '
-import json, sys
-data = json.load(sys.stdin)
-for key in sys.argv[1].split("."):
-    if not key:
-        continue
-    if isinstance(data, dict):
-        data = data.get(key)
-    else:
-        data = None
-    if data is None:
-        break
-if data is None:
-    print("")
-elif isinstance(data, bool):
-    print("true" if data else "false")
-else:
-    print(data)
-' "$1"
-}
-
 # Real Vulkan device names (plus "auto"), from the shared core. Names may
 # contain spaces — consume with `gum filter`, never `gum choose`.
 gpu_list() { core_cmd gpus; }

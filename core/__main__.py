@@ -268,14 +268,33 @@ def _reconcile(args):
     return 0
 
 
+def _metadata(_args):
+    from . import commands, library, paths, system, upscale
+    _jprint({
+        "variants": system.variant_catalog(),
+        "upscale_filters": upscale.filter_metadata(),
+        "locales": [""] + list(paths.LOCALES),
+        "dev_statuses": list(library.DEV_STATUSES),
+        "user_statuses": list(library.USER_STATUSES),
+        "providers": [p for p in library.CATALOG_PROVIDERS if p != "manual"],
+        "runners": list(library.RUNNERS),
+        "hud_toggles": [
+            {"field": field, "keys": list(keys), "default": default}
+            for field, keys, default in commands.HUD_TOGGLES
+        ],
+        "hud_positions": list(commands.HUD_POSITIONS),
+        "fps_presets": ["off", "vsync", "30", "60", "90", "120", "144"],
+        "present_modes": ["auto", "fifo", "mailbox", "fifo_relaxed", "immediate"],
+        "fps_methods": ["auto", "dxvk", "early", "late"],
+    })
+    return 0
+
+
 def _variants(args):
     from . import system, upscale
     _jprint({
         "variants": system.variant_catalog(),
-        "upscale_filters": [
-            {"value": v, "label": lbl, "family": upscale.FILTER_FAMILIES.get(v, "other")}
-            for v, lbl in upscale.FILTERS
-        ],
+        "upscale_filters": upscale.filter_metadata(),
     })
     return 0
 
@@ -1332,6 +1351,9 @@ def build_parser():
 
     p = sub.add_parser("variants")
     p.set_defaults(fn=_variants)
+
+    p = sub.add_parser("metadata")
+    p.set_defaults(fn=_metadata)
 
     p = sub.add_parser("gpus")
     p.add_argument("--json", action="store_true")

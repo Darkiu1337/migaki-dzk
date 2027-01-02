@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 
-from . import detect, paths
+from . import detect, paths, versions as _versions
 
 RUNNERS = ("proton", "rpgmaker", "native")
 BOOL_FIELDS = {
@@ -217,120 +217,10 @@ def has_catalog_data(data):
     return False
 
 
-_VER_PREFIX_RE = re.compile(r"^(?:v|ver\.?|version|build|ep\.?|episode)\s*", re.IGNORECASE)
-_CH_NUM_RE = re.compile(r"\b(?:chapter|ch\.?)[\s._-]*(\d+)\b", re.IGNORECASE)
-_CH_VER_PREFIX_RE = re.compile(r"^(?:chapter|ch\.?)[\s._-]*(?=\d+\.\d+)", re.IGNORECASE)
-_EMBEDDED_VER_RE = re.compile(r"(?:^|[\s._\-])v\s*(\d+(?:\.\d+)*)(?=$|[\s._\-])", re.IGNORECASE)
-_NON_UPDATE_STAGE_RE = re.compile(
-    r"^(?:alpha|beta|public|patreon|final|full|completed?|release|super\s+gamer|"
-    r"uncensored|extended|remake|edition|demo)(?:\s+(?:alpha|beta|public|patreon|"
-    r"final|full|completed?|release|super\s+gamer|uncensored|extended|remake|edition|demo))*$",
-    re.IGNORECASE,
-)
-_SEASONAL_SPECIAL_RE = re.compile(
-    r"\b(?:christmas|xmas|halloween|valentine'?s?|easter|april\s*fool'?s?|special|"
-    r"bonus|teaser|trailer|demo|ost|soundtrack|side\s+story|extra|prologue)\b",
-    re.IGNORECASE,
-)
-
-
-def normalize_version(version):
-    raw = str(version or "").strip()
-    if not raw:
-        return ""
-    cleaned = _CH_VER_PREFIX_RE.sub("", raw).strip()
-    cleaned = _VER_PREFIX_RE.sub("", cleaned).strip()
-    cleaned = _CH_NUM_RE.sub(r"ch.\1", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned.lower()
-
-
-def _parse_version_tuple(version):
-    norm = normalize_version(version)
-    m = re.match(r"^(\d+(?:\.\d+)*)", norm)
-    if not m:
-        return None
-    parts = [int(p) for p in m.group(1).split(".")]
-    while len(parts) > 1 and parts[-1] == 0:
-        parts.pop()
-    tail = norm[m.end():].strip(" -_.")
-    return tuple(parts), tail
-
-
-def versions_differ(installed, latest, ignored=""):
-    """True when *latest* is non-empty, not ignored, and newer/different from *installed*."""
-    lat_raw = str(latest or "").strip()
-    lat = normalize_version(lat_raw)
-    if not lat:
-        return False
-    ign_raw = str(ignored or "").strip()
-    if ign_raw and (ign_raw.lower() == lat_raw.lower() or normalize_version(ign_raw) == lat):
-        return False
-    ins_raw = str(installed or "").strip()
-    ins = normalize_version(ins_raw)
-    if not ins:
-        return False
-    if ins == lat:
-        return False
-
-    pt_i = _parse_version_tuple(ins)
-    pt_l = _parse_version_tuple(lat)
-
-    # Pure numeric installed (e.g. "1.0") vs chapter+embedded version (e.g. "Ch. 8 v1.0 Super Gamer")
-    if pt_i and not pt_l:
-        me = _EMBEDDED_VER_RE.search(lat_raw)
-        if me:
-            pt_l = _parse_version_tuple(me.group(1))
-            if pt_l and pt_l[0] == pt_i[0] and not pt_i[1]:
-                return False
-
-    if pt_i and pt_l:
-        if pt_l[0] > pt_i[0]:
-            return True
-        if pt_l[0] < pt_i[0]:
-            return False
-        # Same numeric core: ignore purely cosmetic stage/edition tails on latest.
-        if pt_l[1] == pt_i[1]:
-            return False
-        if not pt_i[1] and pt_l[1] and _NON_UPDATE_STAGE_RE.fullmatch(pt_l[1]):
-            return False
-        return True
-
-    # Installed has digits (version/chapter) while latest is a non-numeric seasonal/special label.
-    if re.search(r"\d", ins) and not re.search(r"\d", lat) and _SEASONAL_SPECIAL_RE.search(lat):
-        return False
-
-    return True
-
-
-def dlsite_pending_update_date(cat):
-    """Return latest unignored DLsite ISO update date (`YYYY-MM-DD`) newer than baseline, else ''."""
-    if not isinstance(cat, dict):
-        return ""
-    ign_raw = str(cat.get("ignored_version") or "").strip().lower()
-    base_cat_date = str(cat.get("updated_date") or "").strip()[:10]
-    if not ISO_DATE_RE.fullmatch(base_cat_date):
-        base_cat_date = ""
-    best = ""
-    for src in (cat.get("sources") or []):
-        if not isinstance(src, dict) or str(src.get("provider") or "").lower() != "dlsite":
-            continue
-        extra = src.get("extra") if isinstance(src.get("extra"), dict) else {}
-        cand = str(extra.get("latest_update_date") or "").strip()[:10]
-        if not ISO_DATE_RE.fullmatch(cand):
-            continue
-        if ign_raw == f"{DLSITE_IGNORE_PREFIX}{cand.lower()}":
-            continue
-        if str(extra.get("ignored_update_date") or "").strip()[:10] == cand:
-            continue
-        seen = str(extra.get("last_seen_update_date") or "").strip()[:10]
-        if not ISO_DATE_RE.fullmatch(seen):
-            seen = base_cat_date
-        elif base_cat_date and base_cat_date > seen:
-            seen = base_cat_date
-        if seen and cand > seen and cand > best:
-            best = cand
-    return best
+normalize_version = _versions.normalize_version
+_parse_version_tuple = _versions.parse_version_tuple
+versions_differ = _versions.versions_differ
+dlsite_pending_update_date = _versions.dlsite_pending_update_date
 
 
 def has_catalog_update(cat):

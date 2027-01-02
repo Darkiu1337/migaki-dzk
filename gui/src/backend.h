@@ -44,6 +44,7 @@ class Backend : public QObject {
     Q_PROPERTY(QObject *memoryScanner READ memoryScanner CONSTANT)
     Q_PROPERTY(QVariantList variants READ variants NOTIFY catalogChanged)
     Q_PROPERTY(QVariantList upscaleFilters READ upscaleFilters NOTIFY catalogChanged)
+    Q_PROPERTY(QVariantMap appMeta READ appMeta NOTIFY catalogChanged)
     Q_PROPERTY(QStringList gpus READ gpus NOTIFY systemChanged)
     Q_PROPERTY(QStringList locales READ locales CONSTANT)
     Q_PROPERTY(QVariantList protons READ protons NOTIFY systemChanged)
@@ -141,6 +142,7 @@ public:
     bool startLiveEditorServer(quint16 port = 6678);
     QVariantList variants() const { return m_variants; }
     QVariantList upscaleFilters() const { return m_upscaleFilters; }
+    QVariantMap appMeta() const { return m_appMeta; }
     QStringList gpus() const { return m_gpus; }
     QStringList locales() const;
     QVariantList protons() const { return m_protons; }
@@ -574,6 +576,8 @@ private:
 
     QVariantList m_variants;
     QVariantList m_upscaleFilters;
+    QVariantMap m_appMeta;
+    QHash<QString, QString> m_upscaleTagByFilter;
     QStringList m_gpus;
     QVariantList m_protons;
     bool m_gamescopeInstalled = false;

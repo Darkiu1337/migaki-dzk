@@ -98,13 +98,8 @@ rpg_clean_autoload() {
   fi
   return 0
 }
-rpg_install_gs_fullscreen() {
-  [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ] || return 0
-  local d
-  d="$(rpg_autoload_dir 2>/dev/null || true)"
-  [ -n "$d" ] || return 0
-  mkdir -p "$d"
-  cat > "$d/migaki_gs_fullscreen.js" <<'JS'
+rpg_emit_gs_fullscreen_js() {
+  cat <<'JS'
 // Temporary Migaki helper: enter DOM fullscreen (same as pressing F4) inside
 // gamescope so NW.js/Chromium outputs exact 1:1 native pixels instead of (W-1)x(H-1).
 (function () {
@@ -127,6 +122,15 @@ rpg_install_gs_fullscreen() {
   else window.addEventListener("load", function () { setTimeout(enter, 200); }, { once: true });
 })();
 JS
+}
+
+rpg_install_gs_fullscreen() {
+  [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ] || return 0
+  local d
+  d="$(rpg_autoload_dir 2>/dev/null || true)"
+  [ -n "$d" ] || return 0
+  mkdir -p "$d"
+  rpg_emit_gs_fullscreen_js > "$d/migaki_gs_fullscreen.js"
 }
 
 if [ "$CMD_MODE" = "stop" ]; then
@@ -217,29 +221,7 @@ if [ "$ENGINE" = "rpgmaker-mv" ] && { [ "$LAYOUT" = "nested" ] || [ "$IS_WEBVIEW
   INJECT_END=""
   if [ -n "${MIGAKI_GAMESCOPE_RENDER:-}" ]; then
     INJECT_END="_migaki_gs_fullscreen.js"
-    cat > "$STAGE_DIR/$INJECT_END" <<'JS'
-// Temporary Migaki helper: enter DOM fullscreen (same as pressing F4) inside
-// gamescope so NW.js/Chromium outputs exact 1:1 native pixels instead of (W-1)x(H-1).
-(function () {
-  var tries = 0;
-  function enter() {
-    if (document.fullscreenElement || document.webkitFullscreenElement) return;
-    try {
-      if (typeof Graphics !== "undefined" && typeof Graphics._requestFullScreen === "function") {
-        Graphics._requestFullScreen();
-        return;
-      }
-      if (document.body && document.body.webkitRequestFullScreen) {
-        document.body.webkitRequestFullScreen();
-        return;
-      }
-    } catch (e) {}
-    if (++tries < 30) setTimeout(enter, 150);
-  }
-  if (document.readyState === "complete") setTimeout(enter, 200);
-  else window.addEventListener("load", function () { setTimeout(enter, 200); }, { once: true });
-})();
-JS
+    rpg_emit_gs_fullscreen_js > "$STAGE_DIR/$INJECT_END"
   fi
 
   env PYTHONPATH="$MIGAKI_ROOT" python3 - "$STAGE_DIR/package.json" "$GAME_TITLE" "$WIN_W" "$WIN_H" "$WIN_ICON" "$INJECT_END" <<'PY'

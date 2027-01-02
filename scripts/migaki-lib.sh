@@ -459,12 +459,6 @@ ak_connector_gpu_vendors() {
   done | sort -u
 }
 
-# Every vendor that can legitimately be asked to present a window: the GPUs
-# driving an active output, plus the X11/XWayland (GLX) renderer.
-ak_present_gpu_vendors() {
-  { ak_connector_gpu_vendors; ak_display_gpu_vendor 2>/dev/null || true; } | sort -u
-}
-
 # Preferred vendor for an 'auto' GPU pick: the GLX/XWayland GPU when it drives
 # an active output, else the first output-driving GPU, else the GLX GPU.
 # This matters on a hybrid laptop whose only enabled output hangs off the dGPU
@@ -612,21 +606,6 @@ ak_vkbasalt_env() {
   fi
   export ENABLE_VKBASALT=1
   export VKBASALT_CONFIG_FILE="$conf"
-}
-
-# Find a wineserver for a Proton prefix: the resolved PROTON first, then any
-# compatibilitytools.d build, then PATH. A stale wineserver wedges the next
-# container.
-ak_wineserver_bin() { # [proton-dir]
-  local p="$1" f
-  [ -n "$p" ] && [ -x "$p/files/bin/wineserver" ] && { printf '%s' "$p/files/bin/wineserver"; return 0; }
-  for f in "$MIGAKI_RUNTIME_DIR"/proton/*/files/bin/wineserver \
-           "$HOME"/.local/share/Steam/compatibilitytools.d/*/files/bin/wineserver \
-           "$HOME"/.steam/steam/compatibilitytools.d/*/files/bin/wineserver \
-           "$HOME"/.local/share/umu/*/files/bin/wineserver; do
-    [ -x "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  command -v wineserver 2>/dev/null
 }
 
 # Resolve the rpgmaker-linux wrapper script (in-repo runtime first, then PATH).
@@ -964,38 +943,6 @@ ak_zink_env() {
   export GALLIUM_DRIVER=zink
 }
 
-# Helper .exe names that are never the game itself (launchers, crash
-# handlers, redist installers). Used by engine detection and exe picking.
-ak_helper_exe() {
-  case "$(basename "$1" | tr '[:upper:]' '[:lower:]')" in
-    unitycrashhandler*|notification_helper*|nwjc*|payload*|*uninstall*|\
-    vcredist*|dxsetup*|dotnetfx*|crashpad_handler*|crash_reporter*|*setup*)
-      return 0 ;;
-  esac
-  return 1
-}
-
-# Pick the main executable from a game dir: Game.exe, then <dirname>.exe,
-# then the single remaining non-helper exe. Prints path or nothing.
-ak_main_exe() {
-  local dir="$1" f base
-  for f in "$dir"/Game.exe "$dir"/GAME.EXE; do
-    [ -f "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  base="$(basename "$dir")"
-  for f in "$dir/$base.exe" "$dir/$base.EXE"; do
-    [ -f "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  local cands="" n=0
-  for f in "$dir"/*.exe "$dir"/*.EXE; do
-    [ -f "$f" ] || continue
-    ak_helper_exe "$f" && continue
-    cands="$f"; n=$((n + 1))
-  done
-  [ "$n" = "1" ] && printf '%s' "$cands"
-  return 0
-}
-
 # Game/engine detection — thin wrappers around core/detect.py (single source of
 # truth shared with the GUI). Output formats match the historical Bash helpers.
 ak_detect_engine() {
@@ -1017,18 +964,6 @@ ak_is_windows_pe() {
   [ -f "${1:-}" ] || return 1
   magic="$(head -c 2 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
   [ "$magic" = "4d5a" ]
-}
-
-ak_renpy_launcher() {
-  env PYTHONPATH="$MIGAKI_ROOT" python3 - "$1" <<'PY'
-import sys
-from core import detect
-p = detect.renpy_launcher(sys.argv[1])
-if p:
-    print(p)
-else:
-    raise SystemExit(1)
-PY
 }
 
 ak_launch_target() {

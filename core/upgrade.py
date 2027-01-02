@@ -9,7 +9,7 @@ import subprocess
 import urllib.parse
 from pathlib import Path
 
-from . import catalog_local, detect, library, paths, store
+from . import catalog_local, detect, library, paths, store, versions as _versions
 
 _GENERIC_KEYS = frozenset({
     "game", "data", "bin", "windows", "linux", "mac", "pc", "full", "demo",
@@ -59,102 +59,8 @@ def _compact_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
 
 
-def _parse_rich_version(ver: str) -> tuple[tuple[int, ...], int, int, str] | None:
-    """Parse version text into `(numeric_tuple, letter_patch, stage_rank, tail)`.
-
-    Handles:
-      - `0.6` < `0.6a` < `0.6b` < `0.7`
-      - `v0.3.5` < `v0.3.5.3`
-      - `Ch. 5 P3` < `Ch. 6 P1` / `Chapter 5` < `Chapter 6`
-      - `0.9 alpha` < `0.9 beta` < `0.9 rc` < `0.9` / `0.9 final`
-    """
-    raw = str(ver or "").strip()
-    if not raw:
-        return None
-    norm = library.normalize_version(raw)
-    if not norm:
-        return None
-
-    m = _LETTER_SUFFIX_RE.match(norm)
-    nums: tuple[int, ...]
-    letter = 0
-    rest = ""
-    if m:
-        parts = [int(p) for p in m.group(1).split(".")]
-        while len(parts) > 1 and parts[-1] == 0:
-            parts.pop()
-        nums = tuple(parts)
-        letter = (ord(m.group(2).lower()) - ord("a") + 1) if m.group(2) else 0
-        rest = norm[m.end():].strip(" -_.,()")
-    else:
-        mc = _EMBEDDED_CH_PART_RE.search(raw)
-        if not mc:
-            return None
-        parts = [int(mc.group(1))]
-        if mc.group(2):
-            parts.append(int(mc.group(2)))
-        nums = tuple(parts)
-        rest = raw[mc.end():].strip(" -_.,()").lower()
-
-    # Check if rest starts with a secondary part/build number like "p3" or "wip.8648"
-    stage_tok = ""
-    if rest:
-        first_tok = re.split(r"[\s._\-]+", rest, maxsplit=1)[0].lower()
-        if first_tok in _STAGE_RANK:
-            stage_tok = first_tok
-            rest_after = rest[len(first_tok):].strip(" -_.,()")
-            rest = rest_after
-    stage = _STAGE_RANK.get(stage_tok, 4)
-
-    return nums, letter, stage, rest
-
-
-def compare_versions(ver_a: str, ver_b: str) -> int | None:
-    """Compare two version strings: 1 if `ver_b > ver_a`, -1 if `<`, 0 if `==`, None if incomparable."""
-    pa = _parse_rich_version(ver_a)
-    pb = _parse_rich_version(ver_b)
-    if pa is None or pb is None:
-        return None
-
-    na, la, sa, ta = pa
-    nb, lb, sb, tb = pb
-
-    # Compare numeric tuples (0.3.5 vs 0.3.5.3 -> shorter padded with 0s).
-    maxlen = max(len(na), len(nb))
-    na_pad = na + (0,) * (maxlen - len(na))
-    nb_pad = nb + (0,) * (maxlen - len(nb))
-    if nb_pad > na_pad:
-        return 1
-    if nb_pad < na_pad:
-        return -1
-
-    # Compare single-letter patch suffix (0.6 < 0.6a < 0.6b).
-    if lb > la:
-        return 1
-    if lb < la:
-        return -1
-
-    # Compare stage rank (alpha < beta < rc < final/empty).
-    if sb > sa:
-        return 1
-    if sb < sa:
-        return -1
-
-    # Compare trailing numeric sub-version if both have one (e.g. wip.8642 vs wip.8648).
-    ma = re.match(r"^(\d+(?:\.\d+)*)", ta)
-    mb = re.match(r"^(\d+(?:\.\d+)*)", tb)
-    if ma and mb:
-        ta_nums = tuple(int(x) for x in ma.group(1).split("."))
-        tb_nums = tuple(int(x) for x in mb.group(1).split("."))
-        ml = max(len(ta_nums), len(tb_nums))
-        ta_p = ta_nums + (0,) * (ml - len(ta_nums))
-        tb_p = tb_nums + (0,) * (ml - len(tb_nums))
-        if tb_p > ta_p:
-            return 1
-        if tb_p < ta_p:
-            return -1
-
-    return 0
+_parse_rich_version = _versions.parse_rich_version
+compare_versions = _versions.compare_versions
 
 
 def title_keys(text: str) -> set[str]:

@@ -1046,6 +1046,42 @@ class CatalogAutoEnrichTests(unittest.TestCase):
             saved["dl"]["catalog"]["sources"][0]["extra"]["ignored_update_date"] = "2026-12-01"
             self.assertFalse(library.has_catalog_update(saved["dl"]["catalog"]))
 
+    def test_unified_versions_letter_patch_and_stage_ordering(self):
+        from core import versions
+        self.assertFalse(versions.versions_differ("0.6b", "0.6a"))
+        self.assertTrue(versions.versions_differ("0.6a", "0.6b"))
+        self.assertFalse(versions.versions_differ("1.0", "1.0 beta"))
+        self.assertTrue(versions.versions_differ("1.0 beta", "1.0 rc"))
+        self.assertTrue(versions.versions_differ("1.0 rc", "1.0"))
+        self.assertFalse(library.versions_differ("0.6b", "0.6a"))
+
+    def test_config_dir_isolation_and_metadata_subcommand(self):
+        import importlib
+        import subprocess
+        from core import paths
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, MIGAKI_CONFIG_DIR=tmp, MIGAKI_CACHE_DIR=os.path.join(tmp, "cache"))
+            env.pop("MIGAKI_GAMES_JSON", None)
+            env.pop("MIGAKI_CONFIG_JSON", None)
+            env.pop("MIGAKI_TOOLS_STATE_JSON", None)
+            proc = subprocess.run(
+                [sys.executable, "-m", "core", "metadata"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            meta = json.loads(proc.stdout)
+            self.assertIn("variants", meta)
+            self.assertIn("upscale_filters", meta)
+            self.assertTrue(any(f.get("value") == "artcnn-c4f16" and f.get("tag") == "ArtCNN" and f.get("neural2x") is True for f in meta["upscale_filters"]))
+            self.assertIn("hud_toggles", meta)
+            self.assertIn("en_US.UTF-8", meta["locales"])
+            check_paths = subprocess.run(
+                [sys.executable, "-c", "from core import paths; print(paths.CONFIG_JSON, paths.UPSCALE_JSON, paths.TOOLS_STATE_JSON)"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(check_paths.returncode, 0, check_paths.stderr)
+            self.assertTrue(all(p.startswith(tmp) for p in check_paths.stdout.strip().split()))
+
 
 if __name__ == "__main__":
     unittest.main()

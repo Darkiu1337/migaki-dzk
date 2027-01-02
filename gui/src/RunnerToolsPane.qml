@@ -73,12 +73,20 @@ ColumnLayout {
     readonly property string runner: (game && game.runner) ? game.runner : "proton"
     readonly property bool upscaleOn: Boolean(game && game.upscale === "1")
     readonly property bool hudOn: Boolean(game && game.hud === "1")
-    // Factory defaults must match core/commands.py HUD_TOGGLES.
-    readonly property var hudDefaults: ({
-        hud_fps: true, hud_frametime: true, hud_graph: true,
-        hud_gpu: true, hud_cpu: true, hud_ram: false, hud_vram: false,
-        hud_temp: false, hud_power: false
-    })
+    readonly property var hudDefaults: {
+        const toggles = (backend.appMeta && backend.appMeta.hud_toggles) ? backend.appMeta.hud_toggles : null
+        if (toggles && toggles.length > 0) {
+            const out = {}
+            for (let i = 0; i < toggles.length; ++i)
+                out[toggles[i].field] = Boolean(toggles[i].default)
+            return out
+        }
+        return ({
+            hud_fps: true, hud_frametime: true, hud_graph: true,
+            hud_gpu: true, hud_cpu: true, hud_ram: false, hud_vram: false,
+            hud_temp: false, hud_power: false
+        })
+    }
     readonly property bool forceGrabCursor: Boolean(game &&
         String(game.gamescope_args || "").split(/\s+/).indexOf("--force-grab-cursor") !== -1)
 

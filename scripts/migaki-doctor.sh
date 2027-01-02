@@ -269,20 +269,16 @@ if command -v umu-run >/dev/null 2>&1; then
 else
   bad "umu-run missing (proton runner will not work; see requirements.md)"
 fi
-_found=""
-for _CDIR in "$MIGAKI_RUNTIME_DIR/proton" "$HOME/.local/share/Steam/compatibilitytools.d"; do
-  [ -d "$_CDIR" ] || continue
-  for _p in "$_CDIR"/*/; do
-    [ -x "${_p}proton" ] || [ -x "${_p}proton.sh" ] || continue
-    _found="${_found:+$_found | }$(basename "$_p")"
-  done
-done
+_found="$(env PYTHONPATH="$MIGAKI_ROOT" python3 -c '
+from core import system
+print(" | ".join(p.get("label", "") for p in system.list_protons() if p.get("value") and p.get("label")))
+' 2>/dev/null || true)"
 if [ -n "$_found" ]; then
   ok "installed Protons: $_found"
 else
   echo "note: no local Proton builds (umu auto-fetches UMU-Proton on first launch)"
 fi
-unset _CDIR _found _p
+unset _found
 # The configured Proton default must resolve to a real install: a bare display
 # name (or a stale path) would be exported as PROTONPATH and umu would fail to
 # find Proton, so the game never boots (bit us: install.sh seeded the label).

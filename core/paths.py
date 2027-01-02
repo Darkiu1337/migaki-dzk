@@ -6,13 +6,13 @@ SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 SHADERS_DIR = os.path.join(REPO_ROOT, "shaders")
 PRESETS_JSON = os.path.join(SHADERS_DIR, "presets.json")
 
-CONFIG_DIR = os.path.expanduser("~/.config/migaki")
+CONFIG_DIR = os.environ.get("MIGAKI_CONFIG_DIR") or os.path.expanduser("~/.config/migaki")
 GAMES_JSON = os.environ.get("MIGAKI_GAMES_JSON") or os.path.join(CONFIG_DIR, "games.json")
-CONFIG_JSON = os.path.join(CONFIG_DIR, "config.json")
-TOOLS_STATE_JSON = os.path.join(CONFIG_DIR, "tools_state.json")
+CONFIG_JSON = os.environ.get("MIGAKI_CONFIG_JSON") or os.path.join(CONFIG_DIR, "config.json")
+TOOLS_STATE_JSON = os.environ.get("MIGAKI_TOOLS_STATE_JSON") or os.path.join(CONFIG_DIR, "tools_state.json")
 PROVIDER_AUTH_JSON = os.environ.get("MIGAKI_PROVIDER_AUTH_JSON") or os.path.join(CONFIG_DIR, "provider_auth.json")
 
-CACHE_DIR = os.path.expanduser("~/.cache/migaki")
+CACHE_DIR = os.environ.get("MIGAKI_CACHE_DIR") or os.path.expanduser("~/.cache/migaki")
 ICON_CACHE = os.environ.get("MIGAKI_ICON_CACHE") or os.path.join(CACHE_DIR, "icons")
 COVERS_DIR = os.environ.get("MIGAKI_COVERS_DIR") or os.path.join(CACHE_DIR, "covers")
 GPU_CACHE = os.path.join(CACHE_DIR, "gpus.json")
@@ -40,6 +40,16 @@ GAMESCOPE_DIR = (
     else _LEGACY_GAMESCOPE_DIR
 )
 GAMESCOPE_BIN = os.path.join(GAMESCOPE_DIR, "bin", "gamescope")
+
+
+def gamescope_bin() -> str:
+    """Resolve the active gamescope binary honoring `MIGAKI_GAMESCOPE`."""
+    return os.environ.get("MIGAKI_GAMESCOPE") or GAMESCOPE_BIN
+
+
+def shader_dir() -> str:
+    """Resolve the active shader directory honoring `MIGAKI_SHADER_DIR`."""
+    return os.environ.get("MIGAKI_SHADER_DIR") or SHADERS_DIR
 
 RUNNERS = {
     "proton": "Windows games (D3D9-12/Vulkan filtered; OpenGL runs unfiltered)",
@@ -82,8 +92,8 @@ VARIANT_NOTES = {entry["id"]: entry["note"] for entry in VARIANT_CATALOG}
 
 LOCALES = (
     "ja_JP.UTF-8", "zh_CN.UTF-8", "zh_TW.UTF-8", "ko_KR.UTF-8",
-    "fr_FR.UTF-8", "de_DE.UTF-8", "es_ES.UTF-8", "pt_BR.UTF-8",
-    "ru_RU.UTF-8",
+    "pt_BR.UTF-8", "en_US.UTF-8", "es_ES.UTF-8", "fr_FR.UTF-8",
+    "de_DE.UTF-8", "ru_RU.UTF-8",
 )
 
 VKBASALT_ENV_VARS = (

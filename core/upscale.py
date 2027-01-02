@@ -73,6 +73,25 @@ FILTER_FAMILIES = {
     "linear": "classic",
     "nearest": "classic",
 }
+FILTER_TAGS = {
+    "cunny-4x12": "CuNNy",
+    "cunny": "CuNNy",
+    "cunny-4x24": "CuNNy",
+    "cunny-8x32": "CuNNy",
+    "fsrcnnx-8": "FSRCNNX",
+    "fsrcnnx-16": "FSRCNNX",
+    "anime4k-3d": "Anime4K 3D",
+    "anime4k-3d-aa": "Anime4K 3D",
+    "artcnn-c4f16": "ArtCNN",
+    "artcnn-c4f16-ds": "ArtCNN",
+    "artcnn-c4f32-ds": "ArtCNN",
+    "anime4k": "Anime4K",
+    "fsr": "FSR",
+    "nis": "NIS",
+    "pixel": "Pixel",
+    "linear": "Bilinear",
+    "nearest": "Nearest",
+}
 NEURAL_2X_FILTERS = frozenset({
     "cunny-4x12", "cunny", "cunny-4x24", "cunny-8x32",
     "fsrcnnx-8", "fsrcnnx-16",
@@ -83,6 +102,20 @@ NEURAL_2X_FILTERS = frozenset({
 FILTER_NAMES = tuple(name for name, _ in FILTERS)
 FILTER_LABELS = dict(FILTERS)
 DEFAULT_FILTER = "cunny"
+
+
+def filter_metadata():
+    """Canonical structured list of upscaler metadata for GUI and CLI."""
+    return [
+        {
+            "value": v,
+            "label": lbl,
+            "family": FILTER_FAMILIES.get(v, "other"),
+            "tag": FILTER_TAGS.get(v, v.upper()),
+            "neural2x": v in NEURAL_2X_FILTERS,
+        }
+        for v, lbl in FILTERS
+    ]
 
 
 def normalize_filter(name):
@@ -545,24 +578,37 @@ def recommend(prof, mon=None):
             "verdict": "supersample",
             "scale": round(ss, 4),
             "cnn": "",
+            "reason_code": "supersampling",
+            "reason_args": {"render": render, "output": mon_size, "scale": f"{ss:.2f}"},
             "note": f"supersampling {render} -> {mon_size} ({ss:.2f}x 3D downsampling)",
         }
+    reason_code = ""
+    reason_args = {}
     if inp and cnn:
         ratios = (cnn[0] / mon[0], cnn[1] / mon[1])
         if cnn == mon:
             verdict, scale = "exact", 1.0
+            reason_code = "exact"
+            reason_args = {"output": mon_size}
             note = f"2x lands exactly on {mon_size}"
         elif max(ratios) > 1:
             verdict, scale = "downscale", max(ratios)
+            reason_code = "downscale"
+            reason_args = {"cnn": f"{cnn[0]}x{cnn[1]}", "output": mon_size, "input": f"{inp[0]}x{inp[1]}"}
             note = f"2x supersampling ({cnn[0]}x{cnn[1]} -> {mon_size}) from {inp[0]}x{inp[1]}"
         else:
             verdict, scale = "upscale", min(ratios)
+            reason_code = "upscale"
+            reason_args = {"stretch": f"{1 / scale:.2f}"}
             note = f"stretching {1 / scale:.2f}x after the network"
     else:
         verdict, scale = "disabled", 0.0
         if inp or is_dummy or not prof.get("updated"):
+            reason_code = "not_measured"
             note = "not measured yet: launch once with 2x upscale enabled"
         else:
+            reason_code = "never_engaged"
+            reason_args = {"output": mon_size, "suggested": default_render(mon)}
             note = (
                 f"the filter never engaged: the game already fills {mon_size} on its own; "
                 f"lower the in-game resolution to {default_render(mon)} to use it"
@@ -588,6 +634,8 @@ def recommend(prof, mon=None):
         "verdict": verdict,
         "scale": round(scale, 4),
         "cnn": prof.get("observed_cnn", ""),
+        "reason_code": reason_code,
+        "reason_args": reason_args,
         "note": note,
     }
 

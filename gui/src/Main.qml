@@ -1999,8 +1999,16 @@ ApplicationWindow {
                                                             }
                                                         }
 
-                                                        function localizedUpscaleNote(note) {
+                                                        function localizedUpscaleNote(note, prof) {
                                                             void translator.language
+                                                            const code = (prof && prof.reason_code) ? String(prof.reason_code) : ""
+                                                            const args = (prof && prof.reason_args) ? prof.reason_args : ({})
+                                                            if (code === "not_measured")
+                                                                return qsTr("Launch once with upscale enabled to measure.")
+                                                            if (code === "exact" && args.output)
+                                                                return qsTr("Output matches %1").arg(args.output)
+                                                            if (code === "supersampling" && args.render && args.output && args.scale)
+                                                                return qsTr("Supersampling %1 -> %2 (%3x 3D downsampling)").arg(args.render).arg(args.output).arg(args.scale)
                                                             if (!note) return ""
                                                             if (note === "Launch once with upscale enabled to measure."
                                                                 || note === "Launch once with 2x upscale enabled to measure."
@@ -2292,20 +2300,21 @@ ApplicationWindow {
                                                                 readonly property var outParts: String(upOptCol.prof.output || "1920x1080").split("x")
                                                                 readonly property int outW: Math.max(640, parseInt(outParts[0], 10) || 1920)
                                                                 readonly property int outH: Math.max(360, parseInt(outParts[1], 10) || 1080)
-                                                                readonly property var neural2x: [
-                                                                    "cunny-4x12", "cunny", "cunny-4x24", "cunny-8x32",
-                                                                    "fsrcnnx-8", "fsrcnnx-16",
-                                                                    "anime4k-3d", "anime4k-3d-aa",
-                                                                    "artcnn-c4f16", "artcnn-c4f16-ds", "artcnn-c4f32-ds",
-                                                                    "anime4k"
-                                                                ]
+                                                                function isNeural2xFilter(flt) {
+                                                                    const arr = backend.upscaleFilters || []
+                                                                    for (let i = 0; i < arr.length; ++i) {
+                                                                        if (arr[i].value === flt)
+                                                                            return Boolean(arr[i].neural2x)
+                                                                    }
+                                                                    return false
+                                                                }
                                                                 function applyScalePreset(mult, forceLinear) {
                                                                     const rw = Math.round(outW * mult / 2) * 2
                                                                     const rh = Math.round(outH * mult / 2) * 2
                                                                     const spec = rw + "x" + rh
                                                                     renderField.text = spec
                                                                     backend.updateUpscaleRender(spec)
-                                                                    if (forceLinear && neural2x.indexOf(upOptCol.activeFilter) !== -1)
+                                                                    if (forceLinear && isNeural2xFilter(upOptCol.activeFilter))
                                                                         backend.updateUpscaleFilter("linear")
                                                                 }
                                                                 AppButton {
@@ -2395,7 +2404,7 @@ ApplicationWindow {
                                                                 }
                                                                 Label {
                                                                     Layout.fillWidth: true
-                                                                    text: upOptCol.localizedUpscaleNote(upOptCol.prof.note || "")
+                                                                    text: upOptCol.localizedUpscaleNote(upOptCol.prof.note || "", upOptCol.prof)
                                                                     wrapMode: Text.Wrap
                                                                     font.pixelSize: theme.textSize - 2
                                                                     color: theme.muted

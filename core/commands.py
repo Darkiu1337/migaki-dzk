@@ -231,7 +231,7 @@ def _with_upscale(game, gid, argv):
     """Wrap a runner argv in `scripts/gamescope-migaki.sh` when upscale=1."""
     if game.get("upscale") != "1":
         return argv
-    gs_bin = os.environ.get("MIGAKI_GAMESCOPE") or paths.GAMESCOPE_BIN
+    gs_bin = paths.gamescope_bin()
     if not os.access(gs_bin, os.X_OK):
         print(
             "warning: upscale requested but gamescope is not installed — launching without the upscaler",

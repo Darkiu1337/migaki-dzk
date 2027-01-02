@@ -201,6 +201,106 @@ bool catalogVersionsDiffer(const QString &installed, const QString &latest, cons
             }
         }
     }
+    auto parseRichVersion = [](const QString &raw) -> std::tuple<bool, QVector<int>, int, int, QString> {
+        static const QRegularExpression letterRe(QStringLiteral("^(\\d+(?:\\.\\d+)*)([a-z])?(?:\\b|$)"),
+                                                 QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression chPartRe(
+            QStringLiteral("\\b(?:ch(?:apter)?|ep(?:isode)?)[\\s._\\-]*(\\d+)(?:[\\s._\\-]*(?:p|pt|part)[\\s._\\-]*(\\d+))?\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QHash<QString, int> stageRank = {
+            {"alpha", 1}, {"a", 1}, {"wip", 1},
+            {"preview", 2}, {"beta", 2}, {"b", 2},
+            {"rc", 3}, {"pre", 3},
+            {"release", 4}, {"final", 4}, {"gold", 4}, {"full", 4},
+            {"public", 4}, {"completed", 4}, {"complete", 4}, {"", 4},
+        };
+        const QString norm = normalizeCatalogVersion(raw);
+        if (norm.isEmpty())
+            return {false, {}, 0, 4, {}};
+        QVector<int> nums;
+        int letter = 0;
+        QString rest;
+        const auto lm = letterRe.match(norm);
+        if (lm.hasMatch()) {
+            for (const QString &p : lm.captured(1).split('.'))
+                nums.append(p.toInt());
+            while (nums.size() > 1 && nums.last() == 0)
+                nums.removeLast();
+            if (!lm.captured(2).isEmpty())
+                letter = lm.captured(2).at(0).toLower().unicode() - 'a' + 1;
+            rest = norm.mid(lm.capturedEnd());
+        } else {
+            const auto cm = chPartRe.match(raw);
+            if (!cm.hasMatch())
+                return {false, {}, 0, 4, {}};
+            nums.append(cm.captured(1).toInt());
+            if (!cm.captured(2).isEmpty())
+                nums.append(cm.captured(2).toInt());
+            rest = raw.mid(cm.capturedEnd()).toLower();
+        }
+        while (!rest.isEmpty() && QStringLiteral(" -_.,()").contains(rest.front()))
+            rest.remove(0, 1);
+        while (!rest.isEmpty() && QStringLiteral(" -_.,()").contains(rest.back()))
+            rest.chop(1);
+        int stage = 4;
+        if (!rest.isEmpty()) {
+            static const QRegularExpression sepRe(QStringLiteral("[\\s._\\-]+"));
+            const auto sp = sepRe.match(rest);
+            const QString firstTok = (sp.hasMatch() ? rest.left(sp.capturedStart()) : rest).toLower();
+            if (stageRank.contains(firstTok)) {
+                stage = stageRank.value(firstTok, 4);
+                rest = sp.hasMatch() ? rest.mid(sp.capturedEnd()) : QString();
+                while (!rest.isEmpty() && QStringLiteral(" -_.,()").contains(rest.front()))
+                    rest.remove(0, 1);
+                while (!rest.isEmpty() && QStringLiteral(" -_.,()").contains(rest.back()))
+                    rest.chop(1);
+            }
+        }
+        return {true, nums, letter, stage, rest};
+    };
+
+    const auto ri = parseRichVersion(installed);
+    const auto rl = parseRichVersion(latRaw);
+    if (std::get<0>(ri) && std::get<0>(rl)) {
+        const QVector<int> &pi = std::get<1>(ri);
+        const QVector<int> &pl = std::get<1>(rl);
+        const int n = std::max(pi.size(), pl.size());
+        for (int i = 0; i < n; ++i) {
+            const int ai = i < pi.size() ? pi[i] : 0;
+            const int al = i < pl.size() ? pl[i] : 0;
+            if (al > ai) return true;
+            if (al < ai) return false;
+        }
+        const int li = std::get<2>(ri), ll = std::get<2>(rl);
+        if (ll > li) return true;
+        if (ll < li) return false;
+        const QString &ti = std::get<4>(ri);
+        const QString &tl = std::get<4>(rl);
+        if (ti.isEmpty() && !tl.isEmpty() && tl.front().isDigit())
+            return true;
+        const int si = std::get<3>(ri), sl = std::get<3>(rl);
+        if (sl > si) return true;
+        if (sl < si) return false;
+        const auto mti = coreRe.match(ti);
+        const auto mtl = coreRe.match(tl);
+        if (mti.hasMatch() && mtl.hasMatch()) {
+            const QVector<int> tpi = toParts(mti.captured(1));
+            const QVector<int> tpl = toParts(mtl.captured(1));
+            const int tn = std::max(tpi.size(), tpl.size());
+            for (int i = 0; i < tn; ++i) {
+                const int ai = i < tpi.size() ? tpi[i] : 0;
+                const int al = i < tpl.size() ? tpl[i] : 0;
+                if (al > ai) return true;
+                if (al < ai) return false;
+            }
+        }
+        if (tl == ti)
+            return false;
+        if (ti.isEmpty() && !tl.isEmpty() && nonUpdateStageRe.match(tl).hasMatch())
+            return false;
+        return true;
+    }
+
     if (mi.hasMatch() && ml.hasMatch()) {
         const QVector<int> pi = toParts(mi.captured(1));
         const QVector<int> pl = toParts(ml.captured(1));
@@ -562,6 +662,8 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     if (!envPath.split(':').contains(localBin))
         m_cachedCoreEnv.insert("PATH", localBin + ":" + envPath);
     if (!m_configDir.isEmpty() && m_configDir != QDir::homePath() + "/.config/migaki") {
+        m_cachedCoreEnv.insert("MIGAKI_CONFIG_DIR", m_configDir);
+        m_cachedCoreEnv.insert("MIGAKI_CACHE_DIR", m_configDir + "/cache");
         m_cachedCoreEnv.insert("MIGAKI_GAMES_JSON", gamesJsonPath());
         m_cachedCoreEnv.insert("MIGAKI_ICON_CACHE", m_iconCacheDir);
         m_cachedCoreEnv.insert("MIGAKI_COVERS_DIR", m_coversDir);
@@ -907,24 +1009,32 @@ void Backend::loadCatalogDefaults() {
         QVariantMap{{"id", "Clear_Restore_Vivid"}, {"family", "clear"}, {"badge", "3D"}, {"tier", "Restore Vivid"}, {"res", "Native 3D"}, {"cost", 3}, {"note", "3D: deband + denoised sharpen + clarity + gentle vibrance."}},
     };
     m_upscaleFilters = {
-        QVariantMap{{"value", "cunny-4x12"}, {"label", "CuNNy 4x12-NVL (Light)"}, {"family", "cunny"}},
-        QVariantMap{{"value", "cunny"}, {"label", "CuNNy 4x16-NVL (Balanced)"}, {"family", "cunny"}},
-        QVariantMap{{"value", "cunny-4x24"}, {"label", "CuNNy 4x24-NVL (Sharp)"}, {"family", "cunny"}},
-        QVariantMap{{"value", "cunny-8x32"}, {"label", "CuNNy 8x32-NVL (Ultra)"}, {"family", "cunny"}},
-        QVariantMap{{"value", "fsrcnnx-8"}, {"label", "FSRCNNX 8-0-4-1 (Balanced 3D)"}, {"family", "fsrcnnx"}},
-        QVariantMap{{"value", "fsrcnnx-16"}, {"label", "FSRCNNX 16-0-4-1 (Sharp 3D)"}, {"family", "fsrcnnx"}},
-        QVariantMap{{"value", "anime4k-3d"}, {"label", "Anime4K 3D US (Fast)"}, {"family", "anime4k_3d"}},
-        QVariantMap{{"value", "anime4k-3d-aa"}, {"label", "Anime4K 3D AA US (Anti-Aliasing)"}, {"family", "anime4k_3d"}},
-        QVariantMap{{"value", "artcnn-c4f16"}, {"label", "ArtCNN C4F16 (Balanced)"}, {"family", "artcnn"}},
-        QVariantMap{{"value", "artcnn-c4f16-ds"}, {"label", "ArtCNN C4F16 DS (Denoise + Sharp)"}, {"family", "artcnn"}},
-        QVariantMap{{"value", "artcnn-c4f32-ds"}, {"label", "ArtCNN C4F32 DS (Ultra)"}, {"family", "artcnn"}},
-        QVariantMap{{"value", "anime4k"}, {"label", "Anime4K CNN UL"}, {"family", "anime4k"}},
-        QVariantMap{{"value", "fsr"}, {"label", "AMD FSR 1.0"}, {"family", "spatial"}},
-        QVariantMap{{"value", "nis"}, {"label", "NVIDIA Image Scaling"}, {"family", "spatial"}},
-        QVariantMap{{"value", "pixel"}, {"label", "Pixel (Integer)"}, {"family", "classic"}},
-        QVariantMap{{"value", "linear"}, {"label", "Bilinear"}, {"family", "classic"}},
-        QVariantMap{{"value", "nearest"}, {"label", "Nearest Neighbor"}, {"family", "classic"}},
+        QVariantMap{{"value", "cunny-4x12"}, {"label", "CuNNy 4x12-NVL (Light)"}, {"family", "cunny"}, {"tag", "CuNNy"}, {"neural2x", true}},
+        QVariantMap{{"value", "cunny"}, {"label", "CuNNy 4x16-NVL (Balanced)"}, {"family", "cunny"}, {"tag", "CuNNy"}, {"neural2x", true}},
+        QVariantMap{{"value", "cunny-4x24"}, {"label", "CuNNy 4x24-NVL (Sharp)"}, {"family", "cunny"}, {"tag", "CuNNy"}, {"neural2x", true}},
+        QVariantMap{{"value", "cunny-8x32"}, {"label", "CuNNy 8x32-NVL (Ultra)"}, {"family", "cunny"}, {"tag", "CuNNy"}, {"neural2x", true}},
+        QVariantMap{{"value", "fsrcnnx-8"}, {"label", "FSRCNNX 8-0-4-1 (Balanced 3D)"}, {"family", "fsrcnnx"}, {"tag", "FSRCNNX"}, {"neural2x", true}},
+        QVariantMap{{"value", "fsrcnnx-16"}, {"label", "FSRCNNX 16-0-4-1 (Sharp 3D)"}, {"family", "fsrcnnx"}, {"tag", "FSRCNNX"}, {"neural2x", true}},
+        QVariantMap{{"value", "anime4k-3d"}, {"label", "Anime4K 3D US (Fast)"}, {"family", "anime4k_3d"}, {"tag", "Anime4K 3D"}, {"neural2x", true}},
+        QVariantMap{{"value", "anime4k-3d-aa"}, {"label", "Anime4K 3D AA US (Anti-Aliasing)"}, {"family", "anime4k_3d"}, {"tag", "Anime4K 3D"}, {"neural2x", true}},
+        QVariantMap{{"value", "artcnn-c4f16"}, {"label", "ArtCNN C4F16 (Balanced)"}, {"family", "artcnn"}, {"tag", "ArtCNN"}, {"neural2x", true}},
+        QVariantMap{{"value", "artcnn-c4f16-ds"}, {"label", "ArtCNN C4F16 DS (Denoise + Sharp)"}, {"family", "artcnn"}, {"tag", "ArtCNN"}, {"neural2x", true}},
+        QVariantMap{{"value", "artcnn-c4f32-ds"}, {"label", "ArtCNN C4F32 DS (Ultra)"}, {"family", "artcnn"}, {"tag", "ArtCNN"}, {"neural2x", true}},
+        QVariantMap{{"value", "anime4k"}, {"label", "Anime4K CNN UL"}, {"family", "anime4k"}, {"tag", "Anime4K"}, {"neural2x", true}},
+        QVariantMap{{"value", "fsr"}, {"label", "AMD FSR 1.0"}, {"family", "spatial"}, {"tag", "FSR"}, {"neural2x", false}},
+        QVariantMap{{"value", "nis"}, {"label", "NVIDIA Image Scaling"}, {"family", "spatial"}, {"tag", "NIS"}, {"neural2x", false}},
+        QVariantMap{{"value", "pixel"}, {"label", "Pixel (Integer)"}, {"family", "classic"}, {"tag", "Pixel"}, {"neural2x", false}},
+        QVariantMap{{"value", "linear"}, {"label", "Bilinear"}, {"family", "classic"}, {"tag", "Bilinear"}, {"neural2x", false}},
+        QVariantMap{{"value", "nearest"}, {"label", "Nearest Neighbor"}, {"family", "classic"}, {"tag", "Nearest"}, {"neural2x", false}},
     };
+    m_upscaleTagByFilter.clear();
+    for (const QVariant &v : m_upscaleFilters) {
+        const QVariantMap m = v.toMap();
+        const QString val = m.value("value").toString();
+        const QString tag = m.value("tag").toString();
+        if (!val.isEmpty() && !tag.isEmpty())
+            m_upscaleTagByFilter.insert(val, tag);
+    }
 }
 
 bool Backend::readJsonObjectChecked(const QString &path, QJsonObject &out, QString &err) const {
@@ -1445,13 +1555,8 @@ void Backend::syncGamesModel() {
     QHash<QString, QString> tagDisplay;
     QSet<QString> visibleGids;
 
-    auto upscaleTag = [](const QString &flt) -> QString {
-        if (flt.startsWith("cunny")) return QStringLiteral("CuNNy");
-        if (flt == "anime4k") return QStringLiteral("Anime4K");
-        if (flt == "pixel") return QStringLiteral("Pixel");
-        if (flt == "linear") return QStringLiteral("Bilinear");
-        if (flt == "nearest") return QStringLiteral("Nearest");
-        return flt.toUpper();
+    auto upscaleTag = [this](const QString &flt) -> QString {
+        return m_upscaleTagByFilter.value(flt, flt.toUpper());
     };
 
     for (auto it = m_games.begin(); it != m_games.end(); ++it) {
@@ -2605,22 +2710,34 @@ void Backend::runCoreJsonWithStdin(const QStringList &args, const QString &stdin
 void Backend::probeSystemAsync() {
     if (m_demoMode)
         return;
-    runCoreJson({"variants"}, [this](const QJsonObject &obj, bool ok, const QString &) {
+    runCoreJson({"metadata"}, [this](const QJsonObject &obj, bool ok, const QString &) {
         if (!ok)
             return;
         const auto vars = obj.value("variants").toArray().toVariantList();
         const auto flts = obj.value("upscale_filters").toArray().toVariantList();
-        bool changed = false;
+        const QVariantMap meta = obj.toVariantMap();
+        bool changed = (meta != m_appMeta);
+        m_appMeta = meta;
         if (!vars.isEmpty() && vars != m_variants) {
             m_variants = vars;
             changed = true;
         }
         if (!flts.isEmpty() && flts != m_upscaleFilters) {
             m_upscaleFilters = flts;
+            m_upscaleTagByFilter.clear();
+            for (const QVariant &v : m_upscaleFilters) {
+                const QVariantMap m = v.toMap();
+                const QString val = m.value("value").toString();
+                const QString tag = m.value("tag").toString();
+                if (!val.isEmpty() && !tag.isEmpty())
+                    m_upscaleTagByFilter.insert(val, tag);
+            }
             changed = true;
         }
-        if (changed)
+        if (changed) {
             emit catalogChanged();
+            syncGamesModel();
+        }
     });
     runCoreJson({"gpus", "--json"}, [this](const QJsonObject &obj, bool ok, const QString &) {
         if (!ok)
