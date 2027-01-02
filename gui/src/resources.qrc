@@ -22,6 +22,7 @@
     <file>UpdateGameDialog.qml</file>
     <file>PrefixToolsDialog.qml</file>
     <file>BatchEditDialog.qml</file>
+    <file>FormatUtils.js</file>
     <file>migaki.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/pt-BR.json</file>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "jsonstore.h"
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QEventLoopLocker>
@@ -437,6 +438,7 @@ private:
     void loadStores();
     bool saveJsonAtomic(const QString &path, const QJsonObject &obj, bool backup);
     bool saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, bool backup);
+    bool mutateSelectedCatalogLocked(const std::function<bool(QJsonObject &cat)> &mutator);
     bool saveGamesStore(bool forceBackup = false);
     bool saveGamesStoreLocked(bool forceBackup = false);
     bool saveConfigStore();
@@ -525,18 +527,13 @@ private:
     qint64 m_saveGuardUntil = 0;
     qint64 m_lastQuietSyncMs = 0;
     qint64 m_lastGamesSaveMs = 0;
-    struct DiskFileStat {
-        bool exists = false;
-        qint64 size = -1;
-        qint64 mtimeMs = -1;
-    };
-    QSet<QString> m_corruptPaths;
     QHash<QString, QByteArray> m_diskHashes;
-    mutable QHash<QString, DiskFileStat> m_diskStats;
+    mutable QHash<QString, migaki::FileStatSig> m_diskStats;
     mutable QHash<QString, QByteArray> m_lastValidatedRaw;
-    mutable QHash<QString, DiskFileStat> m_lastValidatedStat;
+    mutable QHash<QString, migaki::FileStatSig> m_lastValidatedStat;
     mutable QHash<QString, qint64> m_lastBackupMs;
     QString m_lastStoreError;
+    QSet<QString> m_corruptPaths;
     QString m_runningName;
     QString m_runningModeLabel;
     bool m_stopRequested = false;

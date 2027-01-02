@@ -1,6 +1,7 @@
 #include "backend.h"
 #include "filepicker.h"
 #include "gamelistmodel.h"
+#include "jsonstore.h"
 #include "memoryscanner.h"
 #include "rpgeditorserver.h"
 #include "theme.h"
@@ -38,57 +39,7 @@
 
 namespace {
 
-// Cross-process advisory lock compatible with core/store.py's flock on
-// "<path>.lock".  Held only for the duration of a JSON read-modify-write.
-class StateFileLock {
-public:
-    StateFileLock() = default;
-    ~StateFileLock() { release(); }
-    StateFileLock(const StateFileLock &) = delete;
-    StateFileLock &operator=(const StateFileLock &) = delete;
-
-    bool acquire(const QString &statePath, int timeoutMs, QString &err) {
-        const QString lockPath = statePath + ".lock";
-        QDir().mkpath(QFileInfo(lockPath).absolutePath());
-        const QByteArray native = QFile::encodeName(lockPath);
-        m_fd = ::open(native.constData(), O_CREAT | O_RDWR, 0600);
-        if (m_fd < 0) {
-            err = QString::fromLocal8Bit(std::strerror(errno));
-            return false;
-        }
-        QElapsedTimer elapsed;
-        elapsed.start();
-        while (true) {
-            if (::flock(m_fd, LOCK_EX | LOCK_NB) == 0)
-                return true;
-            if (errno != EWOULDBLOCK && errno != EINTR) {
-                err = QString::fromLocal8Bit(std::strerror(errno));
-                release();
-                return false;
-            }
-            if (elapsed.elapsed() >= timeoutMs) {
-                err = QStringLiteral("timed out waiting for state lock");
-                release();
-                return false;
-            }
-            // Keep painting/timers alive while waiting; user input stays
-            // queued so no QML handler can re-enter a mutation concurrently.
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-            QThread::msleep(5);
-        }
-    }
-
-    void release() {
-        if (m_fd >= 0) {
-            ::flock(m_fd, LOCK_UN);
-            ::close(m_fd);
-            m_fd = -1;
-        }
-    }
-
-private:
-    int m_fd = -1;
-};
+using migaki::StateFileLock;
 
 QByteArray fileContentHash(const QString &path) {
     if (!QFileInfo::exists(path))
@@ -507,13 +458,6 @@ QString extractSourceId(const QString &provider, const QString &idOrUrl) {
     return raw;
 }
 
-QPair<bool, QPair<qint64, qint64>> fileMetaTuple(const QString &path) {
-    const QFileInfo fi(path);
-    if (!fi.exists())
-        return {false, {-1, -1}};
-    return {true, {fi.size(), fi.lastModified().toMSecsSinceEpoch()}};
-}
-
 bool isBenignLogLine(const QString &line) {
     const QString low = line.toLower();
     return low.contains("wayland not detected, starting in x11")
@@ -521,27 +465,6 @@ bool isBenignLogLine(const QString &line) {
         || low.contains("account_consistency_mode_manager")
         || low.contains("chrome/browser/push_messaging")
         || (low.contains("wayland_object.cc") && low.contains("binding to"));
-}
-
-bool rotateJsonBackupBytes(const QString &path, const QByteArray &raw) {
-    if (raw.isEmpty())
-        return false;
-    const QString bak = path + ".bak";
-    for (int i = 4; i >= 1; --i) {
-        const QString src = (i == 1) ? bak : QString("%1.%2").arg(bak).arg(i - 1);
-        const QString dst = QString("%1.%2").arg(bak).arg(i);
-        if (QFileInfo::exists(src)) {
-            QFile::remove(dst);
-            QFile::rename(src, dst);
-        }
-    }
-    QFile out(bak);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    out.write(raw);
-    out.close();
-    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    return true;
 }
 
 QString runnerBadge(const QString &runner) {
@@ -1061,9 +984,8 @@ bool Backend::readJsonObjectChecked(const QString &path, QJsonObject &out, QStri
         return false;
     }
     out = doc.object();
-    const auto meta = fileMetaTuple(path);
     m_lastValidatedRaw.insert(path, raw);
-    m_lastValidatedStat.insert(path, {meta.first, meta.second.first, meta.second.second});
+    m_lastValidatedStat.insert(path, migaki::statFileSig(path));
     return true;
 }
 
@@ -1175,14 +1097,13 @@ void Backend::refreshDiskSnapshot() {
     m_diskHashes.clear();
     m_diskStats.clear();
     for (const QString &p : {gamesJsonPath(), upscaleJsonPath(), configJsonPath()}) {
-        const DiskFileStat st = m_lastValidatedStat.value(p);
+        const migaki::FileStatSig st = m_lastValidatedStat.value(p);
         if (st.exists && m_lastValidatedRaw.contains(p)) {
             m_diskStats.insert(p, st);
             m_diskHashes.insert(p, QCryptographicHash::hash(m_lastValidatedRaw.value(p), QCryptographicHash::Sha256));
             continue;
         }
-        const auto meta = fileMetaTuple(p);
-        m_diskStats.insert(p, {meta.first, meta.second.first, meta.second.second});
+        m_diskStats.insert(p, migaki::statFileSig(p));
         const QByteArray hash = fileContentHash(p);
         if (!hash.isEmpty())
             m_diskHashes.insert(p, hash);
@@ -1191,14 +1112,13 @@ void Backend::refreshDiskSnapshot() {
 
 void Backend::refreshGamesDiskSnapshot() {
     const QString p = gamesJsonPath();
-    const DiskFileStat st = m_lastValidatedStat.value(p);
+    const migaki::FileStatSig st = m_lastValidatedStat.value(p);
     if (st.exists && m_lastValidatedRaw.contains(p)) {
         m_diskStats.insert(p, st);
         m_diskHashes.insert(p, QCryptographicHash::hash(m_lastValidatedRaw.value(p), QCryptographicHash::Sha256));
         return;
     }
-    const auto meta = fileMetaTuple(p);
-    m_diskStats.insert(p, {meta.first, meta.second.first, meta.second.second});
+    m_diskStats.insert(p, migaki::statFileSig(p));
     const QByteArray hash = fileContentHash(p);
     if (!hash.isEmpty())
         m_diskHashes.insert(p, hash);
@@ -1219,10 +1139,9 @@ void Backend::syncGamesFromDiskQuiet() {
 
 bool Backend::hasRelevantDiskChange() const {
     for (const QString &p : {gamesJsonPath(), upscaleJsonPath(), configJsonPath()}) {
-        const auto meta = fileMetaTuple(p);
-        const DiskFileStat cur{meta.first, meta.second.first, meta.second.second};
-        const DiskFileStat prev = m_diskStats.value(p);
-        if (cur.exists == prev.exists && cur.size == prev.size && cur.mtimeMs == prev.mtimeMs)
+        const migaki::FileStatSig cur = migaki::statFileSig(p);
+        const migaki::FileStatSig prev = m_diskStats.value(p);
+        if (cur == prev)
             continue;
         if (fileContentHash(p) != m_diskHashes.value(p))
             return true;
@@ -1262,10 +1181,9 @@ bool Backend::refetchGamesFromDisk() {
     const QString path = gamesJsonPath();
     if (!m_corruptPaths.contains(path) && m_lastGamesSaveMs > 0
         && (QDateTime::currentMSecsSinceEpoch() - m_lastGamesSaveMs) >= 50) {
-        const auto meta = fileMetaTuple(path);
-        const DiskFileStat curStat{meta.first, meta.second.first, meta.second.second};
-        const DiskFileStat cachedStat = m_lastValidatedStat.value(path);
-        if (curStat.exists && curStat.size == cachedStat.size && curStat.mtimeMs == cachedStat.mtimeMs)
+        const migaki::FileStatSig curStat = migaki::statFileSig(path);
+        const migaki::FileStatSig cachedStat = m_lastValidatedStat.value(path);
+        if (curStat.exists && curStat == cachedStat)
             return true;
     }
     QJsonObject root;
@@ -1329,11 +1247,9 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
     QFile existing(path);
     if (existing.exists()) {
         hadExisting = true;
-        const auto curMeta = fileMetaTuple(path);
-        const DiskFileStat curStat{curMeta.first, curMeta.second.first, curMeta.second.second};
-        const DiskFileStat cachedStat = m_lastValidatedStat.value(path);
-        if (curStat.exists && curStat.size == cachedStat.size && curStat.mtimeMs == cachedStat.mtimeMs
-            && m_lastValidatedRaw.contains(path)) {
+        const migaki::FileStatSig curStat = migaki::statFileSig(path);
+        const migaki::FileStatSig cachedStat = m_lastValidatedStat.value(path);
+        if (curStat.exists && curStat == cachedStat && m_lastValidatedRaw.contains(path)) {
             existingRaw = m_lastValidatedRaw.value(path);
         } else {
             if (!existing.open(QIODevice::ReadOnly)) {
@@ -1359,41 +1275,29 @@ bool Backend::saveJsonAtomicLocked(const QString &path, const QJsonObject &obj, 
             m_lastValidatedRaw.insert(path, existingRaw);
             m_lastValidatedStat.insert(path, curStat);
         }
-        // Identical saves must not rewrite the file or rotate backup history.
-        if (existingRaw == payload)
+        // Semantically identical saves must not rewrite the file or rotate backup history
+        // (avoids Python 2-space <-> Qt 4-space formatting ping-pong).
+        if (existingRaw == payload || migaki::jsonObjectsEqual(existingRaw, obj))
             return true;
-    }
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
-        return showStoreError(tr("Could not save %1: %2")
-                                  .arg(fileName, QStringLiteral("cannot create directory")));
     }
     if (hadExisting) {
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         const bool bakExists = QFileInfo::exists(path + ".bak");
         const qint64 lastBakMs = m_lastBackupMs.value(path, 0);
         if (backup || !bakExists || (nowMs - lastBakMs) >= 30000) {
-            rotateJsonBackupBytes(path, existingRaw);
+            migaki::rotateBackupAtomic(path, existingRaw, 5);
             m_lastBackupMs.insert(path, nowMs);
         }
     }
-    QSaveFile out(path);
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly))
-        return showStoreError(tr("Could not save %1: %2").arg(fileName, out.errorString()));
-    if (out.write(payload) != payload.size()) {
-        const QString why = out.errorString();
-        out.cancelWriting();
-        return showStoreError(tr("Could not save %1: %2").arg(fileName, why));
-    }
-    if (!out.commit())
-        return showStoreError(tr("Could not save %1: %2").arg(fileName, out.errorString()));
+    QString writeErr;
+    if (!migaki::writeFileAtomicSecure(path, payload, writeErr))
+        return showStoreError(tr("Could not save %1: %2").arg(fileName, writeErr));
     m_saveGuardUntil = QDateTime::currentMSecsSinceEpoch() + 900;
     if (path == gamesJsonPath())
         m_lastGamesSaveMs = QDateTime::currentMSecsSinceEpoch();
     m_diskHashes.insert(path, QCryptographicHash::hash(payload, QCryptographicHash::Sha256));
     {
-        const auto meta = fileMetaTuple(path);
-        const DiskFileStat st{meta.first, meta.second.first, meta.second.second};
+        const migaki::FileStatSig st = migaki::statFileSig(path);
         m_diskStats.insert(path, st);
         m_lastValidatedRaw.insert(path, payload);
         m_lastValidatedStat.insert(path, st);
@@ -1496,10 +1400,7 @@ void Backend::restoreBackup(const QString &name) {
     m_corruptPaths.remove(path);
     m_saveGuardUntil = QDateTime::currentMSecsSinceEpoch() + 900;
     m_diskHashes.insert(path, QCryptographicHash::hash(raw, QCryptographicHash::Sha256));
-    {
-        const auto meta = fileMetaTuple(path);
-        m_diskStats.insert(path, {meta.first, meta.second.first, meta.second.second});
-    }
+    m_diskStats.insert(path, migaki::statFileSig(path));
     ensureWatcherPaths();
     reloadFromDisk();
     emit storesChanged();
@@ -2180,7 +2081,7 @@ bool Backend::updateField(const QString &field, const QVariant &value) {
     const QString gid = m_selectedGid;
     const QJsonObject oldEntry = m_games.value(gid).toObject();
     QJsonObject g = oldEntry;
-    g.insert(field, QJsonValue::fromVariant(value));
+    g.insert(field, migaki::normalizeGameFieldValue(field, value));
 
     if (field == "runner") {
         const QString newRunner = value.toString();
@@ -2292,7 +2193,7 @@ bool Backend::updateFields(const QVariantMap &fields) {
     bool upscaleChanged = false;
     for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) {
         const QString &field = it.key();
-        g.insert(field, QJsonValue::fromVariant(it.value()));
+        g.insert(field, migaki::normalizeGameFieldValue(field, it.value()));
         if (field == "name" || field == "runner" || field == "path"
             || field == "variant" || field == "shaders" || field == "upscale"
             || field == "catalog") {
@@ -5998,101 +5899,129 @@ void Backend::linkFolderToSelected() {
                            QStringLiteral("Executables"), {"*.exe", "*.sh", "*"}, applyPicked);
 }
 
-bool Backend::markInstalledVersionCurrent() {
+bool Backend::mutateSelectedCatalogLocked(const std::function<bool(QJsonObject &cat)> &mutator) {
     if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
         return false;
-    const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
-    const QString lat = cat.value("latest_version").toString().trimmed();
-    const QString dlDate = dlsitePendingUpdateDate(cat);
-    if (lat.isEmpty() && dlDate.isEmpty())
+    StateFileLock gamesLock;
+    QString lockErr;
+    if (!gamesLock.acquire(gamesJsonPath(), 1500, lockErr))
+        return showStoreError(tr("Could not lock %1: %2")
+                                  .arg(QFileInfo(gamesJsonPath()).fileName(), lockErr));
+    if (!refetchGamesFromDisk())
         return false;
-    QVariantMap updates;
-    if (!lat.isEmpty())
-        updates.insert("installed_version", lat);
-    if (!dlDate.isEmpty()) {
-        updates.insert("updated_date", dlDate);
-        QJsonArray nextSources;
-        for (const QJsonValue &sv : cat.value("sources").toArray()) {
-            QJsonObject so = sv.toObject();
-            if (so.value("provider").toString().toLower() == "dlsite") {
-                QJsonObject extra = so.value("extra").toObject();
-                extra.insert("last_seen_update_date", dlDate);
-                extra.remove("latest_update_date");
-                extra.remove("ignored_update_date");
-                so.insert("extra", extra);
-            }
-            nextSources.append(so);
-        }
-        updates.insert("sources", nextSources.toVariantList());
+    const QString gid = m_selectedGid;
+    if (!m_games.contains(gid))
+        return false;
+    const QJsonObject oldEntry = m_games.value(gid).toObject();
+    QJsonObject entry = oldEntry;
+    QJsonObject cat = defaultCatalogObj();
+    const QJsonObject curCat = entry.value("catalog").toObject();
+    for (auto it = curCat.constBegin(); it != curCat.constEnd(); ++it)
+        cat.insert(it.key(), it.value());
+    if (!mutator(cat))
+        return false;
+    entry.insert("catalog", cat);
+    if (entry == oldEntry)
+        return true;
+    m_games.insert(gid, entry);
+    if (!saveGamesStoreLocked()) {
+        m_games.insert(gid, oldEntry);
+        return false;
     }
-    updates.insert("ignored_version", QString());
-    if (!updateCatalogFields(updates))
-        return false;
-    showToast(tr("Marked version %1 as installed.").arg(!lat.isEmpty() ? lat : dlDate));
+    syncGamesModel();
+    rebuildSelectedGameCache(true);
     return true;
+}
+
+bool Backend::markInstalledVersionCurrent() {
+    QString toastVer;
+    const bool ok = mutateSelectedCatalogLocked([&toastVer](QJsonObject &cat) {
+        const QString lat = cat.value("latest_version").toString().trimmed();
+        const QString dlDate = dlsitePendingUpdateDate(cat);
+        if (lat.isEmpty() && dlDate.isEmpty())
+            return false;
+        if (!lat.isEmpty())
+            cat.insert("installed_version", lat);
+        if (!dlDate.isEmpty()) {
+            cat.insert("updated_date", dlDate);
+            QJsonArray nextSources;
+            for (const QJsonValue &sv : cat.value("sources").toArray()) {
+                QJsonObject so = sv.toObject();
+                if (so.value("provider").toString().toLower() == "dlsite") {
+                    QJsonObject extra = so.value("extra").toObject();
+                    extra.insert("last_seen_update_date", dlDate);
+                    extra.remove("latest_update_date");
+                    extra.remove("ignored_update_date");
+                    so.insert("extra", extra);
+                }
+                nextSources.append(so);
+            }
+            cat.insert("sources", nextSources);
+        }
+        cat.insert("ignored_version", QString());
+        toastVer = !lat.isEmpty() ? lat : dlDate;
+        return true;
+    });
+    if (ok && !toastVer.isEmpty())
+        showToast(tr("Marked version %1 as installed.").arg(toastVer));
+    return ok;
 }
 
 bool Backend::ignoreLatestUpdate() {
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
-        return false;
-    const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
-    const QString inst = cat.value("installed_version").toString().trimmed();
-    const QString lat = cat.value("latest_version").toString().trimmed();
-    const QString ign = cat.value("ignored_version").toString().trimmed();
-    const bool semDiff = catalogVersionsDiffer(inst, lat, ign);
-    const QString dlDate = dlsitePendingUpdateDate(cat);
-    if (!semDiff && dlDate.isEmpty())
-        return false;
-    QVariantMap updates;
-    if (semDiff) {
-        updates.insert("ignored_version", lat);
-    } else if (ign.isEmpty() || ign.startsWith(QStringLiteral("dlsite-date:"), Qt::CaseInsensitive)) {
-        // Keep dlsite-date:<iso> when no semantic version is ignored so the UI row stays visible.
-        // Never overwrite an already-ignored semantic version (prevents dual-provider ping-pong).
-        updates.insert("ignored_version", QStringLiteral("dlsite-date:") + dlDate);
-    }
-    if (!dlDate.isEmpty()) {
+    const bool ok = mutateSelectedCatalogLocked([](QJsonObject &cat) {
+        const QString inst = cat.value("installed_version").toString().trimmed();
+        const QString lat = cat.value("latest_version").toString().trimmed();
+        const QString ign = cat.value("ignored_version").toString().trimmed();
+        const bool semDiff = catalogVersionsDiffer(inst, lat, ign);
+        const QString dlDate = dlsitePendingUpdateDate(cat);
+        if (!semDiff && dlDate.isEmpty())
+            return false;
+        if (semDiff) {
+            cat.insert("ignored_version", lat);
+        } else if (ign.isEmpty() || ign.startsWith(QStringLiteral("dlsite-date:"), Qt::CaseInsensitive)) {
+            cat.insert("ignored_version", QStringLiteral("dlsite-date:") + dlDate);
+        }
+        if (!dlDate.isEmpty()) {
+            QJsonArray nextSources;
+            for (const QJsonValue &sv : cat.value("sources").toArray()) {
+                QJsonObject so = sv.toObject();
+                if (so.value("provider").toString().toLower() == "dlsite") {
+                    QJsonObject extra = so.value("extra").toObject();
+                    extra.insert("ignored_update_date", dlDate);
+                    so.insert("extra", extra);
+                }
+                nextSources.append(so);
+            }
+            cat.insert("sources", nextSources);
+        }
+        return true;
+    });
+    if (ok)
+        showToast(tr("Update ignored."));
+    return ok;
+}
+
+bool Backend::clearIgnoredUpdate() {
+    return mutateSelectedCatalogLocked([](QJsonObject &cat) {
+        cat.insert("ignored_version", QString());
+        bool touchedSources = false;
         QJsonArray nextSources;
         for (const QJsonValue &sv : cat.value("sources").toArray()) {
             QJsonObject so = sv.toObject();
             if (so.value("provider").toString().toLower() == "dlsite") {
                 QJsonObject extra = so.value("extra").toObject();
-                extra.insert("ignored_update_date", dlDate);
-                so.insert("extra", extra);
+                if (extra.contains("ignored_update_date")) {
+                    extra.remove("ignored_update_date");
+                    so.insert("extra", extra);
+                    touchedSources = true;
+                }
             }
             nextSources.append(so);
         }
-        updates.insert("sources", nextSources.toVariantList());
-    }
-    if (!updateCatalogFields(updates))
-        return false;
-    showToast(tr("Update ignored."));
-    return true;
-}
-
-bool Backend::clearIgnoredUpdate() {
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
-        return false;
-    const QJsonObject cat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
-    QVariantMap updates;
-    updates.insert("ignored_version", QString());
-    bool touchedSources = false;
-    QJsonArray nextSources;
-    for (const QJsonValue &sv : cat.value("sources").toArray()) {
-        QJsonObject so = sv.toObject();
-        if (so.value("provider").toString().toLower() == "dlsite") {
-            QJsonObject extra = so.value("extra").toObject();
-            if (extra.contains("ignored_update_date")) {
-                extra.remove("ignored_update_date");
-                so.insert("extra", extra);
-                touchedSources = true;
-            }
-        }
-        nextSources.append(so);
-    }
-    if (touchedSources)
-        updates.insert("sources", nextSources.toVariantList());
-    return updateCatalogFields(updates);
+        if (touchedSources)
+            cat.insert("sources", nextSources);
+        return true;
+    });
 }
 
 bool Backend::addCatalogSource(const QString &provider, const QString &idOrUrl,
@@ -6110,48 +6039,52 @@ bool Backend::addCatalogSource(const QString &provider, const QString &idOrUrl,
                              : provider.trimmed().toLower();
     const QString srcId = extractSourceId(prov, rawRef);
     const QString url = buildSourceUrl(prov, rawRef);
-    const QJsonObject oldCat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
-    QVariantList sources = oldCat.value("sources").toArray().toVariantList();
-    // Deduplicate by provider+id or url
-    for (int i = 0; i < sources.size(); ++i) {
-        const QVariantMap m = sources.at(i).toMap();
-        if (m.value("provider").toString() == prov
-            && (( !srcId.isEmpty() && m.value("id").toString() == srcId)
-                || (!url.isEmpty() && m.value("url").toString() == url))) {
-            QVariantMap updated = m;
-            if (!title.isEmpty()) updated.insert("title", title);
-            if (!version.isEmpty()) updated.insert("version", version);
-            if (!devStatus.isEmpty()) updated.insert("dev_status", devStatus);
-            updated.insert("synced_at", utcNowIso());
-            sources[i] = updated;
-            return updateCatalogField("sources", sources);
+    bool wasUpdate = false;
+    const bool ok = mutateSelectedCatalogLocked([&](QJsonObject &cat) {
+        QJsonArray sources = cat.value("sources").toArray();
+        for (int i = 0; i < sources.size(); ++i) {
+            QJsonObject m = sources.at(i).toObject();
+            if (m.value("provider").toString() == prov
+                && ((!srcId.isEmpty() && m.value("id").toString() == srcId)
+                    || (!url.isEmpty() && m.value("url").toString() == url))) {
+                if (!title.isEmpty()) m.insert("title", title);
+                if (!version.isEmpty()) m.insert("version", version);
+                if (!devStatus.isEmpty()) m.insert("dev_status", devStatus);
+                m.insert("synced_at", utcNowIso());
+                sources.replace(i, m);
+                cat.insert("sources", sources);
+                wasUpdate = true;
+                return true;
+            }
         }
-    }
-    QVariantMap src;
-    src.insert("provider", prov);
-    src.insert("id", srcId);
-    src.insert("url", url);
-    src.insert("title", title.trimmed());
-    src.insert("version", version.trimmed());
-    src.insert("dev_status", devStatus.trimmed().isEmpty() ? QStringLiteral("unknown") : devStatus.trimmed());
-    src.insert("synced_at", utcNowIso());
-    src.insert("extra", QVariantMap{});
-    sources.append(src);
-    const bool ok = updateCatalogField("sources", sources);
-    if (ok)
+        QJsonObject src{
+            {"provider", prov},
+            {"id", srcId},
+            {"url", url},
+            {"title", title.trimmed()},
+            {"version", version.trimmed()},
+            {"dev_status", devStatus.trimmed().isEmpty() ? QStringLiteral("unknown") : devStatus.trimmed()},
+            {"synced_at", utcNowIso()},
+            {"extra", QJsonObject{}},
+        };
+        sources.append(src);
+        cat.insert("sources", sources);
+        return true;
+    });
+    if (ok && !wasUpdate)
         showToast(tr("Source linked."));
     return ok;
 }
 
 bool Backend::removeCatalogSource(int index) {
-    if (m_selectedGid.isEmpty() || !m_games.contains(m_selectedGid))
-        return false;
-    const QJsonObject oldCat = m_games.value(m_selectedGid).toObject().value("catalog").toObject();
-    QVariantList sources = oldCat.value("sources").toArray().toVariantList();
-    if (index < 0 || index >= sources.size())
-        return false;
-    sources.removeAt(index);
-    return updateCatalogField("sources", sources);
+    return mutateSelectedCatalogLocked([index](QJsonObject &cat) {
+        QJsonArray sources = cat.value("sources").toArray();
+        if (index < 0 || index >= sources.size())
+            return false;
+        sources.removeAt(index);
+        cat.insert("sources", sources);
+        return true;
+    });
 }
 
 void Backend::detectLocalCatalog() {

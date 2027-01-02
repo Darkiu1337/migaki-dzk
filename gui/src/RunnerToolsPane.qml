@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "FormatUtils.js" as Fmt
 
 // Compact per-runner / per-engine tools pane (AniShade RPG Maker & Ren'Py
 // tools + Proton / Native runner options).
@@ -52,14 +53,7 @@ ColumnLayout {
     onGameChanged: syncOverrideFields()
     Component.onCompleted: syncOverrideFields()
 
-    function formatBytes(b) {
-        const n = Number(b || 0)
-        if (!isFinite(n) || n <= 0) return "0 B"
-        if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB"
-        if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
-        if (n >= 1024) return (n / 1024).toFixed(0) + " KB"
-        return n + " B"
-    }
+    function formatBytes(b) { return Fmt.formatBytes(b) }
 
     spacing: 10
 

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "FormatUtils.js" as Fmt
 
 Dialog {
     id: updDialog
@@ -49,17 +50,7 @@ Dialog {
     property string browserHint: ""
     property string lastSyncedGid: ""
 
-    function toJsArray(seq) {
-        if (!seq || typeof seq === "string")
-            return []
-        const len = Number(seq.length)
-        if (!isFinite(len) || len <= 0)
-            return []
-        const out = []
-        for (let i = 0; i < len; ++i)
-            out.push(seq[i])
-        return out
-    }
+    function toJsArray(seq) { return Fmt.toJsArray(seq) }
 
     function findByGid(arr, gid) {
         if (!gid) return null
@@ -70,14 +61,7 @@ Dialog {
         return null
     }
 
-    function formatBytes(b) {
-        const n = Number(b || 0)
-        if (!isFinite(n) || n <= 0) return ""
-        if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB"
-        if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
-        if (n >= 1024) return (n / 1024).toFixed(0) + " KB"
-        return n + " B"
-    }
+    function formatBytes(b) { return Number(b || 0) <= 0 ? "" : Fmt.formatBytes(b) }
 
     function formatEta(secs) {
         const s = Number(secs)

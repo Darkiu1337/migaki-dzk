@@ -493,7 +493,7 @@ Item {
                             TapHandler {
                                 onTapped: {
                                     root.subTab = modelData.idx
-                                    if (modelData.idx === 2 && root.mem && root.mem.attached && root.mem.hexRows.length === 0 && root.mem.modules.length > 0) {
+                                    if (modelData.idx === 2 && root.mem && root.mem.attached && root.mem.hexRowCount === 0 && root.mem.modules.length > 0) {
                                         root.hexAddrInput = root.mem.modules[0].base
                                         root.mem.loadHexView(root.hexAddrInput, 256)
                                     }
@@ -1425,11 +1425,13 @@ Item {
                         clip: true
                         spacing: 2
                         boundsBehavior: Flickable.StopAtBounds
-                        model: root.mem ? root.mem.hexRows : []
+                        model: root.mem ? root.mem.hexRowsModel : null
                         ScrollBar.vertical: AppScrollBar { id: hexSb }
 
                         delegate: Rectangle {
-                            required property var modelData
+                            required property string addr
+                            required property var bytes
+                            required property string ascii
                             required property int index
                             width: ListView.view ? (ListView.view.width - hexSb.gutter) : 0
                             height: 24
@@ -1443,7 +1445,7 @@ Item {
                                 spacing: 10
                                 Label {
                                     Layout.preferredWidth: 122
-                                    text: modelData.addr
+                                    text: addr
                                     font.family: theme.monoFont
                                     font.pixelSize: theme.textSize - 2
                                     color: theme.accentSecondary
@@ -1451,7 +1453,7 @@ Item {
                                 Row {
                                     spacing: 4
                                     Repeater {
-                                        model: modelData.bytes || []
+                                        model: bytes || []
                                         Item {
                                             required property var modelData
                                             required property int index
@@ -1484,7 +1486,7 @@ Item {
                                 }
                                 Label {
                                     Layout.fillWidth: true
-                                    text: modelData.ascii
+                                    text: ascii
                                     font.family: theme.monoFont
                                     font.pixelSize: theme.textSize - 2
                                     color: theme.muted

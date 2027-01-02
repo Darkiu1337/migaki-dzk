@@ -33,7 +33,7 @@ Dialog {
     property string skillSearch: ""
 
     function filteredInventory() {
-        if (!ed) return []
+        if (!ed || !root.visible || root.activeTab !== 2) return []
         const src = invKind === "weapon" ? (ed.weapons || [])
                   : (invKind === "armor" ? (ed.armors || []) : (ed.items || []))
         const needle = invSearch.trim().toLowerCase()
@@ -53,7 +53,7 @@ Dialog {
     }
 
     function filteredSwitchesOrVars() {
-        if (!ed) return []
+        if (!ed || !root.visible || root.activeTab !== 3) return []
         const src = svMode === "variables" ? (ed.variables || [])
                   : (svMode === "self" ? (ed.selfSwitches || []) : (ed.switches || []))
         const needle = svSearch.trim().toLowerCase()
@@ -74,7 +74,7 @@ Dialog {
     }
 
     function filteredMaps() {
-        if (!ed) return []
+        if (!ed || !root.visible || root.activeTab !== 4) return []
         const src = ed.maps || []
         const needle = mapSearch.trim().toLowerCase()
         const out = []
@@ -91,7 +91,7 @@ Dialog {
     }
 
     function filteredCommonEvents() {
-        if (!ed) return []
+        if (!ed || !root.visible || root.activeTab !== 4) return []
         const src = ed.commonEvents || []
         const needle = ceSearch.trim().toLowerCase()
         const out = []
@@ -110,7 +110,7 @@ Dialog {
     }
 
     function filteredActorSkills() {
-        if (!ed || !ed.actorDetails || !ed.actorDetails.skills) return []
+        if (!ed || !root.visible || root.activeTab !== 1 || !ed.actorDetails || !ed.actorDetails.skills) return []
         const src = ed.actorDetails.skills
         const needle = skillSearch.trim().toLowerCase()
         const out = []

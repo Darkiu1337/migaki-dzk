@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "jsonstore.h"
 #include "filepicker.h"
 #include "gamelistmodel.h"
 #include "iconprovider.h"
@@ -3415,6 +3416,36 @@ private slots:
 
         QVERIFY(QMetaObject::invokeMethod(longPopup, "close"));
         QTRY_VERIFY(!longPopup->property("opened").toBool());
+    }
+
+    void jsonStoreAndHexRowModel() {
+        // 1. Bool normalization prevents QJsonValue(false).toString("1") == "1" bug.
+        QCOMPARE(migaki::normalizeGameFieldValue("shaders", false).toString(), QStringLiteral("0"));
+        QCOMPARE(migaki::normalizeGameFieldValue("shaders", true).toString(), QStringLiteral("1"));
+        QCOMPARE(migaki::normalizeGameFieldValue("upscale", QStringLiteral("false")).toString(), QStringLiteral("0"));
+        QCOMPARE(migaki::normalizeGameFieldValue("name", QStringLiteral("My VN")).toString(), QStringLiteral("My VN"));
+
+        // 2. Semantic equality ignores Python 2-space vs Qt 4-space indentation & key order.
+        const QByteArray pyRaw = QByteArrayLiteral("{\n  \"b\": 2,\n  \"a\": \"1\"\n}\n");
+        const QJsonObject qtObj{{"a", "1"}, {"b", 2}};
+        QVERIFY(migaki::jsonObjectsEqual(pyRaw, qtObj));
+
+        // 3. HexRowModel diff update emits dataChanged for modified rows with zero modelReset.
+        HexRowModel model;
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy changeSpy(&model, &QAbstractItemModel::dataChanged);
+        QVector<HexRowModel::Row> rows = {
+            {"0x1000", {}, "...."},
+            {"0x1010", {}, "ABCD"},
+        };
+        model.setRows(rows);
+        QCOMPARE(resetSpy.count(), 1);
+        changeSpy.clear();
+        rows[1].ascii = "ABCE";
+        model.setRows(rows);
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(changeSpy.count(), 1);
+        QCOMPARE(changeSpy.at(0).at(0).toModelIndex().row(), 1);
     }
 };
 

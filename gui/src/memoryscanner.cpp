@@ -229,6 +229,53 @@ void PointerResultModel::clear() {
     endResetModel();
 }
 
+int HexRowModel::rowCount(const QModelIndex &parent) const {
+    return parent.isValid() ? 0 : m_rows.size();
+}
+
+QVariant HexRowModel::data(const QModelIndex &index, int role) const {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size())
+        return {};
+    const Row &r = m_rows[index.row()];
+    switch (role) {
+    case AddrRole: return r.addr;
+    case BytesRole: return r.bytes;
+    case AsciiRole: return r.ascii;
+    default: return {};
+    }
+}
+
+QHash<int, QByteArray> HexRowModel::roleNames() const {
+    return {
+        {AddrRole, "addr"},
+        {BytesRole, "bytes"},
+        {AsciiRole, "ascii"},
+    };
+}
+
+void HexRowModel::setRows(QVector<Row> rows) {
+    if (rows.size() == m_rows.size()) {
+        for (int i = 0; i < rows.size(); ++i) {
+            if (!(m_rows[i] == rows[i])) {
+                m_rows[i] = std::move(rows[i]);
+                emit dataChanged(index(i, 0), index(i, 0));
+            }
+        }
+        return;
+    }
+    beginResetModel();
+    m_rows = std::move(rows);
+    endResetModel();
+}
+
+void HexRowModel::clear() {
+    if (m_rows.isEmpty())
+        return;
+    beginResetModel();
+    m_rows.clear();
+    endResetModel();
+}
+
 // ---------------------------------------------------------------------------
 // MemoryScanner
 // ---------------------------------------------------------------------------
@@ -237,7 +284,8 @@ MemoryScanner::MemoryScanner(QObject *parent)
     : QObject(parent),
       m_scanResultsModel(new ScanResultModel(this)),
       m_cheatTableModel(new CheatTableModel(this)),
-      m_pointerResultsModel(new PointerResultModel(this)) {
+      m_pointerResultsModel(new PointerResultModel(this)),
+      m_hexRowModel(new HexRowModel(this)) {
     m_refreshTimer.setInterval(250);
     connect(&m_refreshTimer, &QTimer::timeout, this, &MemoryScanner::refreshLiveValues);
 
@@ -439,6 +487,7 @@ void MemoryScanner::setGameContext(const QString &gid, const QString &configDir,
         resetScan();
         clearPointerResults();
         m_hexRows.clear();
+        m_hexRowModel->clear();
         m_hexPrevBytes.clear();
         m_hexError.clear();
         m_structRows.clear();
@@ -1540,8 +1589,10 @@ void MemoryScanner::refreshHexView() {
     }
     bool anyChanged = false;
     QVariantList rows;
+    QVector<HexRowModel::Row> modelRows;
     const int numRows = (page.bytes.size() + 15) / 16;
     rows.reserve(numRows);
+    modelRows.reserve(numRows);
     for (int r = 0; r < numRows; ++r) {
         const int rowOff = r * 16;
         QVariantList byteCells;
@@ -1563,9 +1614,11 @@ void MemoryScanner::refreshHexView() {
             });
             ascii.append((valid && b >= 0x20 && b <= 0x7E) ? QChar(b) : QChar('.'));
         }
+        const QString rowAddr = mem::formatHexAddress(m_hexBaseAddr + static_cast<quint64>(rowOff));
+        modelRows.append(HexRowModel::Row{rowAddr, byteCells, ascii});
         rows.append(QVariantMap{
-            {"addr", mem::formatHexAddress(m_hexBaseAddr + static_cast<quint64>(rowOff))},
-            {"bytes", byteCells},
+            {"addr", rowAddr},
+            {"bytes", std::move(byteCells)},
             {"ascii", ascii},
         });
     }
@@ -1574,6 +1627,7 @@ void MemoryScanner::refreshHexView() {
     m_hexLastValidMask = page.validMask;
     m_hexHasHighlights = anyChanged;
     m_hexRows = std::move(rows);
+    m_hexRowModel->setRows(std::move(modelRows));
     emit hexViewChanged();
 }
 
@@ -1776,6 +1830,7 @@ void MemoryScanner::loadDemoData() {
     for (int i = 0; i < 16; ++i)
         hbytes.append(QVariantMap{{"addr", mem::formatHexAddress(m_hexBaseAddr + i)}, {"hex", QString::number((i * 17 + 0x20) & 0xFF, 16).toUpper().rightJustified(2, '0')}, {"valid", true}, {"changed", i == 4 || i == 5}});
     m_hexRows = {QVariantMap{{"addr", "0x7F31C042A100"}, {"bytes", hbytes}, {"ascii", " ...Qbr....0...."}}};
+    m_hexRowModel->setRows({HexRowModel::Row{"0x7F31C042A100", hbytes, " ...Qbr....0...."}});
     m_structBaseAddr = 0x7F31C042A100ULL;
     m_structRows = {
         QVariantMap{{"offset", "+0x000"}, {"address", "0x7F31C042A100"}, {"hexBytes", "C4 09 00 00"}, {"int32Val", "2500"}, {"floatVal", "3.5e-42"}, {"doubleVal", "0"}, {"pointerVal", ""}, {"pointerTarget", ""}, {"pointerValid", false}, {"textPreview", "...."}},

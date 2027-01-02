@@ -119,6 +119,42 @@ private:
     QVector<mem::PointerChain> m_chains;
 };
 
+class HexRowModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        AddrRole = Qt::UserRole + 1,
+        BytesRole,
+        AsciiRole,
+    };
+
+    struct Row {
+        QString addr;
+        QVariantList bytes;
+        QString ascii;
+
+        bool operator==(const Row &o) const {
+            return addr == o.addr && ascii == o.ascii && bytes == o.bytes;
+        }
+    };
+
+    explicit HexRowModel(QObject *parent = nullptr) : QAbstractListModel(parent) {}
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    // Diff-updates unchanged rows in-place via dataChanged() so ListView keeps
+    // delegates and scroll position intact during 250ms hex auto-refresh.
+    void setRows(QVector<Row> rows);
+    void clear();
+    bool isEmpty() const { return m_rows.isEmpty(); }
+    int size() const { return m_rows.size(); }
+
+private:
+    QVector<Row> m_rows;
+};
+
 // Qt controller for Migaki's cross-runner Memory Scanner & Cheat Table.
 // All heavy memory scans and pointer scans run off the GUI thread.
 class MemoryScanner : public QObject {
@@ -157,6 +193,8 @@ class MemoryScanner : public QObject {
 
     Q_PROPERTY(QString hexBaseAddress READ hexBaseAddress NOTIFY hexViewChanged)
     Q_PROPERTY(QVariantList hexRows READ hexRows NOTIFY hexViewChanged)
+    Q_PROPERTY(QAbstractListModel *hexRowsModel READ hexRowsModel CONSTANT)
+    Q_PROPERTY(int hexRowCount READ hexRowCount NOTIFY hexViewChanged)
     Q_PROPERTY(QString hexError READ hexError NOTIFY hexViewChanged)
     Q_PROPERTY(bool hexAutoRefresh READ hexAutoRefresh WRITE setHexAutoRefresh NOTIFY hexViewChanged)
     Q_PROPERTY(bool hexViewVisible READ hexViewVisible WRITE setHexViewVisible NOTIFY hexViewVisibleChanged)
@@ -206,6 +244,8 @@ public:
 
     QString hexBaseAddress() const { return mem::formatHexAddress(m_hexBaseAddr); }
     QVariantList hexRows() const { return m_hexRows; }
+    QAbstractListModel *hexRowsModel() const { return m_hexRowModel; }
+    int hexRowCount() const { return m_hexRowModel->size(); }
     QString hexError() const { return m_hexError; }
     bool hexAutoRefresh() const { return m_hexAutoRefresh; }
     void setHexAutoRefresh(bool on);
@@ -387,6 +427,7 @@ private:
     QByteArray m_hexPrevBytes;
     quint64 m_hexPrevBaseAddr = 0;
     QVariantList m_hexRows;
+    HexRowModel *m_hexRowModel = nullptr;
     QString m_hexError;
     bool m_hexAutoRefresh = false;
     bool m_hexViewVisible = false;

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "FormatUtils.js" as Fmt
 
 // Parent-folder scanner dialog with a continuous multi-executable picker
 // (steps through each ambiguous Proton folder in-place inside the same popup)
@@ -27,16 +28,7 @@ Dialog {
     readonly property int checkedTotal: scan.checkedTotal || 0
     readonly property bool scanBusy: Boolean(scan.busy)
 
-    function formatBytes(bytes) {
-        const n = Number(bytes || 0)
-        if (n <= 0)
-            return ""
-        if (n < 1024)
-            return n + " B"
-        if (n < 1024 * 1024)
-            return (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB"
-        return (n / (1024 * 1024)).toFixed(1) + " MB"
-    }
+    function formatBytes(bytes) { return Number(bytes || 0) <= 0 ? "" : Fmt.formatBytes(bytes) }
 
     function runnerLabel(r) {
         if (r === "native")

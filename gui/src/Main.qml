@@ -27,6 +27,7 @@ ApplicationWindow {
     property bool memoryPopoutOpen: false
     property var memoryPopoutWindow: null
     property bool preloadTabs: false
+    property bool memoryTabVisited: false
     property string logSearch: ""
     property bool comboPopupOpen: false
     property var comboPopupOwner: null
@@ -68,6 +69,8 @@ ApplicationWindow {
     }
 
     onActiveTabChanged: {
+        if (activeTab === 4)
+            memoryTabVisited = true
         backend.activeTab = activeTab
         backend.previewActive = (activeTab === 3)
         if (backend.memoryScanner) {
@@ -3282,7 +3285,8 @@ ApplicationWindow {
                             Item {
                                 Loader {
                                     anchors.fill: parent
-                                    active: win.activeTab === 4 && !win.memoryPopoutOpen
+                                    active: (win.activeTab === 4 || win.memoryTabVisited) && !win.memoryPopoutOpen
+                                    visible: win.activeTab === 4 && !win.memoryPopoutOpen
                                     sourceComponent: Component {
                                         MemoryScannerPane {
                                             onPopOutRequested: win.openMemoryPopout()
@@ -3315,6 +3319,14 @@ ApplicationWindow {
                                 asynchronous: win.activeTab !== 5
                                 sourceComponent: Component {
                                     CatalogPane {
+                                        id: catPane
+                                        Binding {
+                                            target: catPane
+                                            property: "curGame"
+                                            value: backend.selectedGame || ({})
+                                            when: win.activeTab === 5
+                                            restoreMode: Binding.RestoreNone
+                                        }
                                         onOpenSearchRequested: function(initialQuery) {
                                             dialogs.openCatalogSearch(initialQuery)
                                         }

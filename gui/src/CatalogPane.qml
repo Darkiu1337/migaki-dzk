@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "FormatUtils.js" as Fmt
 
 Item {
     id: pane
@@ -46,17 +47,7 @@ Item {
     readonly property int hiddenTagCount: Math.max(0, tagsModel.length - visibleTags.length)
     readonly property var curSources: sourcesModel
 
-    function toJsArray(seq) {
-        if (!seq || typeof seq === "string")
-            return []
-        const len = Number(seq.length)
-        if (!isFinite(len) || len <= 0)
-            return []
-        const out = []
-        for (let i = 0; i < len; ++i)
-            out.push(seq[i])
-        return out
-    }
+    function toJsArray(seq) { return Fmt.toJsArray(seq) }
 
     function syncDrafts() {
         const g = curGame || ({})
