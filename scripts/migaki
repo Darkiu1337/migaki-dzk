@@ -341,7 +341,7 @@ cmd_edit() {
   field="$(gum choose --header "Edit what?" $fields)"
   [ -n "$field" ] || exit 0
   case "$field" in
-    variant) new="$(gum choose "L" "M" "S" "Soft_S" "Soft_M" "Soft_L" "VL" "UL" "Soft_VL" "Soft_UL" "Clear" "Clear_Vivid" "Clear_AA")" ;;
+    variant) new="$(gum choose "L" "M" "S" "Soft_S" "Soft_M" "Soft_L" "VL" "UL" "Soft_VL" "Soft_UL" "Clear_Restore" "Clear_Restore_AA" "Clear_Restore_Vivid")" ;;
     gpu) new="$(gpu_list | gum filter --header "Game GPU")"; ;;
     fps) new="$(gum input --header "FPS cap (number, vsync, or off)" --value "$(lib_get fps "$id")")" ;;
     hud) gum confirm "Show fps overlay?" && new="1" || new="0" ;;

@@ -76,13 +76,9 @@ def _manifest_icon(game_dir):
 
 
 def _exe_of(game_dir):
-    try:
-        for fn in sorted(os.listdir(game_dir)):
-            if fn.lower().endswith(".exe"):
-                return os.path.join(game_dir, fn)
-    except OSError:
-        pass
-    return None
+    from . import detect
+    exes = detect.list_windows_exes(game_dir)
+    return exes[0] if exes else None
 
 
 def cached_icon(gid):

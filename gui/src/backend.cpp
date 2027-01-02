@@ -602,6 +602,17 @@ Backend::Backend(const QString &repoRoot, const QString &configDir, FilePicker *
     m_cascadeWatchTimer.setSingleShot(false);
     connect(&m_cascadeWatchTimer, &QTimer::timeout, this, &Backend::refreshCascadeDownloads);
 
+    m_coreWatchdogTimer.setInterval(1000);
+    m_coreWatchdogTimer.setSingleShot(false);
+    connect(&m_coreWatchdogTimer, &QTimer::timeout, this, &Backend::checkCoreWorkerTimeouts);
+
+    m_updateKillTimer.setSingleShot(true);
+    m_updateKillTimer.setInterval(3000);
+    connect(&m_updateKillTimer, &QTimer::timeout, this, [this] {
+        if (m_updateProc)
+            killProcessGroup(m_updateProc, SIGKILL);
+    });
+
     // Background probes: never block window startup.
     if (!m_repoRoot.isEmpty() && QFileInfo::exists(m_repoRoot + "/core/__main__.py"))
         QTimer::singleShot(120, this, &Backend::probeSystemAsync);
@@ -1818,17 +1829,15 @@ void Backend::applySelection(const QString &gid, bool forceLogSignal) {
     const QVariantMap prevTools = m_selectedTools;
     m_selectedGid = gid;
     if (prevGid != gid) {
-        const bool hadSaves = !m_savesState.isEmpty() || m_savesBusy;
-        const bool hadPrefix = !m_prefixInfo.isEmpty() || m_prefixBusy;
+        const bool hadSaves = !m_savesState.isEmpty();
+        const bool hadPrefix = !m_prefixInfo.isEmpty();
         const bool hadShortcut = m_desktopShortcutExists;
         m_savesState.clear();
-        m_savesBusy = false;
         m_prefixInfo.clear();
-        m_prefixBusy = false;
         m_desktopShortcutExists = false;
-        if (hadSaves)
+        if (hadSaves || !m_savesBusyGids.isEmpty())
             emit savesChanged();
-        if (hadPrefix)
+        if (hadPrefix || !m_prefixBusyGids.isEmpty())
             emit prefixChanged();
         if (hadShortcut)
             emit desktopShortcutChanged();
@@ -2257,6 +2266,7 @@ bool Backend::selectLaunchTarget(const QString &path, const QString &runner) {
         refreshSelectionUiAfterFailure();
         return false;
     }
+    m_missingCache.remove(gid);
     syncGamesModel();
     ensureGameDirWatcherPaths();
     rebuildSelectedGameCache(true);
@@ -2410,8 +2420,17 @@ bool Backend::ensureCoreWorker() {
     proc->setProcessEnvironment(coreEnv());
     m_coreWorker = proc;
     m_workerStdoutBuf.clear();
+    m_workerStderrBuf.clear();
 
     connect(proc, &QProcess::readyReadStandardOutput, this, &Backend::onCoreWorkerReadyRead);
+    connect(proc, &QProcess::readyReadStandardError, this, [this, proc] {
+        if (proc != m_coreWorker)
+            return;
+        m_workerStderrBuf.append(proc->readAllStandardError());
+        constexpr qsizetype kMaxStderrTail = 16 * 1024;
+        if (m_workerStderrBuf.size() > kMaxStderrTail)
+            m_workerStderrBuf.remove(0, m_workerStderrBuf.size() - kMaxStderrTail);
+    });
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
         if (proc != m_coreWorker)
             return;
@@ -2420,10 +2439,19 @@ bool Backend::ensureCoreWorker() {
         proc->deleteLater();
         failPendingCoreReqs(err);
     });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc != m_doctorProc)
+            return;
+        m_doctorRows.append(QVariantMap{{"status", "fail"}, {"text", proc->errorString()}});
+        m_doctorProc = nullptr;
+        emit doctorChanged();
+        proc->deleteLater();
+    });
     connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
         if (proc == m_coreWorker) {
             onCoreWorkerReadyRead();
-            const QString err = QString::fromUtf8(proc->readAllStandardError().trimmed());
+            m_workerStderrBuf.append(proc->readAllStandardError());
+            const QString err = QString::fromUtf8(m_workerStderrBuf.trimmed());
             m_coreWorker = nullptr;
             failPendingCoreReqs(err.isEmpty() ? tr("Core worker exited unexpectedly.") : err);
         }
@@ -2448,16 +2476,42 @@ void Backend::stopCoreWorker() {
     }
     proc->deleteLater();
     m_workerStdoutBuf.clear();
+    m_workerStderrBuf.clear();
     m_pendingCoreReqs.clear();
+    m_pendingCoreDeadlines.clear();
+    m_coreWatchdogTimer.stop();
 }
 
 void Backend::failPendingCoreReqs(const QString &reason) {
     const auto pending = std::move(m_pendingCoreReqs);
     m_pendingCoreReqs.clear();
+    m_pendingCoreDeadlines.clear();
+    m_coreWatchdogTimer.stop();
     for (auto it = pending.begin(); it != pending.end(); ++it) {
         if (it.value())
             it.value()({}, false, reason);
     }
+}
+
+void Backend::checkCoreWorkerTimeouts() {
+    if (m_pendingCoreReqs.isEmpty()) {
+        m_coreWatchdogTimer.stop();
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<int> expired;
+    for (auto it = m_pendingCoreDeadlines.constBegin(); it != m_pendingCoreDeadlines.constEnd(); ++it) {
+        if (now >= it.value())
+            expired.append(it.key());
+    }
+    for (int id : expired) {
+        m_pendingCoreDeadlines.remove(id);
+        JsonCallback cb = m_pendingCoreReqs.take(id);
+        if (cb)
+            cb({}, false, tr("Core request timed out."));
+    }
+    if (m_pendingCoreReqs.isEmpty())
+        m_coreWatchdogTimer.stop();
 }
 
 void Backend::onCoreWorkerReadyRead() {
@@ -2485,6 +2539,9 @@ void Backend::onCoreWorkerReadyRead() {
             continue;
         JsonCallback cb = std::move(it.value());
         m_pendingCoreReqs.erase(it);
+        m_pendingCoreDeadlines.remove(id);
+        if (m_pendingCoreReqs.isEmpty())
+            m_coreWatchdogTimer.stop();
         if (cb) {
             const bool ok = resp.value("ok").toBool();
             const QJsonObject data = resp.value("data").toObject();
@@ -2516,8 +2573,21 @@ void Backend::runCoreJsonWithStdin(const QStringList &args, const QString &stdin
         return;
     }
     const int id = m_nextCoreReqId++;
-    if (cb)
+    if (cb) {
+        const QString cmd = args.value(0);
+        const bool isLongOp = cmd.startsWith("catalog-") || cmd.startsWith("f95-")
+                              || cmd.startsWith("provider-") || cmd.startsWith("update-")
+                              || cmd.startsWith("saves-") || cmd.startsWith("library-")
+                              || cmd.startsWith("prefix-") || cmd.startsWith("tools-")
+                              || cmd.startsWith("unren-") || cmd.startsWith("rpgmaker-")
+                              || cmd == "scan-folder" || cmd == "apply-upgrade"
+                              || cmd == "gpus" || cmd == "icon";
+        const qint64 timeoutMs = isLongOp ? 300000 : 45000;
         m_pendingCoreReqs.insert(id, std::move(cb));
+        m_pendingCoreDeadlines.insert(id, QDateTime::currentMSecsSinceEpoch() + timeoutMs);
+        if (!m_coreWatchdogTimer.isActive())
+            m_coreWatchdogTimer.start();
+    }
 
     QJsonArray jargs;
     for (const QString &a : args)
@@ -3052,6 +3122,7 @@ void Backend::redetectSelected() {
             refreshSelectionUiAfterFailure();
             return;
         }
+        m_missingCache.remove(gid);
         syncGamesModel();
         rebuildSelectedGameCache(true);
         refreshSelectedToolsInternal(true);
@@ -3399,7 +3470,8 @@ void Backend::submitAddGame() {
     m_addBusy = true;
     m_addDraft.insert("error", "");
     emit addDraftChanged();
-    runCoreJson(args, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+    auto locker = std::make_shared<QEventLoopLocker>();
+    runCoreJson(args, [this, gid, locker](const QJsonObject &obj, bool ok, const QString &err) {
         m_addBusy = false;
         if (!ok || !obj.value("ok").toBool(true)) {
             const QString msg = obj.value("error").toString(err.isEmpty() ? tr("Could not update game.") : err);
@@ -3595,7 +3667,9 @@ int Backend::pruneRemovedGameFolders(bool silent) {
     QStringList candidates;
     for (auto it = m_games.constBegin(); it != m_games.constEnd(); ++it) {
         const QString gid = it.key();
-        if ((!m_runningGid.isEmpty() && gid == m_runningGid) || m_trashingGids.contains(gid))
+        if ((!m_runningGid.isEmpty() && gid == m_runningGid)
+            || (m_hasActiveUpdate && gid == m_activeUpdateJob.gid)
+            || m_trashingGids.contains(gid))
             continue;
         const QJsonObject g = it.value().toObject();
         if (isArchivedGame(g))
@@ -3636,7 +3710,9 @@ int Backend::pruneRemovedGameFolders(bool silent) {
     for (const QString &gid : std::as_const(candidates)) {
         if (!m_games.contains(gid))
             continue;
-        if ((!m_runningGid.isEmpty() && gid == m_runningGid) || m_trashingGids.contains(gid))
+        if ((!m_runningGid.isEmpty() && gid == m_runningGid)
+            || (m_hasActiveUpdate && gid == m_activeUpdateJob.gid)
+            || m_trashingGids.contains(gid))
             continue;
         const QJsonObject g = m_games.value(gid).toObject();
         if (isArchivedGame(g))
@@ -3691,9 +3767,12 @@ int Backend::pruneRemovedGameFolders(bool silent) {
         m_toolsCache.remove(gid);
         m_upscaleProfiles.remove(gid);
         m_missingCache.remove(gid);
+        removeDesktopShortcutQuiet(gid);
     }
-    for (const QString &gid : std::as_const(archivedGids))
+    for (const QString &gid : std::as_const(archivedGids)) {
         m_missingCache.remove(gid);
+        removeDesktopShortcutQuiet(gid);
+    }
     syncGamesModel();
     rebuildSelectedGameCache(true);
     ensureGameDirWatcherPaths();
@@ -4415,7 +4494,10 @@ void Backend::runNextScanUpgradeTask(const QList<QStringList> &tasks, int idx, i
 
     const QStringList args = tasks.at(idx);
     const bool isUpgrade = (args.value(0) == "apply-upgrade");
-    runCoreJson(args, [this, tasks, idx, upgradedCount, savesCopied, trashedCount, warnings, lastGid, isUpgrade, args](
+    std::shared_ptr<QEventLoopLocker> locker;
+    if (isUpgrade)
+        locker = std::make_shared<QEventLoopLocker>();
+    runCoreJson(args, [this, tasks, idx, upgradedCount, savesCopied, trashedCount, warnings, lastGid, isUpgrade, args, locker](
                           const QJsonObject &obj, bool ok, const QString &err) {
         int nextUp = upgradedCount;
         int nextSaves = savesCopied;
@@ -4991,6 +5073,14 @@ void Backend::runDoctor(bool liveTest) {
     m_doctorProc = proc;
     emit doctorChanged();
 
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (proc != m_doctorProc)
+            return;
+        m_doctorRows.append(QVariantMap{{"status", "fail"}, {"text", proc->errorString()}});
+        m_doctorProc = nullptr;
+        emit doctorChanged();
+        proc->deleteLater();
+    });
     connect(proc, &QProcess::finished, this, [this, proc](int, QProcess::ExitStatus) {
         const QString out = QString::fromUtf8(proc->readAllStandardOutput());
         for (const QString &raw : out.split('\n')) {
@@ -5766,13 +5856,19 @@ void Backend::linkFolderToSelected() {
             if (updateFields(updates)) {
                 m_missingCache.remove(gid);
                 fetchMissingIcons();
-                runCoreJson({"catalog-detect-local", gid}, [this, gid](const QJsonObject &, bool ok, const QString &) {
-                    if (ok) {
-                        refetchGamesFromDisk();
-                        refreshGamesDiskSnapshot();
-                        syncGamesModel();
-                        rebuildSelectedGameCache(true);
-                    }
+                runCoreJson({"catalog-detect-local", "--gid", gid}, [this, gid](const QJsonObject &det, bool ok, const QString &) {
+                    if (!ok || !m_games.contains(gid))
+                        return;
+                    const QJsonObject curCat = m_games.value(gid).toObject().value("catalog").toObject();
+                    QVariantMap patch;
+                    const QString ver = det.value("detected_version").toString().trimmed();
+                    if (!ver.isEmpty() && curCat.value("installed_version").toString().trimmed().isEmpty())
+                        patch.insert("installed_version", ver);
+                    const QString dev = det.value("developer").toString().trimmed();
+                    if (!dev.isEmpty() && curCat.value("developer").toString().trimmed().isEmpty())
+                        patch.insert("developer", dev);
+                    if (!patch.isEmpty())
+                        updateCatalogFieldsForGid(gid, patch);
                 });
                 showToast(tr("Linked folder and restored game."));
             }
@@ -6274,6 +6370,9 @@ void Backend::applyCatalogMetadata(const QVariantMap &candidate, const QVariantM
             for (int i = 0; i < sources.size(); ++i) {
                 const QJsonObject s = sources.at(i).toObject();
                 if (s.value("provider").toString() == prov && s.value("id").toString() == cleanId) {
+                    const QJsonObject existingExtra = s.value("extra").toObject();
+                    if (!existingExtra.isEmpty())
+                        srcObj.insert("extra", existingExtra);
                     sources.replace(i, srcObj);
                     replaced = true;
                     break;
@@ -7162,6 +7261,13 @@ void Backend::refreshCascadeDownloads() {
 
     auto *proc = new QProcess(this);
     m_cascadeProc = proc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, mergeWithDownloads](QProcess::ProcessError) {
+        if (proc != m_cascadeProc)
+            return;
+        m_cascadeProc = nullptr;
+        proc->deleteLater();
+        mergeWithDownloads({}, true);
+    });
     connect(proc, &QProcess::finished, this, [this, proc, mergeWithDownloads](int exitCode, QProcess::ExitStatus) {
         const QByteArray out = proc->readAllStandardOutput();
         m_cascadeProc = nullptr;
@@ -7325,7 +7431,12 @@ void Backend::pumpUpdateQueue() {
     auto *proc = new QProcess(this);
     proc->setProcessEnvironment(coreEnv());
     proc->setWorkingDirectory(m_repoRoot);
+    proc->setChildProcessModifier([]() { ::setsid(); });
     m_updateProc = proc;
+    m_updateStdoutBuf.clear();
+    m_updateStderrBuf.clear();
+    m_updateKillTimer.stop();
+    m_updateLocker = std::make_unique<QEventLoopLocker>();
 
     auto consumeLines = [this, proc]() {
         m_updateStdoutBuf.append(proc->readAllStandardOutput());
@@ -7371,10 +7482,41 @@ void Backend::pumpUpdateQueue() {
     };
 
     connect(proc, &QProcess::readyReadStandardOutput, this, consumeLines);
+    connect(proc, &QProcess::readyReadStandardError, this, [this, proc] {
+        if (proc != m_updateProc)
+            return;
+        m_updateStderrBuf.append(proc->readAllStandardError());
+        constexpr qsizetype kMaxStderrTail = 16 * 1024;
+        if (m_updateStderrBuf.size() > kMaxStderrTail)
+            m_updateStderrBuf.remove(0, m_updateStderrBuf.size() - kMaxStderrTail);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, gid](QProcess::ProcessError err) {
+        if (proc != m_updateProc)
+            return;
+        if (err != QProcess::FailedToStart)
+            return;
+        const QString errMsg = proc->errorString().isEmpty() ? tr("Update failed to start.") : proc->errorString();
+        m_updateKillTimer.stop();
+        m_updateProc = nullptr;
+        m_updateLocker.reset();
+        m_hasActiveUpdate = false;
+        proc->deleteLater();
+        m_gameUpdateResults.insert(gid, QVariantMap{
+            {"ok", false},
+            {"phase", QStringLiteral("error")},
+            {"error", errMsg},
+        });
+        rebuildUpdateJobsState();
+        showToast(errMsg, true);
+        pumpUpdateQueue();
+    });
     connect(proc, &QProcess::finished, this, [this, proc, gid, consumeLines](int exitCode, QProcess::ExitStatus) {
         consumeLines();
-        const QString errTail = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+        m_updateKillTimer.stop();
+        m_updateStderrBuf.append(proc->readAllStandardError());
+        const QString errTail = QString::fromUtf8(m_updateStderrBuf.trimmed());
         m_updateProc = nullptr;
+        m_updateLocker.reset();
         proc->deleteLater();
         const QString capturedErr = m_activeUpdateProgress.value("error").toString();
         const QVariantMap doneRes = m_activeUpdateProgress.value("result").toMap();
@@ -7440,7 +7582,8 @@ void Backend::cancelGameUpdate(const QString &gidArg) {
     }
     if (!m_updateProc)
         return;
-    m_updateProc->terminate();
+    killProcessGroup(m_updateProc, SIGTERM);
+    m_updateKillTimer.start();
     m_activeUpdateProgress.insert("statusMessage", tr("Canceling…"));
     rebuildUpdateJobsState();
 }
@@ -7664,12 +7807,14 @@ void Backend::refreshSaves() {
     if (m_selectedGid.isEmpty() || m_demoMode)
         return;
     const QString gid = m_selectedGid;
-    m_savesBusy = true;
+    m_savesBusyGids.insert(gid);
     emit savesChanged();
     runCoreJson({"saves-inspect", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
-        if (m_selectedGid != gid)
+        m_savesBusyGids.remove(gid);
+        if (m_selectedGid != gid) {
+            emit savesChanged();
             return;
-        m_savesBusy = false;
+        }
         if (ok)
             m_savesState = obj.toVariantMap();
         else
@@ -7705,18 +7850,18 @@ void Backend::clearCustomSavePath() {
 }
 
 void Backend::createSaveSnapshot(const QString &label) {
-    if (m_selectedGid.isEmpty() || m_savesBusy)
+    if (m_selectedGid.isEmpty() || savesBusy())
         return;
     const QString gid = m_selectedGid;
-    m_savesBusy = true;
+    m_savesBusyGids.insert(gid);
     emit savesChanged();
     QStringList args{"saves-snapshot", "--gid", gid};
     if (!label.trimmed().isEmpty())
         args << "--label" << label.trimmed();
     runCoreJson(args, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        m_savesBusyGids.remove(gid);
         if (m_selectedGid != gid)
             return;
-        m_savesBusy = false;
         emit savesChanged();
         if (!ok || !obj.value("ok").toBool()) {
             const QString msg = obj.value("error").toString(err);
@@ -7729,16 +7874,17 @@ void Backend::createSaveSnapshot(const QString &label) {
 }
 
 void Backend::restoreSaveSnapshot(const QString &snapshotId) {
-    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || m_savesBusy)
+    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || savesBusy())
         return;
     const QString gid = m_selectedGid;
-    m_savesBusy = true;
+    m_savesBusyGids.insert(gid);
     emit savesChanged();
+    auto locker = std::make_shared<QEventLoopLocker>();
     runCoreJson({"saves-restore", "--gid", gid, "--id", snapshotId.trimmed()},
-                [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+                [this, gid, locker](const QJsonObject &obj, bool ok, const QString &err) {
+                    m_savesBusyGids.remove(gid);
                     if (m_selectedGid != gid)
                         return;
-                    m_savesBusy = false;
                     emit savesChanged();
                     if (!ok || !obj.value("ok").toBool()) {
                         const QString msg = obj.value("error").toString(err);
@@ -7751,16 +7897,16 @@ void Backend::restoreSaveSnapshot(const QString &snapshotId) {
 }
 
 void Backend::deleteSaveSnapshot(const QString &snapshotId) {
-    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || m_savesBusy)
+    if (m_selectedGid.isEmpty() || snapshotId.trimmed().isEmpty() || savesBusy())
         return;
     const QString gid = m_selectedGid;
-    m_savesBusy = true;
+    m_savesBusyGids.insert(gid);
     emit savesChanged();
     runCoreJson({"saves-delete", "--gid", gid, "--id", snapshotId.trimmed()},
                 [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+                    m_savesBusyGids.remove(gid);
                     if (m_selectedGid != gid)
                         return;
-                    m_savesBusy = false;
                     emit savesChanged();
                     if (!ok || !obj.value("ok").toBool()) {
                         const QString msg = obj.value("error").toString(err);
@@ -7778,12 +7924,12 @@ void Backend::refreshPrefixInfo() {
     const QString gid = m_selectedGid;
     if (m_games.value(gid).toObject().value("runner").toString("proton") != "proton")
         return;
-    m_prefixBusy = true;
+    m_prefixBusyGids.insert(gid);
     emit prefixChanged();
     runCoreJson({"prefix-info", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &) {
+        m_prefixBusyGids.remove(gid);
         if (m_selectedGid != gid)
             return;
-        m_prefixBusy = false;
         if (ok)
             m_prefixInfo = obj.toVariantMap();
         emit prefixChanged();
@@ -7896,12 +8042,12 @@ void Backend::resetIsolatedPrefix() {
     if (m_selectedGid.isEmpty() || m_prefixToolProc || m_prefixCmdResolving)
         return;
     const QString gid = m_selectedGid;
-    m_prefixBusy = true;
+    m_prefixBusyGids.insert(gid);
     emit prefixChanged();
     runCoreJson({"prefix-reset", "--gid", gid}, [this, gid](const QJsonObject &obj, bool ok, const QString &err) {
+        m_prefixBusyGids.remove(gid);
         if (m_selectedGid != gid)
             return;
-        m_prefixBusy = false;
         emit prefixChanged();
         if (!ok || !obj.value("ok").toBool()) {
             const QString msg = obj.value("error").toString(err);
@@ -8007,8 +8153,9 @@ void Backend::applyImportLibrary(const QString &mode) {
     const QString effMode = (mode == "replace") ? QStringLiteral("replace") : QStringLiteral("merge");
     m_portableBusy = true;
     emit portableChanged();
+    auto locker = std::make_shared<QEventLoopLocker>();
     runCoreJson({"library-import", "--input", path, "--mode", effMode},
-                [this](const QJsonObject &obj, bool ok, const QString &err) {
+                [this, locker](const QJsonObject &obj, bool ok, const QString &err) {
                     m_portableBusy = false;
                     m_importPreview.clear();
                     emit portableChanged();

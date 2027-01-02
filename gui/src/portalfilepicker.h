@@ -39,4 +39,5 @@ private:
     QString m_requestPath;
     Callback m_callback;
     int m_tokenCounter = 0;
+    quint64 m_requestSeq = 0;
 };

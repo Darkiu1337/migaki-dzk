@@ -113,7 +113,7 @@ User configuration & cache follow XDG paths (`core/paths.py`):
    - Runner tools (`core/tools_rpgmaker.py`, `core/tools_renpy.py`)
 3. **Launch Pipeline (`scripts/`)**:
    - **Normal launch (no upscale)**: `proton-migaki.sh` / `rpgmaker-migaki.sh` / `native-migaki.sh` sets up locale, GPU/DXVK/Zink, and `vkBasalt` (unless `shaders` is off or A/B unfiltered mode is requested).
-   - **2x Upscale enabled**: `core/commands.py` wraps the inner runner in `scripts/gamescope-migaki.sh`, passing `--prefer-vk-device <vendor:device>`, `-r <display_hz>`, `-w/-h` (game render size), `-W/-H` (output size), `-F <cunny|fsr|nis|...>`, and `--reshade-effect` when shaders are also enabled (avoiding double-filtering with `vkBasalt`).
+   - **2x Upscale enabled**: `core/commands.py` wraps the inner runner in `scripts/gamescope-migaki.sh`, passing `--prefer-vk-device <vendor:device>`, `-r <display_hz>`, `-w/-h` (game render size), `-W/-H` (output size), and `-F <cunny|fsrcnnx|anime4k-3d|artcnn|fsr|nis|...>`. When shaders are also enabled, `--restore` keeps `vkBasalt` active at render resolution before gamescope's 2x `-F` upscale (it does **not** use `--reshade-effect`).
 
 ---
 

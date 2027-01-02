@@ -337,9 +337,9 @@ private:
     bool m_activeHex = false;
     bool m_activeSigned = true;
     std::shared_ptr<const std::vector<mem::ScanHit>> m_hits;
-    std::vector<mem::RegionSnapshot> m_snapshots;
+    std::shared_ptr<const std::vector<mem::RegionSnapshot>> m_snapshots;
     std::shared_ptr<const std::vector<mem::ScanHit>> m_undoHits;
-    std::vector<mem::RegionSnapshot> m_undoSnapshots;
+    std::shared_ptr<const std::vector<mem::RegionSnapshot>> m_undoSnapshots;
     bool m_undoSnapshotActive = false;
     int m_undoStringMatchLen = 0;
     mem::ValueType m_undoType = mem::ValueType::Int32;

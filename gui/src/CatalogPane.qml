@@ -126,10 +126,35 @@ Item {
         }
     }
 
+    function flushDrafts() {
+        if (pane.loadingFields || !pane.notesGid)
+            return
+        if (notesTimer.running)
+            flushNotes()
+        const syn = pane.synopsisDraft
+        if (syn !== String(pane.cat.synopsis || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "synopsis", syn)
+        const iv = pane.instVerDraft.trim()
+        if (iv !== String(pane.cat.installed_version || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "installed_version", iv)
+        const lv = pane.latVerDraft.trim()
+        if (lv !== String(pane.cat.latest_version || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "latest_version", lv)
+        const dv = pane.devDraft.trim()
+        if (dv !== String(pane.cat.developer || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "developer", dv)
+        const rd = pane.relDateDraft.trim()
+        if (rd !== String(pane.cat.release_date || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "release_date", rd)
+        const ud = pane.updDateDraft.trim()
+        if (ud !== String(pane.cat.updated_date || ""))
+            backend.updateCatalogFieldForGid(pane.notesGid, "updated_date", ud)
+    }
+
     onCurGameChanged: {
         const nextGid = curGame.gid || ""
-        if (nextGid !== notesGid && notesTimer.running)
-            flushNotes()
+        if (nextGid !== notesGid)
+            flushDrafts()
         if (!pane.visible) {
             draftsDirty = true
             return
@@ -762,8 +787,8 @@ Item {
                                     onTextEdited: pane.instVerDraft = text
                                     onEditingFinished: {
                                         const v = pane.instVerDraft.trim()
-                                        if (v !== (pane.cat.installed_version || ""))
-                                            backend.updateCatalogField("installed_version", v)
+                                        if (pane.notesGid && v !== (pane.cat.installed_version || ""))
+                                            backend.updateCatalogFieldForGid(pane.notesGid, "installed_version", v)
                                     }
                                 }
                             }
@@ -782,8 +807,8 @@ Item {
                                     onTextEdited: pane.latVerDraft = text
                                     onEditingFinished: {
                                         const v = pane.latVerDraft.trim()
-                                        if (v !== (pane.cat.latest_version || ""))
-                                            backend.updateCatalogField("latest_version", v)
+                                        if (pane.notesGid && v !== (pane.cat.latest_version || ""))
+                                            backend.updateCatalogFieldForGid(pane.notesGid, "latest_version", v)
                                     }
                                 }
                             }
@@ -874,8 +899,8 @@ Item {
                                     onTextEdited: pane.devDraft = text
                                     onEditingFinished: {
                                         const v = pane.devDraft.trim()
-                                        if (v !== (pane.cat.developer || ""))
-                                            backend.updateCatalogField("developer", v)
+                                        if (pane.notesGid && v !== (pane.cat.developer || ""))
+                                            backend.updateCatalogFieldForGid(pane.notesGid, "developer", v)
                                     }
                                 }
                             }
@@ -902,8 +927,8 @@ Item {
                                         onTextEdited: pane.relDateDraft = text
                                         onEditingFinished: {
                                             const v = pane.relDateDraft.trim()
-                                            if (v !== (pane.cat.release_date || ""))
-                                                backend.updateCatalogField("release_date", v)
+                                            if (pane.notesGid && v !== (pane.cat.release_date || ""))
+                                                backend.updateCatalogFieldForGid(pane.notesGid, "release_date", v)
                                         }
                                     }
                                 }
@@ -922,8 +947,8 @@ Item {
                                         onTextEdited: pane.updDateDraft = text
                                         onEditingFinished: {
                                             const v = pane.updDateDraft.trim()
-                                            if (v !== (pane.cat.updated_date || ""))
-                                                backend.updateCatalogField("updated_date", v)
+                                            if (pane.notesGid && v !== (pane.cat.updated_date || ""))
+                                                backend.updateCatalogFieldForGid(pane.notesGid, "updated_date", v)
                                         }
                                     }
                                 }

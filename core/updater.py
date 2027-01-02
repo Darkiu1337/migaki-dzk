@@ -491,7 +491,7 @@ def install_game_update(
 
     if old_folder and os.path.isdir(old_folder):
         try:
-            strays = process.find_strays(gid)
+            strays = process.find_strays(process.stray_token(game))
             if strays:
                 return {"ok": False, "error": "Close the running game before updating."}
         except Exception:
@@ -624,6 +624,16 @@ def install_game_update(
                 remove_old_folder_flag=False,
             )
             if not up_res.get("ok"):
+                # Roll back the same-folder swap so the original folder is never
+                # left stranded as .migaki-old-*.
+                rollback_staging = f"{old_folder}.migaki-rollback-{token}"
+                try:
+                    os.rename(candidate_dest, rollback_staging)
+                    os.rename(temp_old, old_folder)
+                except OSError:
+                    pass
+                else:
+                    shutil.rmtree(rollback_staging, ignore_errors=True)
                 return up_res
 
             if remove_old:
@@ -660,6 +670,16 @@ def install_game_update(
                 remove_old_folder_flag=remove_old,
             )
             if not up_res.get("ok"):
+                # Roll back the same-folder swap so the original folder is never
+                # left stranded as .migaki-old-*.
+                rollback_staging = f"{old_folder}.migaki-rollback-{token}"
+                try:
+                    os.rename(candidate_dest, rollback_staging)
+                    os.rename(temp_old, old_folder)
+                except OSError:
+                    pass
+                else:
+                    shutil.rmtree(rollback_staging, ignore_errors=True)
                 return up_res
             saves_copied = int(up_res.get("saves_copied") or 0)
             saves_backup_dir = str(up_res.get("saves_backup_dir") or "")

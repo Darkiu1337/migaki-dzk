@@ -181,9 +181,9 @@ public:
     bool batchMode() const { return m_batchMode; }
     int batchSelectedCount() const { return m_batchSelectedGids.size(); }
     QVariantMap savesState() const { return m_savesState; }
-    bool savesBusy() const { return m_savesBusy; }
+    bool savesBusy() const { return m_savesBusyGids.contains(m_selectedGid); }
     QVariantMap prefixInfo() const { return m_prefixInfo; }
-    bool prefixBusy() const { return m_prefixBusy; }
+    bool prefixBusy() const { return m_prefixBusyGids.contains(m_selectedGid); }
     bool prefixToolRunning() const { return m_prefixCmdResolving || m_prefixToolProc != nullptr; }
     QString prefixToolLog() const { return m_prefixToolLog; }
     bool portableBusy() const { return m_portableBusy; }
@@ -486,6 +486,7 @@ private:
     void stopCoreWorker();
     void onCoreWorkerReadyRead();
     void failPendingCoreReqs(const QString &reason);
+    void checkCoreWorkerTimeouts();
     void runCoreJson(const QStringList &args, JsonCallback cb);
     void runCoreJsonWithStdin(const QStringList &args, const QString &stdinData, JsonCallback cb);
     void probeSystemAsync();
@@ -550,8 +551,11 @@ private:
 
     QProcess *m_coreWorker = nullptr;
     QByteArray m_workerStdoutBuf;
+    QByteArray m_workerStderrBuf;
     int m_nextCoreReqId = 1;
     QHash<int, JsonCallback> m_pendingCoreReqs;
+    QHash<int, qint64> m_pendingCoreDeadlines;
+    QTimer m_coreWatchdogTimer;
 
     QString m_selectedGid;
     QVariantMap m_selectedTools;
@@ -591,9 +595,9 @@ private:
     bool m_batchMode = false;
     QSet<QString> m_batchSelectedGids;
     QVariantMap m_savesState;
-    bool m_savesBusy = false;
+    QSet<QString> m_savesBusyGids;
     QVariantMap m_prefixInfo;
-    bool m_prefixBusy = false;
+    QSet<QString> m_prefixBusyGids;
     bool m_prefixCmdResolving = false;
     QProcess *m_prefixToolProc = nullptr;
     QString m_prefixToolLog;
@@ -676,6 +680,9 @@ private:
     QProcess *m_updateProc = nullptr;
     QProcess *m_cascadeProc = nullptr;
     QByteArray m_updateStdoutBuf;
+    QByteArray m_updateStderrBuf;
+    std::unique_ptr<QEventLoopLocker> m_updateLocker;
+    QTimer m_updateKillTimer;
 
     QVariantMap m_activePrompt;
     QString m_pendingKind;

@@ -135,6 +135,10 @@ _EXE_SLUG="$(printf '%s' "$_EXE_SLUG" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z
 
 # Prefix: explicit flag > config > mode default (shared keeps one for all).
 _CFG_PREFIX="$(ak_config_get prefix "")"
+case "$_CFG_PREFIX" in
+  "~") _CFG_PREFIX="$HOME" ;;
+  "~/"*) _CFG_PREFIX="$HOME/${_CFG_PREFIX#\~/}" ;;
+esac
 if [ -n "$PREFIX_FLAG" ]; then
   PREFIX="$PREFIX_FLAG"
 elif [ -n "$_CFG_PREFIX" ]; then
@@ -246,8 +250,8 @@ if [ "$FPS" = "vsync" ]; then
     _dxvk_opts+=("dxgi.syncInterval = 1" "d3d9.presentInterval = 1")
     export __GL_SYNC_TO_VBLANK=1
     export vblank_mode=3
+    [ "$HUD" = "1" ] && _mh_fps="vsync"
   fi
-  [ "$HUD" = "1" ] && _mh_fps="vsync"
 elif [ "$FPS" != "off" ]; then
   [[ "$FPS" =~ ^[1-9][0-9]*$ ]] || ak_die "--fps needs a positive number, vsync, or off"
   if [ "$FPS_METHOD" = "late" ] || [ "$FPS_METHOD" = "early" ]; then

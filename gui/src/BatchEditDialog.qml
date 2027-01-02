@@ -82,7 +82,7 @@ Dialog {
         archiveSelected = false
         errorText = ""
         batchStatusCombo.currentIndex = statusIndex("backlog")
-        batchVariantCombo.currentIndex = variantIndex("L")
+        batchVariantCombo.currentIndex = Qt.binding(function() { return dlg.variantIndex(dlg.variantVal) })
         batchFpsCombo.currentIndex = fpsIndex("off")
     }
 

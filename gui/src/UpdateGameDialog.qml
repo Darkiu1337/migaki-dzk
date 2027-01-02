@@ -162,6 +162,7 @@ Dialog {
         urlDraft = ""
         installDirDraft = ""
         lastSyncedInstallDir = ""
+        lastSyncedGid = ""
         passwordDraft = ""
         versionDraft = ""
         browserHint = ""

@@ -235,24 +235,76 @@ def monitor_size():
     return res
 
 
+def _refresh_from_drm() -> int:
+    for d in sorted(glob.glob("/sys/class/drm/card*-*")):
+        try:
+            with open(os.path.join(d, "status"), encoding="utf-8") as f:
+                if f.read().strip() != "connected":
+                    continue
+            en = os.path.join(d, "enabled")
+            if os.path.isfile(en):
+                with open(en, encoding="utf-8") as f:
+                    if f.read().strip() != "enabled":
+                        continue
+            # Check CRTC mode if exposed by sysfs, otherwise skip (DRM modes omits Hz).
+            for cand in ("mode", "modes"):
+                p = os.path.join(d, cand)
+                if not os.path.isfile(p):
+                    continue
+                with open(p, encoding="utf-8") as f:
+                    line = f.readline().strip()
+                m = re.search(r"@(\d+(?:\.\d+)?)", line)
+                if m:
+                    hz = int(round(float(m.group(1))))
+                    if hz >= 30:
+                        return hz
+        except (OSError, ValueError):
+            continue
+    return 0
+
+
+def _refresh_from_xrandr() -> int:
+    if not os.environ.get("DISPLAY") or not shutil.which("xrandr"):
+        return 0
+    try:
+        out = subprocess.check_output(
+            ["xrandr", "--current"], stderr=subprocess.DEVNULL, text=True, timeout=2
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    fallback = 0
+    for line in out.splitlines():
+        if "*" not in line:
+            continue
+        m = re.search(r"(\d+(?:\.\d+)?)\*", line)
+        if not m:
+            continue
+        hz = int(round(float(m.group(1))))
+        if hz >= 30:
+            if "primary" in line:
+                return hz
+            if not fallback:
+                fallback = hz
+    return fallback
+
+
 def monitor_refresh() -> int:
     """Focused monitor refresh rate in Hz (rounded int), or 0 when unavailable."""
     monitors = _hyprland_monitors()
-    if not monitors:
-        return 0
-    for focused_only in (True, False):
-        for mon in monitors:
-            if not isinstance(mon, dict):
-                continue
-            if focused_only and not mon.get("focused"):
-                continue
-            try:
-                hz = int(round(float(mon.get("refreshRate", 0))))
-            except (TypeError, ValueError):
-                hz = 0
-            if hz >= 30:
-                return hz
-    return 0
+    if monitors:
+        for focused_only in (True, False):
+            for mon in monitors:
+                if not isinstance(mon, dict):
+                    continue
+                if focused_only and not mon.get("focused"):
+                    continue
+                try:
+                    hz = int(round(float(mon.get("refreshRate", 0))))
+                except (TypeError, ValueError):
+                    hz = 0
+                if hz >= 30:
+                    return hz
+    return _refresh_from_drm() or _refresh_from_xrandr()
 
 
 def default_render(mon=None):
@@ -561,6 +613,7 @@ def note(gid, input=None, cnn=None, out=None, render=None, output=None):
         entry["output"] = out
     if render is not None:
         entry["render"] = render
+        entry["render_set"] = True
     if output is not None:
         entry["output"] = output
     entry["filter"] = prof["filter"]

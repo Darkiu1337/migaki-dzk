@@ -267,6 +267,7 @@ void RpgEditorServer::stop() {
     m_token.clear();
     if (m_server.isListening())
         m_server.close();
+    clearClientState();
     emit connectionChanged();
 }
 
@@ -418,8 +419,13 @@ void RpgEditorServer::onReadyRead() {
         if (!m_client)
             return;
     }
-    if (m_recvBuf.size() > kMaxFrameBytes + 14) {
-        rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
+    constexpr qsizetype kMaxRecvBufBytes = 8 * 1024 * 1024;
+    if (m_recvBuf.size() > kMaxRecvBufBytes) {
+        m_recvBuf.clear();
+        QByteArray closePayload(2, '\0');
+        closePayload[0] = static_cast<char>(0x03);
+        closePayload[1] = static_cast<char>(0xF1); // 1009 Message Too Big
+        rejectCurrentLater(m_client, encodeTextFrame(closePayload, 0x8));
         return;
     }
     drainFrames();
@@ -532,10 +538,13 @@ void RpgEditorServer::drainFrames() {
             pos += 8;
         }
 
-        // Reject oversized frames before allocating/buffering them.
+        // Reject oversized frames with RFC 6455 Close status 1009 (Message Too Big).
         if (payloadLen > static_cast<quint64>(kMaxFrameBytes)) {
             m_recvBuf.clear();
-            rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
+            QByteArray closePayload(2, '\0');
+            closePayload[0] = static_cast<char>(0x03);
+            closePayload[1] = static_cast<char>(0xF1);
+            rejectCurrentLater(m_client, encodeTextFrame(closePayload, 0x8));
             return;
         }
 
@@ -581,7 +590,10 @@ void RpgEditorServer::drainFrames() {
         }
         if (m_fragBuf.size() > kMaxFrameBytes) {
             m_recvBuf.clear();
-            rejectCurrentLater(m_client, "HTTP/1.1 413 Payload Too Large\r\n\r\n");
+            QByteArray closePayload(2, '\0');
+            closePayload[0] = static_cast<char>(0x03);
+            closePayload[1] = static_cast<char>(0xF1);
+            rejectCurrentLater(m_client, encodeTextFrame(closePayload, 0x8));
             return;
         }
 
@@ -856,11 +868,12 @@ void RpgEditorServer::loadDemoState() {
 void RpgEditorServer::handleDemoAction(const QString &action, const QVariantMap &payload) {
     if (action == "set_cheat") {
         m_cheats.insert(payload.value("key").toString(), payload.value("value"));
-        emit snapshotChanged();
+        emit cheatsChanged();
     } else if (action == "win_battle" || action == "lose_battle" || action == "escape_battle") {
         m_inBattle = false;
         m_enemies.clear();
         emit snapshotChanged();
+        emit enemiesChanged();
     } else if (action == "add_gold") {
         m_gold = std::max(0, m_gold + payload.value("delta").toInt());
         emit snapshotChanged();

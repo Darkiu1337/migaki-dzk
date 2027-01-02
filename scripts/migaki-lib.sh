@@ -806,10 +806,12 @@ ak_template_patch() {
   if [ ! -f "$MIGAKI_TEMPLATE_BACKUP" ]; then
     cp "$tpl" "$MIGAKI_TEMPLATE_BACKUP"
   fi
-  python3 - "$tpl" <<'EOF'
+  python3 - "$tpl" "$MIGAKI_TEMPLATE_BACKUP" <<'EOF'
 import json, os, sys
-p = sys.argv[1]
-d = json.load(open(p))
+p, backup_p = sys.argv[1], sys.argv[2]
+src = backup_p if os.path.isfile(backup_p) else p
+with open(src, encoding="utf-8") as f:
+    d = json.load(f)
 # Decouple WebGL (native ANGLE GL, avoids DmaBufImageSiblingVkLinux failures on
 # 3D/MZ3D/Babylon.js titles) from Chromium's presentation swapchain (Vulkan
 # compositor when shaders are enabled so vkBasalt hooks cleanly).
@@ -872,10 +874,12 @@ ak_mangohud_env() {
     return 0
   fi
   local cfg=""
-  if [ "$fps" = "vsync" ]; then
+  if [ "$fps" = "vsync" ] && [ "$present_mode" != "immediate" ]; then
     cfg="vsync=3,gl_vsync=1"
     export __GL_SYNC_TO_VBLANK=1
     export vblank_mode=3
+  elif [ "$fps" = "vsync" ]; then
+    :
   elif [ "$fps" != "off" ]; then
     [[ "$fps" =~ ^[1-9][0-9]*$ ]] || ak_die "--fps needs a positive number, vsync, or off"
     cfg="fps_limit=$fps"

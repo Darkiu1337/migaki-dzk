@@ -39,17 +39,6 @@ def _load_doc() -> dict:
     return clean
 
 
-def _save_doc(doc: dict) -> None:
-    p = _auth_path()
-    store.save_json(p, doc, backup=False)
-    try:
-        os.chmod(p, 0o600)
-    except OSError:
-        pass
-    with _DOC_CACHE_LOCK:
-        _DOC_CACHE.pop(p, None)
-
-
 def _sanitize_cookie(raw: str) -> str:
     s = str(raw or "").strip()
     if "\r" in s or "\n" in s or "\x00" in s:
@@ -81,9 +70,20 @@ def set_provider_cookie(provider: str, cookie: str) -> dict:
     clean = _sanitize_cookie(cookie)
     if not clean:
         return clear_provider_cookie(key)
-    doc = dict(_load_doc())
-    doc[key] = {"cookie": clean}
-    _save_doc(doc)
+    p = _auth_path()
+
+    def _apply(doc):
+        if not isinstance(doc, dict):
+            doc = {}
+        doc[key] = {"cookie": clean}
+
+    store.mutate_json(p, _apply, {}, backup=False)
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    with _DOC_CACHE_LOCK:
+        _DOC_CACHE.pop(p, None)
     return {"ok": True, "provider": key, "configured": True}
 
 
@@ -94,25 +94,29 @@ def clear_provider_cookie(provider: str) -> dict:
     p = _auth_path()
     with _DOC_CACHE_LOCK:
         _DOC_CACHE.pop(p, None)
-    data, err, _bak = store.read_json_state(p, {})
-    if err is not None:
-        if os.path.exists(p):
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
-        return {"ok": True, "provider": key, "configured": False}
-    doc = data if isinstance(data, dict) else {}
-    if key in doc:
-        doc.pop(key, None)
-        if doc:
-            _save_doc(doc)
-        else:
+    with store.file_lock(p):
+        data, err, _bak = store.read_json_state(p, {})
+        if err is not None:
             if os.path.exists(p):
                 try:
                     os.unlink(p)
                 except OSError:
-                    _save_doc({})
+                    pass
+            return {"ok": True, "provider": key, "configured": False}
+        doc = dict(data) if isinstance(data, dict) else {}
+        if key in doc:
+            doc.pop(key, None)
+            if doc:
+                store._write_json_locked(p, doc, backup=False)
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass
+            elif os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    store._write_json_locked(p, {}, backup=False)
     return {"ok": True, "provider": key, "configured": False}
 
 

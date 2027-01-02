@@ -1664,7 +1664,9 @@ private slots:
             ws.write(frame);
             ws.flush();
             QTRY_VERIFY_WITH_TIMEOUT(ws.bytesAvailable() > 0, 2000);
-            QVERIFY2(ws.readAll().contains("413 Payload Too Large"), "expected 413");
+            const QByteArray closeFrame = ws.readAll();
+            const QByteArray expectedClose1009("\x88\x02\x03\xF1", 4);
+            QVERIFY2(closeFrame.startsWith(expectedClose1009), "expected RFC 6455 Close frame 1009");
             ws.close();
             QTRY_VERIFY_WITH_TIMEOUT(!server.connected(), 2000);
         }

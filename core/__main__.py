@@ -287,11 +287,12 @@ def _gpus(args):
         cached, stale = system.gpu_cache(fingerprint=fp)
         if cached and not stale:
             gpus = cached
+        elif cached:
+            # Return stale cache immediately without waking sleeping GPUs.
+            gpus = cached
         else:
-            details = system.list_gpu_details()
-            gpus = ["auto (discrete GPU preferred)"] + [g["name"] for g in details]
-            if len(gpus) > 1:
-                system.save_gpu_cache(gpus, fp, details=details)
+            # Non-waking DRM sysfs summary when cache is cold and --refresh wasn't requested.
+            gpus = ["auto (discrete GPU preferred)"]
     else:
         details = system.list_gpu_details()
         gpus = ["auto (discrete GPU preferred)"] + [g["name"] for g in details]
@@ -559,6 +560,7 @@ _NET_SUBCOMMANDS = frozenset({
     "catalog-auto-enrich",
     "provider-auth-test",
     "f95-downloads",
+    "update-install",
 })
 
 
@@ -1103,7 +1105,8 @@ def _update_install(args):
 
     prev_term = None
     prev_int = None
-    if stream:
+    install_signals = stream and threading.current_thread() is threading.main_thread()
+    if install_signals:
         prev_term = signal.signal(signal.SIGTERM, _on_term)
         prev_int = signal.signal(signal.SIGINT, _on_term)
 
@@ -1127,7 +1130,7 @@ def _update_install(args):
             cancel_event=cancel_evt,
         )
     finally:
-        if stream:
+        if install_signals:
             if prev_term is not None:
                 signal.signal(signal.SIGTERM, prev_term)
             if prev_int is not None:
@@ -1149,12 +1152,20 @@ def _worker(_args):
     """
     parser = build_parser()
     out_lock = threading.Lock()
+    # Duplicate fd 1 for the NDJSON protocol and redirect fd 1 / sys.stdout to
+    # stderr so accidental print() calls or child-process output can never
+    # corrupt protocol frames.
+    rpc_fd = os.dup(1)
+    rpc_out = os.fdopen(rpc_fd, "w", encoding="utf-8")
+    os.dup2(2, 1)
+    orig_stdout = sys.stdout
+    sys.stdout = sys.stderr
 
     def _emit(payload: dict) -> None:
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         with out_lock:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            rpc_out.write(line)
+            rpc_out.flush()
 
     def _handle(req_id, argv: list[str], stdin_data: str | None = None) -> None:
         _TLS.capture = []
@@ -1180,38 +1191,45 @@ def _worker(_args):
             _TLS.stdin_data = None
 
     import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as local_pool, \
-         concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool, \
-         concurrent.futures.ThreadPoolExecutor(max_workers=2) as icon_pool:
-        futures: set[concurrent.futures.Future] = set()
-        for raw_line in sys.stdin:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                req = json.loads(line)
-            except ValueError:
-                continue
-            req_id = req.get("id")
-            argv = req.get("args")
-            if not isinstance(argv, list):
-                _emit({"id": req_id, "ok": False, "data": {}, "error": "missing args"})
-                continue
-            str_argv = [str(a) for a in argv]
-            stdin_data = req.get("stdin")
-            if stdin_data is not None:
-                stdin_data = str(stdin_data)
-            cmd = str_argv[0] if str_argv else ""
-            if cmd == "icon":
-                pool = icon_pool
-            elif cmd in _NET_SUBCOMMANDS:
-                pool = net_pool
-            else:
-                pool = local_pool
-            fut = pool.submit(_handle, req_id, str_argv, stdin_data)
-            futures.add(fut)
-            futures = {f for f in futures if not f.done()}
-        concurrent.futures.wait(futures)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as local_pool, \
+             concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool, \
+             concurrent.futures.ThreadPoolExecutor(max_workers=2) as icon_pool:
+            futures: set[concurrent.futures.Future] = set()
+            for raw_line in sys.stdin:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    req = json.loads(line)
+                except ValueError:
+                    continue
+                req_id = req.get("id")
+                argv = req.get("args")
+                if not isinstance(argv, list):
+                    _emit({"id": req_id, "ok": False, "data": {}, "error": "missing args"})
+                    continue
+                str_argv = [str(a) for a in argv]
+                stdin_data = req.get("stdin")
+                if stdin_data is not None:
+                    stdin_data = str(stdin_data)
+                cmd = str_argv[0] if str_argv else ""
+                if cmd == "icon":
+                    pool = icon_pool
+                elif cmd in _NET_SUBCOMMANDS:
+                    pool = net_pool
+                else:
+                    pool = local_pool
+                fut = pool.submit(_handle, req_id, str_argv, stdin_data)
+                futures.add(fut)
+                futures = {f for f in futures if not f.done()}
+            concurrent.futures.wait(futures)
+    finally:
+        sys.stdout = orig_stdout
+        try:
+            rpc_out.close()
+        except OSError:
+            pass
     return 0
 
 

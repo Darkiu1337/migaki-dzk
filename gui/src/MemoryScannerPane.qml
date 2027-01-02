@@ -72,7 +72,7 @@ Item {
 
     function openProcessPicker() {
         if (mem)
-            mem.refreshProcesses()
+            mem.refreshProcessesAsync()
         const src = (mem && mem.processes) ? mem.processes : []
         let hasGame = false
         for (let i = 0; i < src.length; ++i) {

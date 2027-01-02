@@ -12,6 +12,8 @@ Dialog {
     height: Math.min(Overlay.overlay ? Overlay.overlay.height - 40 : 600, 600)
     padding: 18
     property bool rightToLeft: false
+    LayoutMirroring.enabled: rightToLeft
+    LayoutMirroring.childrenInherit: true
 
     property string queryText: ""
     property bool useVndb: true
@@ -155,7 +157,7 @@ Dialog {
                     required property var modelData
                     required property int index
                     readonly property bool picked: index === searchDialog.selectedIndex
-                    width: ListView.view.width - 6
+                    width: ListView.view ? ListView.view.width - 6 : 0
                     implicitHeight: resRow.implicitHeight + 14
                     radius: theme.controlRadius
                     color: picked

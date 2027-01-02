@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 
 from . import library, paths, system, upscale
@@ -181,10 +182,14 @@ def build_command(game, gid=None):
             argv.append("--")
             argv.extend(launch_args)
     elif runner == "rpgmaker":
+        inner_gpu = gpu_icd(gpu)
+        if inner_gpu == "auto" and game.get("upscale") == "1":
+            resolved_pci = system.gpu_pci_id(gpu)
+            inner_gpu = system.gpu_vendor_for_pci(resolved_pci) or "auto"
         argv = [
             os.path.join(paths.SCRIPTS_DIR, "rpgmaker-migaki.sh"),
             "--variant", variant,
-            "--gpu", gpu_icd(gpu),
+            "--gpu", inner_gpu,
             "--fps", fps,
         ]
         if fps_method in ("late", "early"):
@@ -194,11 +199,15 @@ def build_command(game, gid=None):
         argv += hud_args(game)
         argv += ["--gamepath", path]
     elif runner == "native":
+        inner_gpu = gpu_icd(gpu)
+        if inner_gpu == "auto" and game.get("upscale") == "1":
+            resolved_pci = system.gpu_pci_id(gpu)
+            inner_gpu = system.gpu_vendor_for_pci(resolved_pci) or "auto"
         argv = [
             os.path.join(paths.SCRIPTS_DIR, "native-migaki.sh"),
             "--variant", variant,
             "--gl", gl_mode if gl_mode in ("zink", "auto") else "zink",
-            "--gpu", gpu_icd(gpu),
+            "--gpu", inner_gpu,
             "--fps", fps,
         ]
         if fps_method in ("late", "early"):
@@ -222,33 +231,45 @@ def _with_upscale(game, gid, argv):
     """Wrap a runner argv in `scripts/gamescope-migaki.sh` when upscale=1."""
     if game.get("upscale") != "1":
         return argv
-    if gid and os.access(paths.GAMESCOPE_BIN, os.X_OK):
-        wrapper = [
-            os.path.join(paths.SCRIPTS_DIR, "gamescope-migaki.sh"),
-            "--filter", upscale.filter_for(gid),
-            "--gameid", gid,
-        ]
-        # Let vkBasalt shaders stack with gamescope 2x upscale when shaders are on.
-        if not filter_disabled(game):
-            wrapper.append("--restore")
-        # Pass the chosen GPU's PCI vendor:device ID so gamescope composites on
-        # the same GPU the game renders on instead of a hardcoded PCI ID.
-        gpu = game.get("gpu", "")
-        pci_id = system.gpu_pci_id(gpu)
-        if pci_id:
-            wrapper += ["--vk-device", pci_id]
-        # Optional per-game gamescope arguments (space separated), e.g.
-        # `--force-grab-cursor` for titles that need pointer confinement.
-        gs_args = (game.get("gamescope_args") or "").strip()
-        if gs_args:
-            wrapper += ["--gs-args", gs_args]
-        wrapper.append("--")
-        return wrapper + argv
-    print(
-        "warning: upscale requested but gamescope is not installed — launching without the upscaler",
-        file=sys.stderr,
-    )
-    return argv
+    gs_bin = os.environ.get("MIGAKI_GAMESCOPE") or paths.GAMESCOPE_BIN
+    if not os.access(gs_bin, os.X_OK):
+        print(
+            "warning: upscale requested but gamescope is not installed — launching without the upscaler",
+            file=sys.stderr,
+        )
+        return argv
+    if not gid:
+        return argv
+    wrapper = [
+        os.path.join(paths.SCRIPTS_DIR, "gamescope-migaki.sh"),
+        "--filter", upscale.filter_for(gid),
+        "--gameid", gid,
+    ]
+    # Let vkBasalt shaders stack with gamescope 2x upscale when shaders are on.
+    if not filter_disabled(game):
+        wrapper.append("--restore")
+    # Pass the chosen GPU's PCI vendor:device ID so gamescope composites on
+    # the same GPU the game renders on instead of a hardcoded PCI ID.
+    gpu = game.get("gpu", "")
+    pci_id = system.gpu_pci_id(gpu)
+    if pci_id:
+        wrapper += ["--vk-device", pci_id]
+    # Optional per-game gamescope arguments, preserving shell quoting and
+    # rejecting bare `--` separators.
+    gs_args = (game.get("gamescope_args") or "").strip()
+    if gs_args:
+        try:
+            tokens = shlex.split(gs_args)
+        except ValueError:
+            tokens = gs_args.split()
+        clean_tokens = [tok for tok in tokens if tok and tok != "--"]
+        if any(any(ch.isspace() for ch in tok) for tok in clean_tokens):
+            for tok in clean_tokens:
+                wrapper += ["--gs-arg", tok]
+        elif clean_tokens:
+            wrapper += ["--gs-args", " ".join(clean_tokens)]
+    wrapper.append("--")
+    return wrapper + argv
 
 
 def filter_disabled(game):

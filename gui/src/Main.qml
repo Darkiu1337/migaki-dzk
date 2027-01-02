@@ -2474,7 +2474,7 @@ ApplicationWindow {
 
                                             Connections {
                                                 target: backend
-                                                function onSelectedGidChanged() {
+                                                function onSelectionChanged() {
                                                     perfGrid.customFpsEditing = false
                                                 }
                                             }

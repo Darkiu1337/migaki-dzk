@@ -531,7 +531,11 @@ ColumnLayout {
                             implicitHeight: 32
                             placeholderText: qsTr("e.g. custom_text=VN, round_corners=6")
                             text: (root.game && root.game.hud_extra) ? root.game.hud_extra : ""
-                            onEditingFinished: backend.updateField("hud_extra", text.trim())
+                            onEditingFinished: {
+                                if (!root.canCommitOverrides())
+                                    return
+                                backend.updateField("hud_extra", text.trim())
+                            }
                         }
                     }
 

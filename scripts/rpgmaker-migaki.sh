@@ -340,6 +340,7 @@ RPG_BIN="$(ak_rpgmaker_bin)" || ak_die "rpgmaker-linux not found (run ./install.
 # Clear any stale gamescope helper left behind by a crashed run.
 rpg_clean_autoload
 if [ "$ENGINE" != "rpgmaker-mv" ]; then
+  ak_template_restore
   EXE_CANDIDATE="$(find "$GAMEPATH" -maxdepth 1 -iname 'Game.exe' | head -n 1)"
   ak_log "not an MV/MZ (Chromium) game: vkBasalt filtering is not possible here."
   ak_log "(if you picked a www/ subfolder, try its parent folder instead.)"

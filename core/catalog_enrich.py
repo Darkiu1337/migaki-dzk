@@ -368,6 +368,10 @@ def _upsert_source(sources: list, hit: dict) -> list[dict]:
     prov = str(hit.get("provider") or "manual").strip().lower()
     src_id = _clean_ctrl(hit.get("id") or "")
     url = _clean_ctrl(hit.get("url") or "")
+    extra = dict(hit.get("extra")) if isinstance(hit.get("extra"), dict) else {}
+    cover_url = _clean_ctrl(hit.get("cover_url") or "")
+    if cover_url:
+        extra["cover_url"] = cover_url
     entry = {
         "provider": prov,
         "id": src_id,
@@ -376,12 +380,15 @@ def _upsert_source(sources: list, hit: dict) -> list[dict]:
         "version": _clean_ctrl(hit.get("version") or ""),
         "dev_status": str(hit.get("dev_status") or "unknown").strip() or "unknown",
         "synced_at": _clean_ctrl(hit.get("synced_at") or _utc_now_iso()),
-        "extra": hit.get("extra") if isinstance(hit.get("extra"), dict) else {},
+        "extra": extra,
     }
     for i, existing in enumerate(out):
         if existing.get("provider") == prov and (
             (src_id and existing.get("id") == src_id) or (url and existing.get("url") == url)
         ):
+            merged_extra = dict(existing.get("extra")) if isinstance(existing.get("extra"), dict) else {}
+            merged_extra.update(extra)
+            entry["extra"] = merged_extra
             out[i] = entry
             return out
     out.append(entry)
@@ -454,23 +461,24 @@ def apply_enrichment(
             existing_tags = list(cat.get("tags") or [])
             cat["tags"] = existing_tags + [_clean_ctrl(t) for t in match["tags"] if _clean_ctrl(t)]
 
-        cat["sources"] = _upsert_source(cat.get("sources") or [], match)
+        # Icon policy: genuine local icon always wins — including a previously cached local icon.
+        cover_url = str(match.get("cover_url") or "").strip()
+        prev_sources = cat.get("sources") or []
+        same_source_cover = bool(cover_url) and any(
+            isinstance(s, dict)
+            and str(s.get("provider") or "").lower() == str(match.get("provider") or "").lower()
+            and str(s.get("id") or "") == str(match.get("id") or "")
+            and str((s.get("extra") or {}).get("cover_url") or "").strip() == cover_url
+            for s in prev_sources
+        )
+        cat["sources"] = _upsert_source(prev_sources, match)
 
         if not str(cat.get("added_at") or "").strip():
             cat["added_at"] = now_iso
 
-        # Icon policy: genuine local icon always wins — including a previously cached local icon.
-        cover_url = str(match.get("cover_url") or "").strip()
         local_cover_path = ""
         if cover_url and not dry_run:
             existing_cover = str(cat.get("cover") or "").strip()
-            same_source_cover = any(
-                isinstance(s, dict)
-                and str(s.get("provider") or "").lower() == str(match.get("provider") or "").lower()
-                and str(s.get("id") or "") == str(match.get("id") or "")
-                and str(s.get("cover_url") or "").strip() == cover_url
-                for s in (cat.get("sources") or [])
-            )
             if existing_cover and same_source_cover and os.path.isfile(existing_cover):
                 local_cover_path = existing_cover
                 summary["cover_saved"] = True

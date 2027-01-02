@@ -890,6 +890,27 @@ class FolderScanTests(unittest.TestCase):
             self.assertEqual(data["games"]["mixed-test"]["observed_input"], "1280x720")
             self.assertEqual(data["games"]["mixed-test"]["observed_cnn"], "2560x1440")
 
+    def test_upscale_note_render_sets_render_set_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            up_path = Path(tmp) / "upscale.json"
+            with mock.patch.object(upscale.paths, "UPSCALE_JSON", str(up_path)), \
+                 mock.patch.object(store.paths, "GAMES_JSON", str(Path(tmp) / "games.json")), \
+                 mock.patch.object(upscale, "monitor_size", return_value=(1920, 1080)):
+                upscale.note("my-game", render="1024x576")
+                saved = json.loads(up_path.read_text(encoding="utf-8"))["games"]["my-game"]
+                self.assertEqual(saved["render"], "1024x576")
+                self.assertTrue(saved["render_set"])
+                self.assertEqual(upscale.profile("my-game")["render"], "1024x576")
+
+    def test_gpu_pci_id_auto_prefers_boot_vga_zero_amd_dgpu(self):
+        from core import system
+        fake_entries = [("intel", "8086:9bc4", 1), ("amd", "1002:73ff", 0)]
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(system.paths, "GPU_CACHE", str(Path(tmp) / "missing.json")), \
+             mock.patch.object(system, "_drm_pci_entries", return_value=fake_entries):
+            self.assertEqual(system.gpu_pci_id("auto (discrete GPU preferred)"), "1002:73ff")
+            self.assertEqual(system.gpu_vendor_for_pci("1002:73ff"), "amd")
+
 
 if __name__ == "__main__":
     unittest.main()

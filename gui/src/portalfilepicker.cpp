@@ -111,6 +111,7 @@ void PortalFilePicker::openChooser(const QString &method, const QString &title,
                                    const QStringList &patterns, Callback onPicked) {
     if (m_callback)
         finish({});
+    const quint64 reqSeq = ++m_requestSeq;
     m_callback = std::move(onPicked);
 
     auto bus = QDBusConnection::sessionBus();
@@ -159,8 +160,10 @@ void PortalFilePicker::openChooser(const QString &method, const QString &title,
     msg.setArguments({QString(), title, options});
     QDBusPendingCall call = bus.asyncCall(msg);
     auto *watcher = new QDBusPendingCallWatcher(call, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher] {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, reqSeq] {
         watcher->deleteLater();
+        if (reqSeq != m_requestSeq)
+            return;
         QDBusPendingReply<QDBusObjectPath> reply = *watcher;
         if (reply.isError()) {
             finish({});
@@ -202,6 +205,7 @@ void PortalFilePicker::disconnectRequest() {
 }
 
 void PortalFilePicker::finish(const QString &path) {
+    ++m_requestSeq;
     disconnectRequest();
     auto cb = std::move(m_callback);
     m_callback = nullptr;

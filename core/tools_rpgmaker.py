@@ -1714,6 +1714,7 @@ def inspect_package_json(game_dir: str | Path) -> list[str]:
 def fix_package_json(
     game_dir: str | Path,
     backup_dir: str | Path | None = None,
+    game_id: str = "",
 ) -> dict:
     """Repair the root (and ``www/``) ``package.json`` and write the compat shim."""
     root = Path(game_dir)
@@ -1725,7 +1726,7 @@ def fix_package_json(
             "message": "Game folder does not exist.",
         }
 
-    slug = _game_key(root)
+    slug = _game_key(root, game_id)
     backups = _backups_root(backup_dir)
     root_pkg = root / "package.json"
     www_pkg = root / "www" / "package.json"
@@ -1904,7 +1905,7 @@ def _live_editor_token():
         return env
     path = os.environ.get(
         "MIGAKI_LIVE_EDITOR_TOKEN_FILE",
-        os.path.expanduser("~/.cache/migaki/live-editor.token"),
+        os.path.join(paths.CACHE_DIR, "live-editor.token"),
     )
     tok = _read_secure_token(path)
     if tok:
@@ -1926,13 +1927,13 @@ def _expected_plugin_bytes(plugin_key: str, *, include_user_lang: bool = True) -
         )
     if plugin_key == LIVE_EDITOR and include_user_lang:
         try:
-            cfg_data = json.loads(Path(paths.CONFIG_JSON).read_text(encoding="utf-8"))
+            cfg_data = _store.load_config()
             lang = str(cfg_data.get("language") or "en").strip()
             if lang in ("pt-BR", "pt"):
                 plugin_source = plugin_source.replace(
                     'var DEFAULT_LANG = "en";', 'var DEFAULT_LANG = "pt-BR";', 1
                 )
-        except (OSError, ValueError):
+        except Exception:
             pass
     return plugin_source.encode("utf-8")
 
@@ -1956,6 +1957,7 @@ def sync_installed_plugins(
     *,
     js_dir: Path | None = None,
     plugins_text: str | None = None,
+    include_user_lang: bool | None = None,
 ) -> list[str]:
     """Refresh any enabled Migaki-managed plugins whose on-disk copy is outdated.
 
@@ -1995,13 +1997,13 @@ def sync_installed_plugins(
 
     updated: list[str] = []
     plugin_updates: dict[str, dict] = {}
-    include_user_lang = backup_dir is None and state_path is None
+    eff_include_lang = True if include_user_lang is None else bool(include_user_lang)
 
     for key, spec in PLUGINS.items():
         if not status_map.get(spec.name, False):
             continue
         plugin_target = js_dir / "plugins" / spec.filename
-        expected_bytes = _expected_plugin_bytes(key, include_user_lang=include_user_lang)
+        expected_bytes = _expected_plugin_bytes(key, include_user_lang=eff_include_lang)
         expected_sha = _sha256_bytes(expected_bytes)
 
         manifest = existing_plugins.get(key) if isinstance(existing_plugins.get(key), dict) else {}
@@ -2059,6 +2061,7 @@ def _install_plugin(
     game_state: dict,
     slug: str,
     backup_dir: str | Path | None,
+    include_user_lang: bool | None = None,
 ) -> dict:
     spec = PLUGINS[plugin_key]
     plugins_js = js_dir / "plugins.js"
@@ -2091,7 +2094,8 @@ def _install_plugin(
     updated = register_plugin_in_text(updated, spec.name, spec.description)
     updated, disabled_incompatible = disable_incompatible_mz_plugins(js_dir, updated)
 
-    plugin_bytes = _expected_plugin_bytes(plugin_key, include_user_lang=(backup_dir is None))
+    eff_include_lang = True if include_user_lang is None else bool(include_user_lang)
+    plugin_bytes = _expected_plugin_bytes(plugin_key, include_user_lang=eff_include_lang)
     _atomic_write(plugin_target, plugin_bytes)
 
     updated_bytes = _encode_plugins(updated, encoding, has_bom)
@@ -2296,6 +2300,8 @@ def toggle_plugin(
     game_id: str = "",
     state_path: str | Path | None = None,
     backup_dir: str | Path | None = None,
+    *,
+    include_user_lang: bool | None = None,
 ) -> dict:
     """Enable or disable one managed plugin, returning a JSON-serialisable dict."""
     root = Path(game_dir)
@@ -2322,7 +2328,10 @@ def toggle_plugin(
     def _apply(state: dict) -> None:
         game_state = _state_game(state, slug)
         if enabled:
-            holder["result"] = _install_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
+            holder["result"] = _install_plugin(
+                root, js_dir, plugin_key, game_state, slug, backup_dir,
+                include_user_lang=include_user_lang,
+            )
         else:
             holder["result"] = _uninstall_plugin(root, js_dir, plugin_key, game_state, slug, backup_dir)
 
@@ -2342,7 +2351,7 @@ def apply_package_fixes(
     root = Path(game_dir)
     _store.ensure_object_state(str(_state_path(state_path)))
     backups = Path(backup_dir) if backup_dir is not None else Path(paths.BACKUPS_DIR)
-    result = fix_package_json(root, backup_dir=backups)
+    result = fix_package_json(root, backup_dir=backups, game_id=game_id)
     if result.get("ok"):
         slug = _game_key(root, game_id)
 

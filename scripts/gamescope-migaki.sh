@@ -69,6 +69,7 @@ PROBE=0
 GAMEID=""
 LOGFILE=""
 GSARGS=""
+GS_EXTRA_ARGS=()
 GSLIB="${MIGAKI_GAMESCOPE_LIB:-$HOME/.local/libxres/lib}"
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//; /^set -euo/d'; }
@@ -84,6 +85,7 @@ while [ $# -gt 0 ]; do
     --gameid)   GAMEID="${2:?--gameid needs an id}"; shift 2 ;;
     --log)      LOGFILE="${2:?--log needs a file}"; shift 2 ;;
     --gs-args)  GSARGS="${2:?--gs-args needs a value}"; shift 2 ;;
+    --gs-arg)   GS_EXTRA_ARGS+=("${2:?--gs-arg needs a value}"); shift 2 ;;
     --probe)    PROBE=1; shift ;;
     --vk-device) VKDEV="${2:?--vk-device needs an id}"; shift 2 ;;
     --backend)  BACKEND="${2:?--backend needs a value}"; shift 2 ;;
@@ -165,8 +167,9 @@ OW="${OUTPUT%x*}"; OH="${OUTPUT#*x}"
 # no game name and no game path. Export MIGAKI_GAMESCOPE_RENDER so runners like
 # rpgmaker-migaki.sh can open borderless at the exact virtual mode (no F4 needed).
 inner="$(mktemp -t migaki-gs-inner-XXXXXX.sh)"
+trap 'rm -f "$inner"' EXIT
 {
-  echo '#!/bin/sh'
+  echo '#!/bin/bash'
   echo "rm -f \"\$0\""
   printf 'export MIGAKI_GAMESCOPE_RENDER=%q\n' "${RW}x${RH}"
   printf 'exec'
@@ -193,16 +196,27 @@ else
 fi
 unset gs_libdir gs_root
 
-# Optional extra gamescope arguments, space separated (e.g. "-T /tmp/gs-stats").
+# Optional extra gamescope arguments. Reject bare `--` tokens so user args
+# cannot corrupt the separator before `"$inner"`.
 extra=()
 if [ -n "${MIGAKI_GAMESCOPE_ARGS:-}" ]; then
-  read -r -a extra <<< "$MIGAKI_GAMESCOPE_ARGS"
+  read -r -a _env_extra <<< "$MIGAKI_GAMESCOPE_ARGS"
+  for _tok in "${_env_extra[@]}"; do
+    [ "$_tok" = "--" ] || extra+=("$_tok")
+  done
+  unset _env_extra _tok
 fi
 if [ -n "$GSARGS" ]; then
   read -r -a gs_extra <<< "$GSARGS"
-  extra+=("${gs_extra[@]}")
-  unset gs_extra
+  for _tok in "${gs_extra[@]}"; do
+    [ "$_tok" = "--" ] || extra+=("$_tok")
+  done
+  unset gs_extra _tok
 fi
+for _tok in "${GS_EXTRA_ARGS[@]}"; do
+  [ "$_tok" = "--" ] || extra+=("$_tok")
+done
+unset _tok
 
 if [ -z "$REFRESH" ]; then
   REFRESH="$(env PYTHONPATH="$REPO" python3 -c \
@@ -287,11 +301,21 @@ if [ -n "$GAMEID" ]; then
       fi
     done < <(grep -a 'MIGAKI_UPSCALE input=' "$LOGFILE" || true)
   fi
+  # Only neural filters emit MIGAKI_UPSCALE telemetry; never wipe saved
+  # observations on non-neural filters (fsr/nis/anime4k/pixel/linear/nearest)
+  # or when gamescope exited with an error.
+  _is_neural=0
+  case "$FILTER" in
+    cunny|cunny-4x12|cunny-4x16|cunny-4x24|cunny-8x32| \
+    fsrcnnx-8|fsrcnnx-16|anime4k-3d|anime4k-3d-aa| \
+    artcnn-c4f16|artcnn-c4f16-ds|artcnn-c4f32-ds) _is_neural=1 ;;
+  esac
   if [ -n "$valid_in" ] && [ -n "$valid_cnn" ] && [ -n "$valid_out" ]; then
     core_cmd upscale-note --gid "$GAMEID" --input "$valid_in" --cnn "$valid_cnn" --out "$valid_out" || true
-  elif [ "$saw_any" -eq 0 ]; then
+  elif [ "$saw_any" -eq 0 ] && [ "$status" -eq 0 ] && [ "$_is_neural" -eq 1 ]; then
     core_cmd upscale-note --gid "$GAMEID" || true
   fi
+  unset _is_neural
 fi
 
 exit "$status"

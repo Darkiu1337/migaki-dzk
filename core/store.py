@@ -341,30 +341,6 @@ def mutate_config(mutator, *, backup: bool = True):
     return doc if isinstance(doc, dict) else {}
 
 
-def add_game(data):
-    holder = {}
-
-    def _add(games):
-        gid = unique_id(games, slugify(data.get("name", "")))
-        games[gid] = data
-        holder["gid"] = gid
-
-    mutate_games(_add)
-    return holder["gid"]
-
-
-def new_game(games, data):
-    """Atomically add *data* (kept for legacy callers; ignores stale snapshot)."""
-    return add_game(data)
-
-
-def update_game(games, gid, data):
-    def _update(items):
-        items[gid] = data
-
-    mutate_games(_update)
-
-
 def remove_game(gid):
     def _remove(games):
         games.pop(gid, None)

@@ -323,7 +323,6 @@ add_pip() { PIP_PKGS+=("$1"); }
 add_note() { NOTES+=("$1"); }
 
 DEPS="python3:python|python3|python3
-jq:jq|jq|jq
 git:git|git|git
 curl:curl|curl|curl
 tar:tar|tar|tar

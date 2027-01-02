@@ -95,7 +95,7 @@ if [ "$GLMODE" = "zink" ]; then
 fi
 if [ -n "$LANG_SET" ]; then
   export LANG="$LANG_SET"
-  if ! locale -a 2>/dev/null | grep -qi "^${LANG_SET%%.*}"; then
+  if ! ak_locale_available "$LANG_SET"; then
     ak_log "warning: locale $LANG_SET not generated on this system; if text looks wrong, add it to /etc/locale.gen and run: sudo locale-gen"
   fi
 fi

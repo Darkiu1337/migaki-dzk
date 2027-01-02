@@ -100,11 +100,10 @@ def create_desktop_entry(
     if icon_path and os.path.isfile(icon_path):
         resolved_icon = _escape_desktop_value(os.path.abspath(icon_path))
     else:
-        for ext in ("png", "jpg", "jpeg", "webp", "ico"):
-            cand = os.path.join(paths.ICON_CACHE, f"{library.sanitize_id(gid, 'game')}.{ext}")
-            if os.path.isfile(cand):
-                resolved_icon = _escape_desktop_value(cand)
-                break
+        from . import icons
+        hit = icons.cached_icon(gid)
+        if hit:
+            resolved_icon = _escape_desktop_value(os.path.abspath(hit))
 
     content = "\n".join([
         "[Desktop Entry]",

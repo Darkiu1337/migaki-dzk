@@ -321,7 +321,7 @@ void MemoryScanner::setRefreshActive(bool active) {
         if (m_attached)
             refreshLiveValues();
         else
-            refreshProcesses();
+            refreshProcessesAsync();
     }
 }
 
@@ -449,7 +449,7 @@ void MemoryScanner::setGameContext(const QString &gid, const QString &configDir,
         loadCurrentTable();
     }
     if (m_refreshActive)
-        refreshProcesses();
+        refreshProcessesAsync();
 }
 
 void MemoryScanner::setRunningGame(const QString &gid, qint64 gameRootPid,
@@ -461,7 +461,7 @@ void MemoryScanner::setRunningGame(const QString &gid, qint64 gameRootPid,
     m_runningGamePath = gamePath;
     m_runningRunner = runner;
     if (m_refreshActive)
-        refreshProcesses();
+        refreshProcessesAsync();
 }
 
 void MemoryScanner::onGameStopped() {
@@ -474,7 +474,7 @@ void MemoryScanner::onGameStopped() {
     if (m_attached)
         detach();
     if (m_refreshActive)
-        refreshProcesses();
+        refreshProcessesAsync();
 }
 
 QVariantMap MemoryScanner::suggestedProcess() const {
@@ -667,8 +667,11 @@ void MemoryScanner::detach() {
     m_modules.clear();
     m_modulesVariant.clear();
     m_accessError.clear();
+    const auto &rows = m_cheatTableModel->rows();
+    for (int i = 0; i < rows.size(); ++i)
+        m_cheatTableModel->updateDynamic(i, rows[i].entry.addressExpr, QStringLiteral("??"), false);
+    updateTimerState();
     emit processChanged();
-    refreshLiveValues();
 }
 
 void MemoryScanner::togglePause() {
@@ -820,14 +823,14 @@ void MemoryScanner::firstScan(const QVariantMap &optsMap) {
             }
             m_hasUndo = false;
             m_undoHits.reset();
-            m_undoSnapshots.clear();
+            m_undoSnapshots.reset();
 
             m_hasScan = true;
             m_scanProgress = 1.0;
             if (opts.mode == mem::ScanMode::UnknownInitial) {
                 m_snapshotActive = true;
                 m_hits.reset();
-                m_snapshots = std::move(res.snapshots);
+                m_snapshots = std::make_shared<const std::vector<mem::RegionSnapshot>>(std::move(res.snapshots));
                 m_totalHitCount = 0;
                 m_scanResultsModel->clear();
                 const quint64 mb = res.bytesScanned / (1024ULL * 1024ULL);
@@ -836,7 +839,7 @@ void MemoryScanner::firstScan(const QVariantMap &optsMap) {
                                    : tr("Snapshot ready (%1 MB). Change value and run Next Scan.").arg(mb);
             } else {
                 m_snapshotActive = false;
-                m_snapshots.clear();
+                m_snapshots.reset();
                 m_hits = std::make_shared<const std::vector<mem::ScanHit>>(std::move(res.hits));
                 m_stringMatchLen = res.stringMatchLen;
                 m_totalHitCount = static_cast<int>(m_hits->size());
@@ -885,8 +888,9 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
     emit scanStateChanged();
 
     static const std::vector<mem::ScanHit> kEmptyHits;
+    static const std::vector<mem::RegionSnapshot> kEmptySnaps;
     m_scanThread = std::thread([this, pid, opts, gen, fromSnapshot,
-                                hitsPtr = m_hits, snapsCopy = m_snapshots]() {
+                                hitsPtr = m_hits, snapsPtr = m_snapshots]() {
         auto lastEmit = std::chrono::steady_clock::time_point{};
         QString lastStatus;
         auto progressCb = [this, gen, lastEmit, lastStatus](double frac, const QString &st) mutable {
@@ -908,7 +912,7 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
         };
 
         mem::ScanResult result = fromSnapshot
-                                     ? mem::nextScanFromSnapshots(pid, snapsCopy, opts, m_scanCancel, progressCb)
+                                     ? mem::nextScanFromSnapshots(pid, snapsPtr ? *snapsPtr : kEmptySnaps, opts, m_scanCancel, progressCb)
                                      : mem::nextScanFromHits(pid, hitsPtr ? *hitsPtr : kEmptyHits, opts, m_scanCancel, progressCb);
 
         QMetaObject::invokeMethod(this, [this, gen, res = std::move(result)]() mutable {
@@ -928,7 +932,7 @@ void MemoryScanner::nextScan(const QVariantMap &optsMap) {
             }
             m_hasUndo = true;
             m_snapshotActive = false;
-            m_snapshots.clear();
+            m_snapshots.reset();
             m_hits = std::make_shared<const std::vector<mem::ScanHit>>(std::move(res.hits));
             if (res.stringMatchLen > 0)
                 m_stringMatchLen = res.stringMatchLen;
@@ -973,9 +977,9 @@ void MemoryScanner::resetScan() {
     m_scanProgress = 0.0;
     m_scanStatus.clear();
     m_hits.reset();
-    m_snapshots.clear();
+    m_snapshots.reset();
     m_undoHits.reset();
-    m_undoSnapshots.clear();
+    m_undoSnapshots.reset();
     m_scanResultsModel->clear();
     emit scanStateChanged();
 }
@@ -1029,6 +1033,7 @@ void MemoryScanner::addScanHitToTable(int row) {
     trRow.valid = true;
     m_cheatTableModel->appendRow(std::move(trRow));
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
 }
 
@@ -1071,6 +1076,7 @@ bool MemoryScanner::addManualEntry(const QVariantMap &entryMap) {
     row.entry = std::move(e);
     m_cheatTableModel->appendRow(std::move(row));
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     updateTimerState();
     return true;
@@ -1126,6 +1132,7 @@ bool MemoryScanner::updateTableEntry(int row, const QVariantMap &fields) {
     updated.entry = std::move(e);
     m_cheatTableModel->updateRow(row, updated);
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     updateTimerState();
     return true;
@@ -1185,6 +1192,7 @@ void MemoryScanner::setEntryFrozen(int row, bool frozen) {
         updated.entry.freezeValue = updated.value;
     m_cheatTableModel->updateRow(row, updated);
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     updateTimerState();
 }
@@ -1201,12 +1209,14 @@ void MemoryScanner::cycleFreezeMode(int row) {
     }
     m_cheatTableModel->updateRow(row, updated);
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
 }
 
 void MemoryScanner::removeTableEntry(int row) {
     m_cheatTableModel->removeRow(row);
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     updateTimerState();
 }
@@ -1214,6 +1224,7 @@ void MemoryScanner::removeTableEntry(int row) {
 void MemoryScanner::clearTable() {
     m_cheatTableModel->clear();
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     updateTimerState();
 }
@@ -1425,7 +1436,17 @@ void MemoryScanner::rescanPointers(const QString &newTargetAddr) {
     emit pointerStateChanged();
 
     m_pointerThread = std::thread([this, pid, existing, addr, mods, gen]() {
-        auto progressCb = [this, gen](double frac, const QString &st) {
+        auto lastEmit = std::chrono::steady_clock::time_point{};
+        QString lastStatus;
+        auto progressCb = [this, gen, lastEmit, lastStatus](double frac, const QString &st) mutable {
+            const auto now = std::chrono::steady_clock::now();
+            if (frac < 1.0 && st == lastStatus
+                && lastEmit.time_since_epoch().count() != 0
+                && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastEmit).count() < 40) {
+                return;
+            }
+            lastEmit = now;
+            lastStatus = st;
             QMetaObject::invokeMethod(this, [this, gen, frac, st]() {
                 if (gen != m_pointerGeneration || !m_pointerScanning)
                     return;
@@ -1686,6 +1707,7 @@ bool MemoryScanner::importTableFromFile(const QString &path) {
         m_cheatTableModel->appendRow(std::move(row));
     }
     saveCurrentTable();
+    updateTimerState();
     emit cheatTableChanged();
     if (skippedScripts > 0)
         emitToast(tr("Imported %1 entry(ies) (%2 Auto Assembler script(s) skipped).").arg(imported.size()).arg(skippedScripts));

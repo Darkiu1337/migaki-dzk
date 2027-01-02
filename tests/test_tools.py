@@ -115,7 +115,8 @@ class RpgMakerTests(TempDirTestCase):
 
         for key, spec in rpg_tools.PLUGINS.items():
             result = rpg_tools.toggle_plugin(
-                root, key, True, state_path=self.state_path, backup_dir=self.backup_dir
+                root, key, True, state_path=self.state_path, backup_dir=self.backup_dir,
+                include_user_lang=False,
             )
             self.assertTrue(result["ok"], result)
             self.assertTrue(result["active"])
@@ -209,7 +210,8 @@ class RpgMakerTests(TempDirTestCase):
         custom_path.write_text("// user custom script\n", encoding="utf-8")
 
         updated = rpg_tools.sync_installed_plugins(
-            root, state_path=self.state_path, backup_dir=self.backup_dir
+            root, state_path=self.state_path, backup_dir=self.backup_dir,
+            include_user_lang=False,
         )
         self.assertEqual(updated, ["live_editor"])
         self.assertEqual(
@@ -221,7 +223,8 @@ class RpgMakerTests(TempDirTestCase):
         # Second sync is a no-op because everything is already up to date.
         self.assertEqual(
             rpg_tools.sync_installed_plugins(
-                root, state_path=self.state_path, backup_dir=self.backup_dir
+                root, state_path=self.state_path, backup_dir=self.backup_dir,
+                include_user_lang=False,
             ),
             [],
         )
@@ -233,7 +236,8 @@ class RpgMakerTests(TempDirTestCase):
         )
         self.assertEqual(
             rpg_tools.sync_installed_plugins(
-                root, state_path=self.state_path, backup_dir=self.backup_dir
+                root, state_path=self.state_path, backup_dir=self.backup_dir,
+                include_user_lang=False,
             ),
             [],
         )

@@ -436,6 +436,64 @@ class HardeningAndCachingTests(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["size"], len(payload))
 
+    def test_same_folder_rollback_and_stray_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "cfg"
+            cfg_dir.mkdir()
+            games_json = cfg_dir / "games.json"
+            install_dir = Path(tmp) / "Games"
+            same_dir = install_dir / "ActualFolderName"
+            (same_dir / "www" / "js").mkdir(parents=True)
+            (same_dir / "www" / "index.html").write_text("<html></html>")
+            (same_dir / "www" / "js" / "rpg_core.js").write_text("OLD_MARKER")
+            archive = Path(tmp) / "ActualFolderName_v2.0.tar.gz"
+            stage = Path(tmp) / "src" / "ActualFolderName"
+            (stage / "www" / "js").mkdir(parents=True)
+            (stage / "www" / "index.html").write_text("<html></html>")
+            (stage / "www" / "js" / "rpg_core.js").write_text("NEW_MARKER")
+            with tarfile.open(archive, "w:gz") as tf:
+                tf.add(stage, arcname="ActualFolderName")
+
+            seen_tokens = []
+
+            def _fake_strays(tok):
+                seen_tokens.append(tok)
+                return []
+
+            env = {
+                "MIGAKI_GAMES_JSON": str(games_json),
+                "MIGAKI_CONFIG_JSON": str(cfg_dir / "config.json"),
+            }
+            with mock.patch.dict(os.environ, env, clear=False), \
+                 mock.patch.object(store.paths, "GAMES_JSON", str(games_json)), \
+                 mock.patch.object(store.paths, "CONFIG_JSON", str(cfg_dir / "config.json")), \
+                 mock.patch.object(updater.process, "find_strays", side_effect=_fake_strays), \
+                 mock.patch.object(updater.upgrade, "apply_upgrade", return_value={"ok": False, "error": "boom"}):
+                store.save_json(str(games_json), {
+                    "games": {
+                        "unrelated-gid": {
+                            "name": "Actual Folder",
+                            "runner": "rpgmaker",
+                            "path": str(same_dir),
+                            "catalog": {"installed_version": "1.0"},
+                        }
+                    }
+                })
+                res = updater.install_game_update(
+                    "unrelated-gid",
+                    install_dir=str(install_dir),
+                    archive_path=str(archive),
+                    new_version="2.0",
+                    migrate_saves=False,
+                    remove_old=True,
+                )
+            self.assertFalse(res["ok"])
+            self.assertEqual(seen_tokens, [str(same_dir)])
+            # Original folder must be rolled back intact after apply_upgrade failure.
+            self.assertTrue((same_dir / "www" / "js" / "rpg_core.js").is_file())
+            self.assertEqual((same_dir / "www" / "js" / "rpg_core.js").read_text(), "OLD_MARKER")
+            self.assertEqual([p for p in install_dir.iterdir() if ".migaki-" in p.name], [])
+
 
 if __name__ == "__main__":
     unittest.main()

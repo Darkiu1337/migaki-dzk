@@ -158,9 +158,13 @@ def list_gpus():
     return names
 
 
-def _drm_pci_ids_by_vendor() -> dict[str, list[str]]:
-    """Read `vendor:device` hex pairs from DRM sysfs (never wakes sleeping GPUs)."""
-    by_vendor: dict[str, list[str]] = {}
+def _drm_pci_entries() -> list[tuple[str, str, int]]:
+    """Read `(vendor_name, vendor:device, boot_vga)` from DRM sysfs (zero GPU wake).
+
+    `boot_vga` is `0` for discrete/non-boot GPUs, `1` for boot/integrated GPUs,
+    and `-1` when the kernel attribute is unavailable.
+    """
+    entries: list[tuple[str, str, int]] = []
     for d in sorted(glob.glob("/sys/class/drm/card*/device")):
         try:
             with open(os.path.join(d, "vendor"), encoding="utf-8") as f:
@@ -169,26 +173,45 @@ def _drm_pci_ids_by_vendor() -> dict[str, list[str]]:
                 dev_raw = f.read().strip().lower()
         except OSError:
             continue
+        boot_vga = -1
+        bv_path = os.path.join(d, "boot_vga")
+        if os.path.isfile(bv_path):
+            try:
+                with open(bv_path, encoding="utf-8") as f:
+                    boot_vga = int(f.read().strip())
+            except (OSError, ValueError):
+                boot_vga = -1
         vname = _PCI_VENDOR_NAMES.get(v_raw, "")
         vid = v_raw.removeprefix("0x").zfill(4)
         did = dev_raw.removeprefix("0x").zfill(4)
         if vname and vid and did:
-            by_vendor.setdefault(vname, []).append(f"{vid}:{did}")
+            entries.append((vname, f"{vid}:{did}", boot_vga))
+    return entries
+
+
+def _drm_pci_ids_by_vendor() -> dict[str, list[str]]:
+    """Read `vendor:device` hex pairs from DRM sysfs (never wakes sleeping GPUs)."""
+    by_vendor: dict[str, list[str]] = {}
+    for vname, pci_id, _boot_vga in _drm_pci_entries():
+        by_vendor.setdefault(vname, []).append(pci_id)
     return by_vendor
+
+
+def gpu_vendor_for_pci(pci_id: str) -> str:
+    """Return `'nvidia' | 'amd' | 'intel' | ''` for a `vendor:device` PCI hex pair."""
+    if not pci_id or ":" not in pci_id:
+        return ""
+    vid = "0x" + pci_id.split(":", 1)[0].strip().lower().removeprefix("0x").zfill(4)
+    return _PCI_VENDOR_NAMES.get(vid, "")
 
 
 def gpu_pci_id(gpu_name: str) -> str:
     """Resolve a Vulkan device display name (or `'auto...'`) to `vendor:device` hex.
 
     When `gpu_name` is empty or starts with `'auto'`, picks the discrete GPU
-    (preferring NVIDIA, then a cached `DISCRETE_GPU`, then the active output GPU)
-    so gamescope runs CuNNy on the dGPU instead of defaulting to an iGPU.
-
-    Never invokes `vulkaninfo` during UI interactions:
-      1. Cached `details` in `~/.cache/migaki/gpus.json`.
-      2. DRM sysfs `/sys/class/drm/card*/device/{vendor,device}` (0.2ms, zero wake).
-      3. Only as a last resort (multi-GPU same vendor, cold cache), probe once
-         via `vulkaninfo` and persist `details` into `gpus.json`.
+    (`DISCRETE_GPU` in cached details, or `boot_vga == 0` via DRM sysfs — NVIDIA
+    preferred on tie — then the active output GPU) so gamescope runs CuNNy on
+    the dGPU instead of defaulting to an iGPU. Never wakes sleeping GPUs.
     """
     is_auto = not gpu_name or gpu_name.startswith("auto")
     try:
@@ -206,9 +229,16 @@ def gpu_pci_id(gpu_name: str) -> str:
         if disc:
             nv = [g for g in disc if "nvidia" in g.get("name", "").lower()]
             return (nv or disc)[0]["pci_id"]
-        # Fall back to DRM sysfs without waking GPUs: NVIDIA dGPU first, then
-        # active display GPU when multiple adapters exist.
-        by_vendor = _drm_pci_ids_by_vendor()
+        # Fall back to DRM sysfs without waking GPUs: boot_vga == 0 (discrete)
+        # across all vendors (NVIDIA first on tie), then active display GPU.
+        entries = _drm_pci_entries()
+        drm_disc = [(v, pid) for v, pid, bv in entries if bv == 0]
+        if drm_disc:
+            nv_disc = [pid for v, pid in drm_disc if v == "nvidia"]
+            return (nv_disc or [pid for _, pid in drm_disc])[0]
+        by_vendor: dict[str, list[str]] = {}
+        for v, pid, _bv in entries:
+            by_vendor.setdefault(v, []).append(pid)
         if by_vendor.get("nvidia"):
             return by_vendor["nvidia"][0]
         if sum(len(v) for v in by_vendor.values()) > 1:
