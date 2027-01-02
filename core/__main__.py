@@ -582,6 +582,19 @@ _NET_SUBCOMMANDS = frozenset({
     "update-install",
 })
 
+_SERIAL_SUBCOMMANDS = frozenset({
+    "provider-auth-set",
+    "provider-auth-clear",
+    "provider-auth-status",
+    "add",
+    "remove",
+    "catalog-set",
+    "catalog-archive",
+    "catalog-promote-cover",
+    "upscale-set",
+    "upscale-note",
+})
+
 
 def _read_secret_stdin() -> str:
     cap = getattr(_TLS, "stdin_data", None)
@@ -1024,7 +1037,8 @@ def _worker(_args):
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as local_pool, \
              concurrent.futures.ThreadPoolExecutor(max_workers=3) as net_pool, \
-             concurrent.futures.ThreadPoolExecutor(max_workers=2) as icon_pool:
+             concurrent.futures.ThreadPoolExecutor(max_workers=2) as icon_pool, \
+             concurrent.futures.ThreadPoolExecutor(max_workers=1) as serial_pool:
             futures: set[concurrent.futures.Future] = set()
             for raw_line in sys.stdin:
                 line = raw_line.strip()
@@ -1048,6 +1062,8 @@ def _worker(_args):
                     pool = icon_pool
                 elif cmd in _NET_SUBCOMMANDS:
                     pool = net_pool
+                elif cmd in _SERIAL_SUBCOMMANDS:
+                    pool = serial_pool
                 else:
                     pool = local_pool
                 fut = pool.submit(_handle, req_id, str_argv, stdin_data)
