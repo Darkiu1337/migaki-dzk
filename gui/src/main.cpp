@@ -43,7 +43,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("migaki-gui");
     app.setApplicationDisplayName("Migaki");
-    app.setApplicationVersion("2.9.0");
+    app.setApplicationVersion("2.9.1");
     app.setDesktopFileName("migaki-gui");
     app.setWindowIcon(QIcon::fromTheme("migaki", QIcon(":/migaki.svg")));
 
