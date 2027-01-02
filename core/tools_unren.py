@@ -230,7 +230,7 @@ def _unpickle_index(raw: bytes) -> dict:
     return data
 
 
-def _read_rpa_index(rpa_path: Path) -> tuple[str, dict[str, list[tuple[int, int, bytes]]]]:
+def read_rpa_index(rpa_path: Path) -> tuple[str, dict[str, list[tuple[int, int, bytes]]]]:
     """Parse an RPA archive header and return ``(version, normalized_index)``."""
     with open(rpa_path, "rb") as handle:
         header = handle.readline(256)
@@ -327,7 +327,7 @@ def extract_rpa_archive(
     errors: list[str] = []
 
     try:
-        version, index = _read_rpa_index(src)
+        version, index = read_rpa_index(src)
     except Exception as exc:
         return {
             "ok": False,

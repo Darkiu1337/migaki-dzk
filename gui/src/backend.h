@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coreworker.h"
 #include "jsonstore.h"
 #include <QAbstractListModel>
 #include <QByteArray>
@@ -486,11 +487,7 @@ private:
     static QString localizedModeLabel(const QString &mode);
 
     QProcessEnvironment coreEnv() const;
-    bool ensureCoreWorker();
     void stopCoreWorker();
-    void onCoreWorkerReadyRead();
-    void failPendingCoreReqs(const QString &reason);
-    void checkCoreWorkerTimeouts();
     void runCoreJson(const QStringList &args, JsonCallback cb);
     void runCoreJsonWithStdin(const QStringList &args, const QString &stdinData, JsonCallback cb);
     void probeSystemAsync();
@@ -546,15 +543,7 @@ private:
     QVariantMap m_selectedGameCache;
     QHash<QString, QString> m_iconUrlCache;
     QHash<QString, QVariantMap> m_toolsCache;
-    QProcessEnvironment m_cachedCoreEnv;
-
-    QProcess *m_coreWorker = nullptr;
-    QByteArray m_workerStdoutBuf;
-    QByteArray m_workerStderrBuf;
-    int m_nextCoreReqId = 1;
-    QHash<int, JsonCallback> m_pendingCoreReqs;
-    QHash<int, qint64> m_pendingCoreDeadlines;
-    QTimer m_coreWatchdogTimer;
+    CoreWorker *m_worker = nullptr;
 
     QString m_selectedGid;
     QVariantMap m_selectedTools;

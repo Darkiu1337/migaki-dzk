@@ -42,10 +42,8 @@ ColumnLayout {
         const envVal = (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
         const argsVal = (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
         const gsVal = (root.game && root.game.gamescope_args) ? String(root.game.gamescope_args) : ""
-        if (protonLaunchEnvField) protonLaunchEnvField.text = envVal
-        if (protonLaunchArgsField) protonLaunchArgsField.text = argsVal
-        if (nativeLaunchEnvField) nativeLaunchEnvField.text = envVal
-        if (nativeLaunchArgsField) nativeLaunchArgsField.text = argsVal
+        void envVal
+        void argsVal
         if (gamescopeArgsField) gamescopeArgsField.text = gsVal
         syncingOverrides = false
     }
@@ -1350,106 +1348,11 @@ ColumnLayout {
             }
 
             // Per-game Environment Variables & Launch Arguments (E1)
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                spacing: 4
-                Label {
-                    text: qsTr("Environment Variables")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.preferredHeight: 58
-                    Layout.minimumHeight: 58
-                    Layout.maximumHeight: 58
-                    radius: theme.controlRadius
-                    color: theme.surfaceRecessed
-                    border.width: 1
-                    border.color: protonLaunchEnvField.activeFocus ? theme.accent : theme.borderStrong
-                    clip: true
-
-                    Flickable {
-                        anchors.fill: parent
-                        anchors.margins: 6
-                        contentWidth: width
-                        contentHeight: Math.max(height, protonLaunchEnvField.contentHeight)
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        Label {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            visible: protonLaunchEnvField.text.length === 0
-                            text: "KEY=VALUE"
-                            font.family: theme.monoFont
-                            font.pixelSize: theme.textSize - 2
-                            color: theme.muted
-                        }
-
-                        TextEdit {
-                            id: protonLaunchEnvField
-                            objectName: "protonLaunchEnvField"
-                            width: parent.width
-                            height: Math.max(parent.height, contentHeight)
-                            wrapMode: TextEdit.Wrap
-                            selectByMouse: true
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("Environment Variables")
-                            font.family: theme.monoFont
-                            font.pixelSize: theme.textSize - 2
-                            color: theme.foreground
-                            selectionColor: theme.accent
-                            selectedTextColor: theme.accentForeground
-                            text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
-                            onActiveFocusChanged: {
-                                if (!root.canCommitOverrides())
-                                    return
-                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
-                                    if (!backend.updateField("launch_env", text))
-                                        text = String((root.game && root.game.launch_env) || "")
-                                }
-                            }
-                        }
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Plain text; do not store secrets.")
-                    font.pixelSize: Math.max(10, theme.textSize - 3)
-                    color: theme.muted
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                Label {
-                    text: qsTr("Launch Arguments")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                AppTextField {
-                    id: protonLaunchArgsField
-                    objectName: "protonLaunchArgsField"
-                    Layout.fillWidth: true
-                    implicitHeight: 34
-                    font.family: theme.monoFont
-                    font.pixelSize: theme.textSize - 2
-                    accessibleLabel: qsTr("Launch Arguments")
-                    placeholderText: "-windowed --skip-intro"
-                    text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
-                    onEditingFinished: {
-                        if (!root.canCommitOverrides())
-                            return
-                        if (text !== String((root.game && root.game.launch_args) || "")) {
-                            if (!backend.updateField("launch_args", text))
-                                text = String((root.game && root.game.launch_args) || "")
-                        }
-                    }
-                }
+            LaunchOverridesSection {
+                game: root.game
+                canCommit: root.canCommitOverrides()
+                envFieldName: "protonLaunchEnvField"
+                argsFieldName: "protonLaunchArgsField"
             }
 
             GridLayout {
@@ -1568,106 +1471,11 @@ ColumnLayout {
                 }
             }
 
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                spacing: 4
-                Label {
-                    text: qsTr("Environment Variables")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    Layout.preferredHeight: 58
-                    Layout.minimumHeight: 58
-                    Layout.maximumHeight: 58
-                    radius: theme.controlRadius
-                    color: theme.surfaceRecessed
-                    border.width: 1
-                    border.color: nativeLaunchEnvField.activeFocus ? theme.accent : theme.borderStrong
-                    clip: true
-
-                    Flickable {
-                        anchors.fill: parent
-                        anchors.margins: 6
-                        contentWidth: width
-                        contentHeight: Math.max(height, nativeLaunchEnvField.contentHeight)
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        Label {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            visible: nativeLaunchEnvField.text.length === 0
-                            text: "KEY=VALUE"
-                            font.family: theme.monoFont
-                            font.pixelSize: theme.textSize - 2
-                            color: theme.muted
-                        }
-
-                        TextEdit {
-                            id: nativeLaunchEnvField
-                            objectName: "nativeLaunchEnvField"
-                            width: parent.width
-                            height: Math.max(parent.height, contentHeight)
-                            wrapMode: TextEdit.Wrap
-                            selectByMouse: true
-                            Accessible.role: Accessible.EditableText
-                            Accessible.name: qsTr("Environment Variables")
-                            font.family: theme.monoFont
-                            font.pixelSize: theme.textSize - 2
-                            color: theme.foreground
-                            selectionColor: theme.accent
-                            selectedTextColor: theme.accentForeground
-                            text: (root.game && root.game.launch_env) ? String(root.game.launch_env) : ""
-                            onActiveFocusChanged: {
-                                if (!root.canCommitOverrides())
-                                    return
-                                if (!activeFocus && text !== String((root.game && root.game.launch_env) || "")) {
-                                    if (!backend.updateField("launch_env", text))
-                                        text = String((root.game && root.game.launch_env) || "")
-                                }
-                            }
-                        }
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Plain text; do not store secrets.")
-                    font.pixelSize: Math.max(10, theme.textSize - 3)
-                    color: theme.muted
-                }
-            }
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 4
-                Label {
-                    text: qsTr("Launch Arguments")
-                    font.pixelSize: theme.textSize - 1
-                    color: theme.foreground
-                }
-                AppTextField {
-                    id: nativeLaunchArgsField
-                    objectName: "nativeLaunchArgsField"
-                    Layout.fillWidth: true
-                    implicitHeight: 34
-                    font.family: theme.monoFont
-                    font.pixelSize: theme.textSize - 2
-                    accessibleLabel: qsTr("Launch Arguments")
-                    placeholderText: "-windowed --skip-intro"
-                    text: (root.game && root.game.launch_args) ? String(root.game.launch_args) : ""
-                    onEditingFinished: {
-                        if (!root.canCommitOverrides())
-                            return
-                        if (text !== String((root.game && root.game.launch_args) || "")) {
-                            if (!backend.updateField("launch_args", text))
-                                text = String((root.game && root.game.launch_args) || "")
-                        }
-                    }
-                }
+            LaunchOverridesSection {
+                game: root.game
+                canCommit: root.canCommitOverrides()
+                envFieldName: "nativeLaunchEnvField"
+                argsFieldName: "nativeLaunchArgsField"
             }
         }
     }

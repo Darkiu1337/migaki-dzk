@@ -305,6 +305,67 @@ def safe_http_request(
     raise ProviderError("Too many redirects.", provider=provider)
 
 
+def open_ssrf_safe_stream(
+    url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    method: str = "GET",
+    timeout: float = 30.0,
+    max_redirects: int = 8,
+    retries: int = 2,
+    provider: str = "",
+):
+    """Open an HTTPS stream with per-hop SSRF validation, cross-origin credential
+    stripping, redirect following, and bounded retries on transient errors."""
+    import time
+    cur_url = str(url or "").strip()
+    cur_headers = {"User-Agent": USER_AGENT}
+    if headers:
+        cur_headers.update(headers)
+    initial_origin: tuple[str, str, int] | None = None
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            for hop in range(max_redirects + 1):
+                parsed = validate_https_url(cur_url)
+                cur_origin = (parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port or 443)
+                if hop == 0:
+                    initial_origin = cur_origin
+                elif cur_origin != initial_origin:
+                    for hk in list(cur_headers):
+                        if hk.lower() in ("cookie", "authorization", "proxy-authorization"):
+                            cur_headers.pop(hk, None)
+                req = urllib.request.Request(cur_url, headers=cur_headers, method=method)
+                try:
+                    resp = _NO_REDIRECT_OPENER.open(req, timeout=timeout)
+                    return resp, cur_url
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (301, 302, 303, 307, 308):
+                        loc = exc.headers.get("Location") if exc.headers else None
+                        exc.close()
+                        if not loc:
+                            raise ProviderError("Redirect missing Location header.", provider=provider) from exc
+                        if hop >= max_redirects:
+                            raise ProviderError("Too many redirects.", provider=provider) from exc
+                        cur_url = urllib.parse.urljoin(cur_url, loc)
+                        continue
+                    if exc.code in (429, 502, 503, 504) and attempt < retries:
+                        exc.close()
+                        time.sleep(1.0 + attempt * 1.5)
+                        raise ConnectionResetError(f"Transient HTTP {exc.code}") from exc
+                    raise
+            raise ProviderError("Too many redirects.", provider=provider)
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(1.0 + attempt * 1.5)
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise ProviderError("Request failed.", provider=provider)
+
+
 def safe_http_json(url: str, **kwargs) -> object:
     provider = kwargs.get("provider", "")
     _status, _headers, data, _final_url = safe_http_request(url, **kwargs)

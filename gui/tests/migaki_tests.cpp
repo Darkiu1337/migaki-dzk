@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "backend.h"
+#include "coreworker.h"
 #include "jsonstore.h"
 #include "filepicker.h"
 #include "gamelistmodel.h"
@@ -3446,6 +3447,26 @@ private slots:
         QCOMPARE(resetSpy.count(), 1);
         QCOMPARE(changeSpy.count(), 1);
         QCOMPARE(changeSpy.at(0).at(0).toModelIndex().row(), 1);
+
+        // 4. CoreWorker round-trip executes `metadata` cleanly and stops without hanging.
+        CoreWorker worker;
+        const QString repo = Backend::resolveRepoRoot();
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("PYTHONPATH", repo);
+        worker.setEnvironment(repo, env);
+        bool done = false;
+        bool ok = false;
+        QJsonObject resp;
+        worker.runJson({"metadata"}, [&](const QJsonObject &obj, bool reqOk, const QString &) {
+            resp = obj;
+            ok = reqOk;
+            done = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 5000);
+        QVERIFY(ok);
+        QVERIFY(!resp.value("variants").toArray().isEmpty());
+        QVERIFY(!resp.value("upscale_filters").toArray().isEmpty());
+        worker.stop();
     }
 };
 

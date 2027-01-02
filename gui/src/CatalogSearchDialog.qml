@@ -2,18 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Dialog {
+AppDialog {
     id: searchDialog
     objectName: "catalogSearchDialog"
-    modal: true
-    focus: true
-    anchors.centerIn: Overlay.overlay
-    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 40 : 680, 680)
+    maxWidth: 680
+    maxHeight: 600
+    edgeMargin: 40
     height: Math.min(Overlay.overlay ? Overlay.overlay.height - 40 : 600, 600)
     padding: 18
-    property bool rightToLeft: false
-    LayoutMirroring.enabled: rightToLeft
-    LayoutMirroring.childrenInherit: true
 
     property string queryText: ""
     property bool useVndb: true
@@ -61,13 +57,6 @@ Dialog {
     }
 
     onClosed: backend.cancelCatalogSearch()
-
-    background: Rectangle {
-        radius: theme.panelRadius
-        color: theme.surfaceElevated
-        border.width: 1
-        border.color: theme.borderStrong
-    }
 
     contentItem: ColumnLayout {
         spacing: 10

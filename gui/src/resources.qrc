@@ -4,6 +4,7 @@
     <file>Main.qml</file>
     <file>AppIcon.qml</file>
     <file>AppButton.qml</file>
+    <file>AppDialog.qml</file>
     <file>AppComboBox.qml</file>
     <file>AppScrollBar.qml</file>
     <file>AppSwitch.qml</file>
@@ -11,6 +12,11 @@
     <file>VariantCard.qml</file>
     <file>RunnerToolsPane.qml</file>
     <file>Dialogs.qml</file>
+    <file>AddGameDialog.qml</file>
+    <file>SettingsDialog.qml</file>
+    <file>DoctorDialog.qml</file>
+    <file>HelpDialog.qml</file>
+    <file>LaunchOverridesSection.qml</file>
     <file>FolderScanDialog.qml</file>
     <file>UnRenDialog.qml</file>
     <file>RpgLiveEditorDialog.qml</file>

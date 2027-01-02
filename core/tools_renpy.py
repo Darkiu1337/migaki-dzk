@@ -1015,28 +1015,17 @@ def _scan_rpa_archive(
     categories: set[str],
     evidence: list[str],
 ) -> None:
-    """Safely inspect preference/screen scripts inside a Ren'Py RPA-2.0 / RPA-3.0 archive."""
-    try:
-        with open(rpa_path, "rb") as handle:
-            header_line = handle.readline(128)
-            if not header_line.startswith((b"RPA-3.0 ", b"RPA-2.0 ")):
-                return
-            parts = header_line.strip().split()
-            if len(parts) < 2:
-                return
-            is_v3 = parts[0] == b"RPA-3.0"
-            offset = int(parts[1], 16)
-            key = int(parts[2], 16) if (is_v3 and len(parts) >= 3) else 0
-            handle.seek(offset)
-            compressed_index = handle.read(8 * 1024 * 1024)
-            if not compressed_index:
-                return
-            dobj = zlib.decompressobj()
-            raw_index = dobj.decompress(compressed_index, 16 * 1024 * 1024)
-            index = _safe_unpickle_rpa_index(raw_index)
-            if not index:
-                return
+    """Safely inspect preference/screen scripts inside a Ren'Py RPA archive.
 
+    Reuses `tools_unren.read_rpa_index` for hardened RPA 1.0/2.0/3.0/3.2 parsing,
+    streaming bounded decompression, and offset/length bounds validation.
+    """
+    try:
+        from . import tools_unren
+        _version, index = tools_unren.read_rpa_index(rpa_path)
+        if not index:
+            return
+        with open(rpa_path, "rb") as handle:
             checked = 0
             for raw_name, entries in index.items():
                 if checked >= 12 or len(categories) >= len(_CATEGORY_ORDER):
@@ -1050,23 +1039,18 @@ def _scan_rpa_archive(
                     continue
                 if not _PRIORITY_NAME_RE.search(norm):
                     continue
-                if not isinstance(entries, (list, tuple)) or not entries:
+                if not entries:
                     continue
-                first = entries[0]
-                if not isinstance(first, (list, tuple)) or len(first) < 2:
-                    continue
-                entry_offset = int(first[0]) ^ key
-                entry_len = int(first[1]) ^ key
-                prefix = first[2] if len(first) >= 3 and isinstance(first[2], bytes) else b""
-                if entry_len <= 0 or entry_len > _MAX_FILE_BYTES:
+                entry_offset, entry_len, prefix = entries[0]
+                if entry_offset < 0 or entry_len <= 0 or entry_len > _MAX_FILE_BYTES:
                     continue
                 handle.seek(entry_offset)
-                blob = prefix + handle.read(entry_len)
+                blob = (prefix or b"") + handle.read(entry_len)
                 checked += 1
                 label = f"{rpa_path.name}/{norm}"
-                if norm.lower().endswith(".rpy"):
+                if norm_low.endswith(".rpy"):
                     _scan_rpy_text(blob.decode("utf-8", "ignore"), label, categories, evidence)
-                elif norm.lower().endswith(".rpyc"):
+                elif norm_low.endswith(".rpyc"):
                     _scan_rpyc_text(_decompress_rpyc_blob(blob), label, categories, evidence)
     except (OSError, ValueError, zlib.error):
         return
